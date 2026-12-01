@@ -1,0 +1,17 @@
+# 本地参考程序、私有数据、工具链和运行结果禁止进入版本库。
+.local/
+.codex-tasks/
+build*/
+target/
+__pycache__/
+*.pyc
+*.class
+*.jar
+*.apk
+*.zip
+*.dll
+*.exe
+*.so
+*.dylib
+*.o
+*.obj
