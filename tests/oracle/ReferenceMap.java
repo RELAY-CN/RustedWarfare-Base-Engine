@@ -38,7 +38,7 @@ public final class ReferenceMap {
         return (short)index;
     }
 
-    void run(DataInputStream in, DataOutputStream out) throws Exception {
+    void run(DataInputStream in, DataOutputStream out, boolean groups) throws Exception {
         int width = in.readInt(), height = in.readInt(), count = width * height;
         Object map = ReferenceUnits.get(ref.engine, apk ? "bI" : "bL");
         ReferenceUnits.set(map, apk ? "D" : "C", width);
@@ -67,6 +67,15 @@ public final class ReferenceMap {
         for (Object kind : kindClass.getEnumConstants()) {
             Object cost = init.newInstance(path,kind,width,height);
             int type = ((Enum<?>)kind).ordinal();
+            if (groups) {
+                if (type == 1 || type >= 4) {
+                    Method build = costClass.getDeclaredMethod(apk ? "a" : "b");
+                    build.setAccessible(true);
+                    build.invoke(cost);
+                    for (short id : (short[])ReferenceUnits.get(cost,"g")) out.writeShort(id);
+                }
+                continue;
+            }
             if (type == 1 || type >= 4) {
                 Method clearance = costClass.getDeclaredMethod("a",ref.orderable);
                 clearance.setAccessible(true);
@@ -84,7 +93,8 @@ public final class ReferenceMap {
         try (var in = new DataInputStream(new BufferedInputStream(new FileInputStream(args[0])));
              var out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(args[1])))) {
             int maps=in.readInt();
-            for (int i=0;i<maps;i++) oracle.run(in,out);
+            boolean groups = args.length == 5 && args[4].equals("groups");
+            for (int i=0;i<maps;i++) oracle.run(in,out,groups);
             if (in.read() != -1) throw new IOException("Unexpected map data");
         }
     }

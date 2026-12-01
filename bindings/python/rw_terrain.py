@@ -50,6 +50,7 @@ def load(path):
         "set_footprint": [C.c_uint32, C.POINTER(Footprint)],
         "set_map_tiles": [C.POINTER(MapTile), C.c_uint32],
         "get_cost_layer": [C.c_int32, C.POINTER(TileCost), C.c_uint32],
+        "get_groups": [C.c_int32, C.POINTER(C.c_int16), C.c_uint32],
         "set_cost_layer": [C.c_int32, C.POINTER(TileCost), C.c_uint32],
         "tile_info": [C.c_int32, C.c_int32, C.c_int32, C.POINTER(TileInfo)],
         "set_terrain_state": [C.c_uint32, C.POINTER(TerrainState)],

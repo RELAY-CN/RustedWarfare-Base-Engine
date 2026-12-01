@@ -71,6 +71,38 @@ static int32_t java_short(int32_t value) {
     return bits <= INT16_MAX ? (int32_t)bits : (int32_t)bits - 65536;
 }
 
+static void enqueue_tile(uint32_t index, int16_t id, const rw_tile_cost *cells,
+                         int16_t *groups, uint32_t *queue, size_t *end) {
+    if (!groups[index] && cells[index].terrain != -1) {
+        groups[index] = id;
+        queue[(*end)++] = index;
+    }
+}
+
+void rw_terrain_build_groups(const rw_tile_cost *cells, uint32_t count, uint32_t height,
+                             int16_t *groups, uint32_t *queue) {
+    int32_t next = 1;
+    for (uint32_t seed = 0; seed < count; ++seed) {
+        if (groups[seed]) continue;
+        /* 原版 short 溢出后停止扫描，剩余未标记格（含障碍）保留 0。 */
+        if (next > INT16_MAX) break;
+        if (cells[seed].terrain == -1) {
+            groups[seed] = -1;
+            continue;
+        }
+        int16_t id = (int16_t)next++;
+        size_t end = 0;
+        enqueue_tile(seed,id,cells,groups,queue,&end);
+        for (size_t i = 0; i < end; ++i) {
+            uint32_t cell = queue[i], y = cell % height;
+            if (cell >= height) enqueue_tile(cell-height,id,cells,groups,queue,&end);
+            if (cell < count-height) enqueue_tile(cell+height,id,cells,groups,queue,&end);
+            if (y > 0) enqueue_tile(cell-1,id,cells,groups,queue,&end);
+            if (y + 1 < height) enqueue_tile(cell+1,id,cells,groups,queue,&end);
+        }
+    }
+}
+
 void rw_terrain_update_clearance(rw_tile_cost *cells, const rw_world_config *cfg,
                                  const rw_unit_state *unit, rw_tile_rect rect) {
     /* 原版更新范围用单位中心和 short 坐标，不使用建筑锚点；右、下界不包含。 */

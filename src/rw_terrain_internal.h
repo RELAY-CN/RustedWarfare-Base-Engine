@@ -7,6 +7,8 @@ rw_tile_info rw_terrain_sample(const rw_world_config *config, const rw_tile_cost
 void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32_t type,
                             int32_t width, int32_t height);
 void rw_terrain_clearance(rw_tile_cost *cells, int32_t type, int32_t width, int32_t height);
+void rw_terrain_build_groups(const rw_tile_cost *cells, uint32_t count, uint32_t height,
+                             int16_t *groups, uint32_t *queue);
 void rw_terrain_update_clearance(rw_tile_cost *cells, const rw_world_config *cfg,
                                  const rw_unit_state *unit, rw_tile_rect rect);
 void rw_terrain_mark_unit(rw_tile_cost *cells, int32_t type, const rw_world_config *cfg,
