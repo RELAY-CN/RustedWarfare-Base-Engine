@@ -14,6 +14,30 @@ pub const DEAD: u32 = 1 << 7;
 pub const MOVING: u32 = 1 << 8;
 pub const ATTACHED: u32 = 1 << 9;
 pub const ACTIVE: u32 = 1 << 10;
+pub const MOVE_LAND: i32 = 1;
+pub const PATH_LOCKSTEP: u32 = 1;
+pub const UNIT_PATH_CAPACITY: usize = 120;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct Vec2 { pub x: f32, pub y: f32 }
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TileCost { pub terrain: i8, pub building: i8, pub object: i8, pub clearance: i8 }
+
+#[repr(C)]
+#[derive(Default)]
+pub struct UnitPathOptions {
+    pub goal_radius: i32, pub clearance_threshold: i32,
+    pub allow_reverse: u32, pub prefer_clearance: u32, pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct UnitPathState {
+    pub target: Vec2, pub pending: u32, pub truncated: u32, pub count: u32, pub single_node_count: i32,
+}
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -55,4 +79,7 @@ unsafe extern "C" {
     pub fn rw_world_clock(world: *const c_void, time_ms: *mut i32, tick: *mut i32) -> i32;
     pub fn rw_world_collide(world: *mut c_void, delta: f32, time_ms: i32, tick: i32) -> i32;
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
+    pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
+    pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
+    pub fn rw_world_get_unit_path(world: *const c_void, id: u32, state: *mut UnitPathState, points: *mut Vec2, capacity: u32) -> i32;
 }

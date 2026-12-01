@@ -31,6 +31,24 @@ public final class World {
                     System.out.printf(" %08x",RwWorld.word(collision,0));
                 }
                 System.out.println();
+                if (args.length>1 && args[1].equals("--route")) {
+                    var cells=arena.allocate(RwWorld.TILE_COST,128*128);
+                    cells.set(JAVA_BYTE,(9*128+8)*4L,(byte)-1);
+                    world.setCostLayer(RwWorld.MOVE_LAND,cells);
+                    var target=arena.allocate(RwWorld.VEC2);
+                    RwWorld.putFloat(target,0,226.25f); RwWorld.putFloat(target,1,168.75f);
+                    var options=arena.allocate(RwWorld.PATH_OPTIONS);
+                    RwWorld.putInt(options,4,RwWorld.PATH_LOCKSTEP);
+                    world.queueUnitPath(1,target,options);
+                    for (int i=0;i<14;++i) world.step(1f);
+                    var state=arena.allocate(RwWorld.PATH_STATE);
+                    var points=arena.allocate(RwWorld.VEC2,RwWorld.UNIT_PATH_CAPACITY);
+                    world.getUnitPath(1,state,points);
+                    int count=RwWorld.word(state,4);
+                    System.out.printf("%08x %08x %08x",RwWorld.word(state,2),RwWorld.word(state,3),count);
+                    for (int i=0;i<2*count;++i) System.out.printf(" %08x",RwWorld.word(points,i));
+                    System.out.println();
+                }
             }
         }
     }

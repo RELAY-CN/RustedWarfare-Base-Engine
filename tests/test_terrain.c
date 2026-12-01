@@ -162,6 +162,47 @@ static int scheduled_paths(void) {
     return 0;
 }
 
+static int unit_paths(void) {
+    rw_world_config cfg = {.capacity=2,.map_width=128,.map_height=4,.tile_width=17,.tile_height=23};
+    rw_world *w = NULL;
+    rw_tile_cost cells[512] = {{0}};
+    rw_unit_state u = {.id=1,.mass=1,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE|RW_UNIT_CAN_MOVE,
+                       .motion={.x=1,.y=1}};
+    rw_unit_path_options options = {0};
+    rw_unit_path_state state;
+    rw_vec2 points[RW_UNIT_PATH_CAPACITY], target = {2041.25f,1};
+    CHECK(rw_world_create(&cfg,&w) == RW_OK);
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,512) == RW_OK && rw_world_add(w,&u) == RW_OK);
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,NULL,0) == RW_OK && state.pending && !state.count);
+    CHECK(rw_world_step(w,0) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,120) == RW_OK && !state.pending && state.count == 120);
+    CHECK(state.truncated && points[119].x == 2048 && points[119].y == 11);
+    target.x = 18.5f;
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK);
+    options.flags = 128;
+    CHECK(rw_world_queue_unit_path(w,1,(rw_vec2){0,0},&options) == RW_INVALID);
+    u.id = 2; u.motion.push_x = 5;
+    rw_terrain_state water = {.movement_type=RW_MOVE_WATER};
+    CHECK(rw_world_add(w,&u) == RW_OK && rw_world_set_terrain_state(w,2,&water) == RW_OK);
+    CHECK(rw_world_step(w,1) == RW_NOT_FOUND);
+    CHECK(rw_world_get_unit_path(w,1,&state,NULL,0) == RW_CAPACITY);
+    CHECK(state.pending && state.count == 120 && state.single_node_count == 0 && state.target.x == 18.5f);
+    CHECK(rw_world_remove(w,2) == RW_OK && rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK);
+    CHECK(!state.pending && !state.truncated && state.count == 1 && state.single_node_count == 1);
+    CHECK(points[0].x == 18.5f && points[0].y == 1);
+    options.flags = RW_PATH_LOCKSTEP;
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK);
+    CHECK(rw_world_step(w,12) == RW_OK && rw_world_step(w,0) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && state.pending);
+    CHECK(rw_world_step(w,0) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && !state.pending && state.single_node_count == 2);
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK && rw_world_remove(w,1) == RW_OK);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int terrain_groups(void) {
     /* 棋盘上相邻对角不能连通，最后一个可用 short 编号之后保留原版的零尾部。 */
     enum { side=256, count=side*side };
@@ -194,6 +235,7 @@ int main(void) {
     CHECK(terrain_groups() == 0);
     CHECK(synchronous_path() == 0);
     CHECK(scheduled_paths() == 0);
+    CHECK(unit_paths() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

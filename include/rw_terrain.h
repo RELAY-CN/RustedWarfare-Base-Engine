@@ -72,6 +72,23 @@ RW_API int32_t rw_path_job_timing(const rw_path_job *job, rw_path_timing *timing
 /* 等待中返回 0 并将 count 置零；可读时返回 1，容量不足返回 RW_CAPACITY 并报告所需长度。 */
 RW_API int32_t rw_path_job_read(const rw_path_job *job, rw_grid_point *points, uint32_t capacity, uint32_t *count);
 RW_API void rw_path_job_destroy(rw_path_job *job);
+
+#define RW_UNIT_PATH_CAPACITY 120u
+typedef struct rw_unit_path_options {
+    int32_t goal_radius, clearance_threshold;
+    uint32_t allow_reverse, prefer_clearance, flags;
+} rw_unit_path_options;
+typedef struct rw_unit_path_state {
+    rw_vec2 target;
+    uint32_t pending, truncated, count;
+    int32_t single_node_count;
+} rw_unit_path_state;
+/* 请求逐格寻路。单位在可读后的有效更新阶段接收航点，等待期间保留当前路线。 */
+RW_API int32_t rw_world_queue_unit_path(rw_world *world, uint32_t id, rw_vec2 target,
+                                        const rw_unit_path_options *options);
+/* 容量不足时只写 state，count 表示当前可用航点数。 */
+RW_API int32_t rw_world_get_unit_path(const rw_world *world, uint32_t id, rw_unit_path_state *state,
+                                      rw_vec2 *points, uint32_t capacity);
 /* 返回 1 并写入首次阻挡格，0 表示整段可通行。refresh 请求原版紧急路径刷新。 */
 RW_API int32_t rw_world_trace_tiles(rw_world *world, int32_t movement_type,
                                     rw_grid_point start, rw_grid_point end, int32_t budget,

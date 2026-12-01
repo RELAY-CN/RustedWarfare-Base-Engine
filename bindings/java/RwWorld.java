@@ -11,12 +11,18 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
+    public static final int MOVE_LAND=1, PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
+    public static final MemoryLayout TILE_COST=MemoryLayout.sequenceLayout(4,JAVA_BYTE);
+    public static final MemoryLayout VEC2=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT);
+    public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
+    public static final MemoryLayout PATH_STATE=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
     public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
         Y_SCALE=13,RADIUS=21,MASS=22,ID=25,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
+    private final MethodHandle setCostLayer,queueUnitPath,getUnitPath;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -50,6 +56,9 @@ public final class RwWorld implements AutoCloseable {
             idAt=bind("rw_world_id_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             clock=bind("rw_world_clock",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
+            setCostLayer=bind("rw_world_set_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            queueUnitPath=bind("rw_world_queue_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
+            getUnitPath=bind("rw_world_get_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -66,6 +75,18 @@ public final class RwWorld implements AutoCloseable {
     }
     public void remove(int id) throws Throwable { check((int)remove.invokeExact(handle(),id)); }
     public void step(float delta) throws Throwable { check((int)step.invokeExact(handle(),delta)); }
+    public void setCostLayer(int type,MemorySegment cells) throws Throwable {
+        if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
+        int size=Math.toIntExact(cells.byteSize()/TILE_COST.byteSize());
+        check((int)setCostLayer.invokeExact(handle(),type,cells,size));
+    }
+    public void queueUnitPath(int id,MemorySegment target,MemorySegment options) throws Throwable {
+        check((int)queueUnitPath.invokeExact(handle(),id,sized(target,VEC2.byteSize()),sized(options,PATH_OPTIONS.byteSize())));
+    }
+    public void getUnitPath(int id,MemorySegment state,MemorySegment points) throws Throwable {
+        int capacity=Math.toIntExact(points.byteSize()/VEC2.byteSize());
+        check((int)getUnitPath.invokeExact(handle(),id,sized(state,PATH_STATE.byteSize()),points,capacity));
+    }
     public void collide(float delta,int time,int tick) throws Throwable {
         check((int)collide.invokeExact(handle(),delta,time,tick));
     }
