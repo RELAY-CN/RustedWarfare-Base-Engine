@@ -30,6 +30,7 @@ struct rw_world {
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
     int32_t object_refresh_tick[RW_MOVE_TYPE_COUNT];
+    uint8_t building_changes[RW_MOVE_TYPE_COUNT], clearance_changes[RW_MOVE_TYPE_COUNT];
     int terrain_enabled;
 };
 
@@ -306,7 +307,6 @@ static void rebuild_dynamic_layer(rw_world *w, int32_t type, int buildings, int 
             (e->footprint.kind == RW_FOOTPRINT_UNIT && objects))
             rw_terrain_mark_unit(cells,type,&w->config,&e->unit,&e->footprint);
     }
-    if (buildings) rw_terrain_clearance(cells,type,w->config.map_width,w->config.map_height);
 }
 
 static int32_t rebuild_all_layers(rw_world *w, int objects) {
@@ -314,7 +314,9 @@ static int32_t rebuild_all_layers(rw_world *w, int objects) {
     if (!w->terrain_enabled) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
-        if (w->layers[type]) rebuild_dynamic_layer(w,type,1,objects);
+        if (!w->layers[type]) continue;
+        rebuild_dynamic_layer(w,type,1,objects);
+        rw_terrain_clearance(w->layers[type],type,w->config.map_width,w->config.map_height);
     }
     return RW_OK;
 }
@@ -322,14 +324,57 @@ static int32_t rebuild_all_layers(rw_world *w, int objects) {
 int32_t rw_world_rebuild_occupancy(rw_world *w) { return rebuild_all_layers(w,1); }
 int32_t rw_world_rebuild_buildings(rw_world *w) { return rebuild_all_layers(w,0); }
 
+enum { RW_BUILDING_CHANGE_LIMIT = 50 };
+
+/* 51 同时表示本周期配额已用完且仍有重建待执行。 */
+static uint8_t record_change(uint8_t *count) {
+    if (*count <= RW_BUILDING_CHANGE_LIMIT) ++*count;
+    return *count;
+}
+
+int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
+    if (!w) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->terrain_enabled) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    if (e->footprint.kind != RW_FOOTPRINT_BUILDING) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
+        if (!w->layers[type]) continue;
+        if (record_change(&w->building_changes[type]) <= RW_BUILDING_CHANGE_LIMIT)
+            rebuild_dynamic_layer(w,type,1,0);
+        if (type == RW_MOVE_LAND || type == RW_MOVE_HOVER ||
+            type == RW_MOVE_OVER_CLIFF || type == RW_MOVE_OVER_CLIFF_WATER) {
+            if (record_change(&w->clearance_changes[type]) <= RW_BUILDING_CHANGE_LIMIT)
+                rw_terrain_update_clearance(w->layers[type],&w->config,&e->unit,e->footprint.movement);
+        }
+    }
+    return RW_OK;
+}
+
+static void finish_path_tick(rw_world *w) {
+    for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
+        if (w->building_changes[type] > RW_BUILDING_CHANGE_LIMIT) rebuild_dynamic_layer(w,type,1,0);
+        w->building_changes[type] = 0;
+    }
+}
+
 int32_t rw_world_prepare_path(rw_world *w, int32_t type, uint32_t urgent) {
     if (!w || !valid_movement_type(type) || urgent > 1) return RW_INVALID;
     if (!w->layers[type]) return RW_NOT_FOUND;
     int32_t tick = w->config.tick;
-    if (add_java_int(w->object_refresh_tick[type],urgent ? 30 : 50) >= tick) return RW_OK;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
-    rebuild_dynamic_layer(w,type,0,1);
-    w->object_refresh_tick[type] = urgent ? tick : add_java_int(tick,-40);
+    if (add_java_int(w->object_refresh_tick[type],urgent ? 30 : 50) < tick) {
+        rebuild_dynamic_layer(w,type,0,1);
+        w->object_refresh_tick[type] = urgent ? tick : add_java_int(tick,-40);
+    }
+    if (urgent) {
+        if (w->clearance_changes[type] > RW_BUILDING_CHANGE_LIMIT) {
+            rebuild_dynamic_layer(w,type,1,0);
+            rw_terrain_clearance(w->layers[type],type,w->config.map_width,w->config.map_height);
+        }
+        w->clearance_changes[type] = 0;
+    }
     return RW_OK;
 }
 
@@ -382,6 +427,7 @@ int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t c
         free(w->layers[i]);
         w->layers[i] = layers[i];
         w->object_refresh_tick[i] = -99;
+        w->building_changes[i] = w->clearance_changes[i] = 0;
     }
     w->terrain_enabled = 1;
     return RW_OK;
@@ -397,6 +443,7 @@ int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *c
     free(w->layers[type]);
     w->layers[type] = copy;
     w->object_refresh_tick[type] = -99;
+    w->building_changes[type] = w->clearance_changes[type] = 0;
     w->terrain_enabled = 1;
     return RW_OK;
 }
@@ -594,5 +641,6 @@ int32_t rw_world_step(rw_world *world, float delta) {
     int32_t result = collide_pending(world, delta, time_ms, tick);
     if (result != RW_OK) return result;
     commit_step(world, time_ms, tick);
+    finish_path_tick(world);
     return RW_OK;
 }

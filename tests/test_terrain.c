@@ -49,8 +49,42 @@ static int occupancy(void) {
     return 0;
 }
 
+static int building_events(void) {
+    rw_world_config cfg = {.capacity=1, .map_width=12, .map_height=12, .tile_width=20, .tile_height=20};
+    rw_map_tile tiles[144] = {0};
+    rw_tile_cost cells[144];
+    rw_world *w = NULL;
+    rw_unit_state building = {.id=1, .mass=1, .motion={.x=180,.y=180}};
+    rw_unit_footprint fp = {.kind=RW_FOOTPRINT_BUILDING};
+    CHECK(rw_world_create(&cfg, &w) == RW_OK);
+    CHECK(rw_world_set_map_tiles(w, tiles, 144) == RW_OK);
+    CHECK(rw_world_add(w, &building) == RW_OK);
+    CHECK(rw_world_set_footprint(w, 1, &fp) == RW_OK);
+    for (int i = 0; i < 50; ++i) CHECK(rw_world_building_changed(w, 1) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 144) == RW_OK);
+    CHECK(cells[117].clearance == 0 && cells[143].clearance == 1);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_WATER, cells, 144) == RW_OK);
+    CHECK(cells[117].building == -1 && cells[117].clearance == 4);
+    building.flags |= RW_UNIT_DEAD;
+    CHECK(rw_world_set(w, &building) == RW_OK && rw_world_building_changed(w, 1) == RW_OK);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_LAND, 0) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 144) == RW_OK && cells[117].building == -1);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_LAND, 1) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 144) == RW_OK);
+    CHECK(cells[117].building == 0 && cells[117].clearance == 4 && cells[143].clearance == 2);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 144) == RW_OK && cells[117].building == -1);
+    CHECK(rw_world_step(w, 0) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 144) == RW_OK);
+    CHECK(cells[117].building == 0 && cells[117].clearance == 0 && cells[143].clearance == 1);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_HOVER, 1) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 144) == RW_OK && cells[117].clearance == 4);
+    rw_world_destroy(w);
+    return 0;
+}
+
 int main(void) {
     CHECK(occupancy() == 0);
+    CHECK(building_events() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

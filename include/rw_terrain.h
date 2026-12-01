@@ -46,6 +46,8 @@ RW_API int32_t rw_world_set_footprint(rw_world *world, uint32_t id, const rw_uni
 /* 按当前世界单位重建已装入地图的建筑、单位占位和净空，供原版对应刷新阶段调用。 */
 RW_API int32_t rw_world_rebuild_occupancy(rw_world *world);
 RW_API int32_t rw_world_rebuild_buildings(rw_world *world);
+/* 在建造或死亡事件发生时通知路径系统，单位此时仍须可查询。 */
+RW_API int32_t rw_world_building_changed(rw_world *world, uint32_t id);
 
 typedef struct rw_grid_point { int32_t x, y; } rw_grid_point;
 /* 返回 1 并写入首次阻挡格，0 表示整段可通行。refresh 请求原版紧急路径刷新。 */
