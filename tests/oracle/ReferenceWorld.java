@@ -16,6 +16,7 @@ public final class ReferenceWorld {
     final Method dispatch;
     Object index;
     Object pathEngine;
+    Method trace;
     Object[] moveTypes;
     int time, tick;
     static final Map<String,String> APK_FIELDS=Map.ofEntries(
@@ -203,6 +204,21 @@ public final class ReferenceWorld {
                         set(u,"cl",Float.intBitsToFloat(v[2]));
                         set(u,"b",Float.intBitsToFloat(v[3]));
                         set(u,"a",v[4]);
+                    }
+                    case "trace" -> {
+                        int kind = in.nextInt();
+                        if (trace == null) {
+                            trace = Class.forName(ref.prefix+"game.units.aq").getDeclaredMethod("a",
+                                moveTypes[kind].getClass(), int.class,int.class,int.class,int.class,
+                                int.class,int.class,int.class);
+                            trace.setAccessible(true);
+                        }
+                        Object point = trace.invoke(null,moveTypes[kind],in.nextInt(),in.nextInt(),in.nextInt(),
+                            in.nextInt(),in.nextInt(),in.nextInt(),in.nextInt());
+                        ReferenceUnits.bits(out,point == null ? 0 : 1);
+                        ReferenceUnits.bits(out,point == null ? 0 : get(point,"a"));
+                        ReferenceUnits.bits(out,point == null ? 0 : get(point,"b"));
+                        out.println();
                     }
                     case "remove" -> {
                         Object u=reference(ReferenceUnits.read(in,1)[0]);

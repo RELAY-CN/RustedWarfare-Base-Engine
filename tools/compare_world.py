@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import TerrainState, TileCost, load as load_terrain
+from rw_terrain import GridPoint, TerrainState, TileCost, load as load_terrain
 
 
 def state_words(values, cls):
@@ -156,6 +156,14 @@ def run_c(lib, lines):
             elif operation == "terrain":
                 v = [int(t, 16) for t in tokens]
                 checked(lib.rw_world_set_terrain_state(world, v[0], C.byref(state_words(v[1:], TerrainState))))
+            elif operation == "trace":
+                kind, x, y, tx, ty, budget, clearance, skip = map(int, tokens)
+                hit = GridPoint()
+                result = lib.rw_world_trace_tiles(world,kind,GridPoint(x,y),GridPoint(tx,ty),
+                                                  budget,clearance,skip,0,C.byref(hit))
+                if result < 0: checked(result)
+                expected.append(hexwords([result,hit.x,hit.y]))
+                origins.append({"input_line":line_number,"step":len(expected)})
             elif operation == "remove":
                 checked(lib.rw_world_remove(world, int(tokens[0], 16)))
             elif operation in ("step", "collide"):
@@ -200,6 +208,24 @@ def terrain_scenarios(seed, count, steps):
     return lines, groups
 
 
+def trace_scenarios(seed, count, steps):
+    rng = random.Random(seed)
+    lines, groups = [], []
+    for _ in range(count):
+        w, h = rng.randint(5,50), rng.randint(5,50)
+        lines.append("new " + hexwords(words(WorldConfig(1,w,h,20,20))))
+        for kind in range(8):
+            cells = [rng.choice((0,0,0x04000000,0x02010002,0x03000000,0x0000ff00,255)) for _ in range(w*h)]
+            lines.append(f"layer {kind} {w*h} " + hexwords(cells))
+        for _ in range(steps):
+            values = [rng.randrange(8),rng.randrange(-1,w+1),rng.randrange(-1,h+1),
+                      rng.randrange(-1,w+1),rng.randrange(-1,h+1),rng.choice((0,0,1,40,80,300)),
+                      rng.choice((0,0,1,2,3,4)),rng.randrange(5)]
+            lines.append("trace " + " ".join(map(str,values)))
+            groups.append("trace")
+    return lines, groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -210,12 +236,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.terrain:
+        if args.trace:
+            lines, groups = trace_scenarios(args.seed, args.scenes, args.steps)
+        elif args.terrain:
             lines, groups = terrain_scenarios(args.seed, args.scenes, args.steps)
         else:
             lines, groups = scenarios(args.seed, args.scenes, args.steps, name == "apk")
@@ -252,15 +280,18 @@ def main():
     parser.add_argument("--scenes", type=int, default=24)
     parser.add_argument("--steps", type=int, default=300)
     parser.add_argument("--terrain", action="store_true", help="Compare movement on supplied terrain cost layers")
+    parser.add_argument("--trace", action="store_true", help="Compare the desktop/HPS first blocking tile on a line")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
+    if args.trace and (args.apk_jar or args.terrain):
+        parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
     if args.scenes < 1 or args.steps < 1: parser.error("Scene and step counts must be positive")
     output = args.output.resolve()
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / ".local"):
         parser.error("Within the repository, --output must be under .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "references": {},
+              "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:
