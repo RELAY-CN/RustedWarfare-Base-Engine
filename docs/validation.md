@@ -60,7 +60,7 @@ MSVC CTest 1/1、Clang 两个优化级别契约测试、UBSan trap 检查均通�
 
 同一 Clang DLL 的原数值内核三端回归共 538,203 条，零差异。Clang/MSVC 各两项 C 契约、UBSan trap 与 Clang 的六个跨语言示例均通过。
 
-### HPS 运行时
+### 地形移动差分
 
 地形移动另以 `tools/compare_world.py --terrain` 在三端执行真实单位更新和阻挡查询。每个场景给两边装入相同的八种预计算代价层，含建筑、地形和动态阻挡，坐标覆盖格线两侧、地图外和跨多格移动。每八步重新设置速度、位置等输入。每一步对比公开状态、受阻时间、忽略时间和畅通计数。APK 此组仅用无订单漂移和推开。地图文件解码与代价层生成不在此组输入范围内。
 
@@ -72,6 +72,16 @@ MSVC CTest 1/1、Clang 两个优化级别契约测试、UBSan trap 检查均通�
 两种编译器各 3 项 C 契约测试通过，Clang UBSan trap 通过。原始报告在本机 `.local/terrain-clang/report.json` 和 `.local/terrain-msvc/report.json`。
 
 ### 真实服务器基线
+
+2026-12-02 又以本机私有副本的只读观测探针运行了真实 1v1 测试。LISTEN 宿主与两个 CLIENT 开局并推进 tick 后，从宿主的运行时类加载器读取 `Crossing Large (10p)` 八种移动类型的静态地形字节。用开启 `RW_WITH_TMX` 的 C DLL 直接加载桌面版同名地图，逐格比较全部 **423,200 字节，差异 0**。Gradle 退出 0。此探针没有比较建筑/单位占位、实时命令或整局状态。
+
+### 地图文件与静态代价
+
+MSVC Release、Expat 2.7.3、zlib 1.3.2。C 的输入为 84 张桌面版原始 TMX 及其外部 TSX。独立 Python 解码将图块属性装入参考地图对象，再由原版代价与净空方法生成各层。桌面、HPS 随包 JAR、APK 转译 JAR 各比较 **83,683,200 字节，差异 0**。参考夹具没有执行单位出生与对象组初始化，动态层初始为空。另见上面的真实 HPS 单图对照。
+
+首轮检测到旧 TSX 的局部编号跨越下一图块集的 `firstgid`。修复后按图块集区间解释 GID，并保留非私有最小回归用例。`ctest` 四项通过。使用 `tools/compare_map.py --tmx`，传入与世界验证器相同的参考路径，并以 `--library` 指定启用地图读取的 DLL。报告在本机 `.local/tmx-corrected/report.json`。
+
+### 首版服务器运行记录
 
 在被忽略的 `.local/hps-runtime/` 解包并构建用户提供的服务器，未修改其源码。归档 SHA-256 为 `f1f2a873f58fde5fd882dafdf3333b2ad2c688d9d6c8a7b442121aeb90b0ed77`。其实际运行资源 `libs.zip` 内的 `game-lib.jar` 也核对为下文的 `8a550a37...`，与本次数值差分使用的 JAR 相同。
 

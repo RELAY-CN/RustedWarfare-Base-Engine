@@ -13,9 +13,10 @@
 - 转向：角速度/角加速度、转向锁、倒车切换。
 - 碰撞：层过滤、排除单位、质量分配、编队权重、静态目标、接触记录、最多 10 个邻近候选。
 - 世界：保持单位创建顺序、32×32 空间桶、候选刷新时间与两遍碰撞；支持增删、状态读取和整帧错误回滚。
+- 地图：读取 TMX/TSX 静态地形，为八种移动类型生成代价层；移动支持跨格阻挡、贴边滑动和从建筑格脱困。
 - 数值接口无堆分配；世界接口管理内存与旧对象引用，每帧无需分配，没有可变全局世界。
 
-完整寻路、地图阻挡、命令及编队碰撞的订单副作用、单位定义、武器、经济、AI、网络同步、存档等仍待实现，见 [架构与后续边界](docs/architecture.md)。
+动态建筑与单位占位的自动更新、完整寻路、命令及编队碰撞的订单副作用、单位定义、武器、经济、AI、网络同步、存档等仍待实现，见 [架构与后续边界](docs/architecture.md)。
 
 ## 构建与运行
 
@@ -43,6 +44,8 @@ ctest --test-dir build-cmake -C Release --output-on-failure
 ```
 
 Windows 的 DLL 名为 `rw_engine.dll`；Linux/macOS 分别为 `librw_engine.so`、`librw_engine.dylib`。CMake 的多配置生成器可能将产物放在 `Release/` 子目录，运行示例时传 `--build-dir build-cmake/Release`。
+
+读取原版地图文件时，安装 Expat 和 zlib 的 C 开发包，配置 CMake 时加 `-DRW_WITH_TMX=ON`。宿主调用 `rw_world_from_tmx` 传入 TMX 字节及读取外部 TSX 的资源回调。依赖安装在自定义位置时，可通过 `CMAKE_PREFIX_PATH` 指定。仅使用预计算地图代价和模拟接口时可采用默认构建。
 
 三个示例执行相同的移动和碰撞，输出位置及推开向量的 binary32 原始位模式：
 

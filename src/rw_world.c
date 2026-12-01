@@ -281,6 +281,27 @@ uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0
 
 static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
 
+int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t count) {
+    if (!w || !tiles || (int64_t)w->config.map_width * w->config.map_height != count ||
+        w->config.map_width >= INT16_MAX || w->config.map_height >= INT16_MAX ||
+        SIZE_MAX / count < sizeof(rw_tile_cost)) return RW_INVALID;
+    rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
+    for (int32_t i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
+        layers[i] = malloc((size_t)count * sizeof(*layers[i]));
+        if (!layers[i]) {
+            for (int32_t j = 0; j < i; ++j) free(layers[j]);
+            return RW_ALLOCATION;
+        }
+        rw_terrain_build_layer(layers[i], tiles, i, w->config.map_width, w->config.map_height);
+    }
+    for (int32_t i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
+        free(w->layers[i]);
+        w->layers[i] = layers[i];
+    }
+    w->terrain_enabled = 1;
+    return RW_OK;
+}
+
 int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *cells, uint32_t count) {
     if (!w || !cells || !valid_movement_type(type) ||
         (int64_t)w->config.map_width * w->config.map_height != count ||
@@ -298,6 +319,14 @@ int32_t rw_world_tile_info(const rw_world *w, int32_t type, int32_t x, int32_t y
     if (!w || !info || !valid_movement_type(type)) return RW_INVALID;
     if (!w->layers[type] && type != RW_MOVE_AIR) return RW_NOT_FOUND;
     *info = rw_terrain_sample(&w->config, w->layers[type], type, x, y);
+    return RW_OK;
+}
+
+int32_t rw_world_get_cost_layer(const rw_world *w, int32_t type, rw_tile_cost *cells, uint32_t count) {
+    if (!w || !cells || !valid_movement_type(type) ||
+        (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
+    if (!w->layers[type]) return RW_NOT_FOUND;
+    memcpy(cells, w->layers[type], (size_t)count * sizeof(*cells));
     return RW_OK;
 }
 
