@@ -1,0 +1,423 @@
+#include "rw_world.h"
+#include "rw_internal.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define RW_GRID_SIDE 32u
+#define RW_GRID_CELLS (RW_GRID_SIDE * RW_GRID_SIDE)
+#define RW_UNIT_FLAGS_MASK 2047u
+
+typedef struct rw_world_entry {
+    rw_unit_state unit;
+    rw_collision_state collision;
+    int32_t previous, next;
+    uint32_t listed, marked;
+} rw_world_entry;
+
+typedef struct rw_world_bank {
+    rw_world_entry *entries;
+    int32_t heads[RW_GRID_CELLS], tails[RW_GRID_CELLS];
+} rw_world_bank;
+
+struct rw_world {
+    rw_world_config config;
+    float grid_x_scale, grid_y_scale;
+    uint32_t used, count, storage_capacity, table_size;
+    uint32_t *order, *table, *queue;
+    rw_world_bank current, pending;
+};
+
+_Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
+_Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
+
+uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
+uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
+
+static int32_t add_java_int(int32_t a, int32_t b) {
+    uint32_t raw = (uint32_t)a + (uint32_t)b;
+    int32_t result;
+    memcpy(&result, &raw, sizeof(result));
+    return result;
+}
+
+static rw_body body_view(const rw_world_entry *entry) {
+    const rw_unit_state *u = &entry->unit;
+    return (rw_body){
+        .x=u->motion.x, .y=u->motion.y, .push_x=u->motion.push_x, .push_y=u->motion.push_y,
+        .radius=u->radius, .mass=u->mass, .formation_age=u->formation_age, .moving_time=u->moving_time,
+        .id=u->id, .layer=entry->collision.layer, .team=u->team, .excluded_id=u->excluded_id,
+        .leader_id=u->leader_id, .leader_priority=u->leader_priority,
+        .mobile=(u->flags & RW_UNIT_MOBILE) != 0, .orderable=(u->flags & RW_UNIT_ORDERABLE) != 0,
+        .push_divisor=u->push_divisor, .handles_collision=u->handles_collision,
+        .last_contact=u->last_contact, .last_contact_tick=u->last_contact_tick
+    };
+}
+
+static int valid_unit(const rw_unit_state *u) {
+    if (!u || (u->flags & ~RW_UNIT_FLAGS_MASK) || u->collision_dirty > 1 ||
+        !rw_valid_motion(&u->motion)) return 0;
+    rw_world_entry e = {.unit=*u};
+    rw_body b = body_view(&e);
+    return rw_valid_body(&b);
+}
+
+static uint32_t hash_id(uint32_t id) {
+    id ^= id >> 16;
+    id *= UINT32_C(0x7feb352d);
+    id ^= id >> 15;
+    return id;
+}
+
+static int32_t find_slot(const rw_world *world, uint32_t id) {
+    if (!id) return -1;
+    uint32_t index = hash_id(id) & (world->table_size - 1u);
+    while (world->table[index]) {
+        uint32_t slot = world->table[index] - 1u;
+        if (world->current.entries[slot].unit.id == id) return (int32_t)slot;
+        index = (index + 1u) & (world->table_size - 1u);
+    }
+    return -1;
+}
+
+static void index_slot(rw_world *w, uint32_t slot) {
+    uint32_t index = hash_id(w->current.entries[slot].unit.id) & (w->table_size - 1u);
+    while (w->table[index]) index = (index + 1u) & (w->table_size - 1u);
+    w->table[index] = slot + 1u;
+}
+
+static void mark_reference(rw_world *w, uint32_t id, uint32_t *length) {
+    int32_t slot = find_slot(w, id);
+    if (slot < 0 || w->current.entries[slot].marked) return;
+    w->current.entries[slot].marked = 1;
+    w->queue[(*length)++] = (uint32_t)slot;
+}
+
+static void mark_unit_references(rw_world *w, const rw_unit_state *unit, uint32_t *length) {
+    mark_reference(w, unit->excluded_id, length);
+    mark_reference(w, unit->leader_id, length);
+    mark_reference(w, unit->last_contact, length);
+}
+
+static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
+    for (uint32_t i = 0; i < w->used; ++i) w->current.entries[i].marked = 0;
+    uint32_t length = 0;
+    for (uint32_t i = 0; i < w->count; ++i)
+        mark_reference(w, w->current.entries[w->order[i]].unit.id, &length);
+    /* 添加中的单位也是根；它可能引用刚从世界移除、尚未回收的对象。 */
+    mark_unit_references(w, incoming, &length);
+    for (uint32_t i = 0; i < length; ++i) {
+        rw_world_entry *e = &w->current.entries[w->queue[i]];
+        mark_unit_references(w, &e->unit, &length);
+        /* 候选数组未使用的旧槽位也仍是 Java 对象引用，不能提前释放。 */
+        for (uint32_t j = 0; j < RW_NEIGHBOR_CAPACITY; ++j)
+            mark_reference(w, e->collision.neighbors.ids[j], &length);
+    }
+    memset(w->table, 0, w->table_size * sizeof(*w->table));
+    for (uint32_t i = 0; i < w->used; ++i) {
+        if (!w->current.entries[i].marked) w->current.entries[i].unit.id = 0;
+        else index_slot(w, i);
+    }
+}
+
+static int32_t reserve_slot(rw_world *w, const rw_unit_state *incoming, uint32_t *slot) {
+    if (w->used < w->storage_capacity) { *slot = w->used++; return RW_OK; }
+    collect_unreferenced(w, incoming);
+    for (uint32_t i = 0; i < w->used; ++i)
+        if (!w->current.entries[i].unit.id) { *slot = i; return RW_OK; }
+    if (w->storage_capacity > UINT32_C(0x10000000)) return RW_ALLOCATION;
+    uint32_t capacity = w->storage_capacity * 2u;
+    uint32_t table_size = w->table_size * 2u;
+    if (SIZE_MAX / capacity < sizeof(rw_world_entry)) return RW_ALLOCATION;
+    rw_world_entry *current = calloc(capacity, sizeof(*current));
+    rw_world_entry *pending = calloc(capacity, sizeof(*pending));
+    uint32_t *table = calloc(table_size, sizeof(*table));
+    uint32_t *queue = calloc(capacity, sizeof(*queue));
+    if (!current || !pending || !table || !queue) {
+        free(current); free(pending); free(table); free(queue);
+        return RW_ALLOCATION;
+    }
+    memcpy(current, w->current.entries, w->used * sizeof(*current));
+    free(w->current.entries); free(w->pending.entries); free(w->table); free(w->queue);
+    w->current.entries = current; w->pending.entries = pending;
+    w->table = table; w->queue = queue;
+    w->storage_capacity = capacity; w->table_size = table_size;
+    for (uint32_t i = 0; i < w->used; ++i) index_slot(w, i);
+    *slot = w->used++;
+    return RW_OK;
+}
+
+static int32_t grid_axis(float value, float scale) {
+    int32_t cell = rw_java_int(value * scale);
+    return cell < 0 ? 0 : cell >= (int32_t)RW_GRID_SIDE ? (int32_t)RW_GRID_SIDE - 1 : cell;
+}
+
+static void unlink_cell(rw_world_bank *bank, uint32_t slot) {
+    rw_world_entry *e = &bank->entries[slot];
+    if (e->collision.cell_x < 0) return;
+    uint32_t cell = (uint32_t)e->collision.cell_x * RW_GRID_SIDE + (uint32_t)e->collision.cell_y;
+    if (e->previous < 0) bank->heads[cell] = e->next;
+    else bank->entries[e->previous].next = e->next;
+    if (e->next < 0) bank->tails[cell] = e->previous;
+    else bank->entries[e->next].previous = e->previous;
+    e->previous = e->next = -1;
+    e->collision.cell_x = e->collision.cell_y = -1;
+}
+
+static void update_cell(const rw_world *world, rw_world_bank *bank, uint32_t slot) {
+    rw_world_entry *e = &bank->entries[slot];
+    if (e->unit.flags & RW_UNIT_DEAD) { unlink_cell(bank, slot); return; }
+    int32_t x = grid_axis(e->unit.motion.x, world->grid_x_scale);
+    int32_t y = grid_axis(e->unit.motion.y, world->grid_y_scale);
+    if (x == e->collision.cell_x && y == e->collision.cell_y && e->unit.team == e->collision.cell_team)
+        return;
+    unlink_cell(bank, slot);
+    uint32_t cell = (uint32_t)x * RW_GRID_SIDE + (uint32_t)y;
+    e->collision.cell_x = x; e->collision.cell_y = y; e->collision.cell_team = e->unit.team;
+    e->previous = bank->tails[cell];
+    if (e->previous < 0) bank->heads[cell] = (int32_t)slot;
+    else bank->entries[e->previous].next = (int32_t)slot;
+    bank->tails[cell] = (int32_t)slot;
+}
+
+int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
+    if (!config || !result || !config->capacity || config->capacity > 1048576u ||
+        config->map_width <= 0 || config->map_height <= 0 ||
+        config->tile_width <= 0 || config->tile_height <= 0) return RW_INVALID;
+    int64_t width = (int64_t)config->map_width * config->tile_width;
+    int64_t height = (int64_t)config->map_height * config->tile_height;
+    if (width < RW_GRID_SIDE || height < RW_GRID_SIDE || width > 1000000 || height > 1000000)
+        return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    rw_world *w = calloc(1, sizeof(*w));
+    if (!w) return RW_ALLOCATION;
+    w->config = *config;
+    w->storage_capacity = config->capacity;
+    w->grid_x_scale = 1.0f / (float)(width / RW_GRID_SIDE);
+    w->grid_y_scale = 1.0f / (float)(height / RW_GRID_SIDE);
+    w->table_size = 2;
+    while (w->table_size < config->capacity * 2u) w->table_size *= 2u;
+    w->table = calloc(w->table_size, sizeof(*w->table));
+    w->order = calloc(config->capacity, sizeof(*w->order));
+    w->queue = calloc(config->capacity, sizeof(*w->queue));
+    w->current.entries = calloc(config->capacity, sizeof(*w->current.entries));
+    w->pending.entries = calloc(config->capacity, sizeof(*w->pending.entries));
+    if (!w->table || !w->order || !w->queue || !w->current.entries || !w->pending.entries) {
+        rw_world_destroy(w);
+        return RW_ALLOCATION;
+    }
+    for (uint32_t i = 0; i < RW_GRID_CELLS; ++i) w->current.heads[i] = w->current.tails[i] = -1;
+    *result = w;
+    return RW_OK;
+}
+
+void rw_world_destroy(rw_world *world) {
+    if (!world) return;
+    free(world->table); free(world->order); free(world->queue);
+    free(world->current.entries); free(world->pending.entries); free(world);
+}
+
+int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
+    if (!world || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
+    if (world->count == world->config.capacity) return RW_CAPACITY;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    uint32_t slot;
+    int32_t status = reserve_slot(world, unit, &slot);
+    if (status != RW_OK) return status;
+    rw_world_entry *e = &world->current.entries[slot];
+    *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
+                          .previous=-1, .next=-1, .listed=1};
+    index_slot(world, slot);
+    world->order[world->count++] = slot;
+    /* 新单位先进入世界列表；空间索引在原版对应帧阶段统一更新。 */
+    return RW_OK;
+}
+
+int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
+    if (!world || !valid_unit(unit)) return RW_INVALID;
+    int32_t slot = find_slot(world, unit->id);
+    if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
+    if ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_MOBILE | RW_UNIT_ORDERABLE))
+        return RW_INVALID;
+    world->current.entries[slot].unit = *unit;
+    return RW_OK;
+}
+
+int32_t rw_world_get(const rw_world *world, uint32_t id,
+                     rw_unit_state *unit, rw_collision_state *collision) {
+    if (!world || !unit || !collision || rw_ranges_overlap(unit, sizeof(*unit), collision, sizeof(*collision)))
+        return RW_INVALID;
+    int32_t slot = find_slot(world, id);
+    if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
+    *unit = world->current.entries[slot].unit;
+    *collision = world->current.entries[slot].collision;
+    return RW_OK;
+}
+
+int32_t rw_world_remove(rw_world *world, uint32_t id) {
+    if (!world) return RW_INVALID;
+    int32_t slot = find_slot(world, id);
+    if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
+    rw_world_entry *e = &world->current.entries[slot];
+    e->unit.flags |= RW_UNIT_DEAD;
+    e->listed = 0;
+    unlink_cell(&world->current, (uint32_t)slot);
+    for (uint32_t i = 0; i < world->count; ++i) {
+        if (world->order[i] != (uint32_t)slot) continue;
+        memmove(&world->order[i], &world->order[i + 1u], (world->count - i - 1u) * sizeof(*world->order));
+        --world->count;
+        break;
+    }
+    /* 原版候选/接触记录持有对象引用；删除世界成员不能提前销毁被引用状态。 */
+    return RW_OK;
+}
+
+uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
+
+int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t *id) {
+    if (!world || !id) return RW_INVALID;
+    if (ordinal >= world->count) return RW_NOT_FOUND;
+    *id = world->current.entries[world->order[ordinal]].unit.id;
+    return RW_OK;
+}
+
+int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick) {
+    if (!world || !time_ms || !tick || rw_ranges_overlap(time_ms, sizeof(*time_ms), tick, sizeof(*tick)))
+        return RW_INVALID;
+    *time_ms = world->config.time_ms; *tick = world->config.tick;
+    return RW_OK;
+}
+
+static void begin_step(rw_world *w) {
+    memcpy(w->pending.entries, w->current.entries, w->used * sizeof(*w->current.entries));
+    memcpy(w->pending.heads, w->current.heads, sizeof(w->current.heads));
+    memcpy(w->pending.tails, w->current.tails, sizeof(w->current.tails));
+}
+
+static void commit_step(rw_world *w, int32_t time_ms, int32_t tick) {
+    rw_world_bank temporary = w->current;
+    w->current = w->pending; w->pending = temporary;
+    w->config.time_ms = time_ms; w->config.tick = tick;
+}
+
+static int32_t collect_candidates(rw_world *w, uint32_t slot, float radius) {
+    rw_world_bank *bank = &w->pending;
+    rw_world_entry *e = &bank->entries[slot];
+    rw_body a = body_view(e);
+    float left = a.x - radius, right = a.x + radius;
+    float top = a.y - radius, bottom = a.y + radius;
+    int32_t x0 = grid_axis(left - 50.0f, w->grid_x_scale);
+    int32_t x1 = grid_axis(right + 50.0f, w->grid_x_scale);
+    int32_t y0 = grid_axis(top - 50.0f, w->grid_y_scale);
+    int32_t y1 = grid_axis(bottom + 50.0f, w->grid_y_scale);
+    for (int32_t x = x0; x <= x1; ++x) for (int32_t y = y0; y <= y1; ++y) {
+        uint32_t cell = (uint32_t)x * RW_GRID_SIDE + (uint32_t)y;
+        for (int32_t candidate = bank->heads[cell]; candidate >= 0; candidate = bank->entries[candidate].next) {
+            if (candidate == (int32_t)slot) continue;
+            rw_world_entry *other = &bank->entries[candidate];
+            rw_body b = body_view(other);
+            if (!(left - b.radius <= b.x && b.x <= right + b.radius &&
+                  top - b.radius <= b.y && b.y <= bottom + b.radius)) continue;
+            int32_t result = rw_collision_collect(&e->collision.neighbors, &a, &b,
+                b.orderable ? &other->collision.neighbors : NULL);
+            if (result < 0) return result;
+        }
+    }
+    return RW_OK;
+}
+
+static void store_contact(rw_world_entry *entry, const rw_body *body) {
+    entry->unit.motion.push_x = body->push_x;
+    entry->unit.motion.push_y = body->push_y;
+    entry->unit.last_contact = body->last_contact;
+    entry->unit.last_contact_tick = body->last_contact_tick;
+}
+
+static int32_t collide_pending(rw_world *w, float delta, int32_t time_ms, int32_t tick) {
+    rw_world_bank *bank = &w->pending;
+    for (uint32_t i = 0; i < w->count; ++i) update_cell(w, bank, w->order[i]);
+    for (uint32_t i = 0; i < w->count; ++i) {
+        rw_world_entry *e = &bank->entries[w->order[i]];
+        uint32_t flags = e->unit.flags;
+        e->collision.layer = (flags & RW_UNIT_AIRBORNE) ? 3 : (flags & RW_UNIT_SUBMERGED) ? 2 : 1;
+        if (!(flags & RW_UNIT_COLLIDABLE) || (flags & RW_UNIT_TRANSPORTED)) e->collision.layer = -1;
+    }
+    for (uint32_t i = 0; i < w->count; ++i) {
+        uint32_t slot = w->order[i];
+        rw_world_entry *e = &bank->entries[slot];
+        rw_unit_state *u = &e->unit;
+        if (!(u->flags & RW_UNIT_ORDERABLE) || (!u->motion.moved && !u->collision_dirty) ||
+            !(u->flags & RW_UNIT_CAN_MOVE) || u->next_query_ms > time_ms) continue;
+        u->collision_dirty = 0; u->motion.moved = 1;
+        float radius;
+        int32_t delay;
+        if (u->flags & RW_UNIT_MOVING) {
+            radius = u->radius + 7.0f;
+            delay = e->collision.neighbors.count > 9 ? 200 : 50;
+        } else { radius = u->radius + 5.0f; delay = 250; }
+        u->next_query_ms = add_java_int(time_ms, delay + (int32_t)(i % 50u));
+        e->collision.neighbors.count = 0;
+        int32_t result = collect_candidates(w, slot, radius);
+        if (result < 0) return result;
+        if (e->collision.neighbors.count > 9 && u->spawned_ms > add_java_int(time_ms, -400)) {
+            u->next_query_ms = add_java_int(time_ms, 5 + (int32_t)(i % 5u));
+            u->collision_dirty = 1;
+        }
+    }
+    for (uint32_t i = 0; i < w->count; ++i) {
+        rw_world_entry *e = &bank->entries[w->order[i]];
+        rw_unit_state *u = &e->unit;
+        if (!(u->flags & RW_UNIT_ORDERABLE) || !u->motion.moved ||
+            !(u->flags & RW_UNIT_CAN_MOVE) || !e->collision.neighbors.count) continue;
+        u->collision_dirty = 1;
+        for (uint32_t j = 0; j < e->collision.neighbors.count; ++j) {
+            int32_t candidate = find_slot(w, e->collision.neighbors.ids[j]);
+            if (candidate < 0) return RW_INVALID;
+            rw_world_entry *other = &bank->entries[candidate];
+            rw_body a = body_view(e), b = body_view(other);
+            int32_t result = rw_collision_pair(&a, &b, delta, tick);
+            if (result < 0) return result;
+            store_contact(e, &a); store_contact(other, &b);
+        }
+    }
+    return RW_OK;
+}
+
+int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick) {
+    if (!world || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(world);
+    int32_t result = collide_pending(world, delta, time_ms, tick);
+    if (result != RW_OK) return result;
+    commit_step(world, time_ms, tick);
+    return RW_OK;
+}
+
+int32_t rw_world_step(rw_world *world, float delta) {
+    if (!world || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(world);
+    int32_t time_ms = rw_java_int((float)world->config.time_ms + delta * 16.666666f);
+    int32_t tick = add_java_int(world->config.tick, 1);
+    for (uint32_t i = 0; i < world->count; ++i) {
+        rw_unit_state *u = &world->pending.entries[world->order[i]].unit;
+        if (!(u->flags & RW_UNIT_ORDERABLE)) continue;
+        u->motion.moved = 0;
+        if ((u->flags & (RW_UNIT_DEAD | RW_UNIT_TRANSPORTED)) || !(u->flags & RW_UNIT_ACTIVE)) continue;
+        int32_t result;
+        if (u->flags & RW_UNIT_CAN_MOVE) {
+            result = rw_motion_integrate(&u->motion, delta, (u->flags & RW_UNIT_ATTACHED) != 0);
+            if (result != RW_OK) return result;
+        } else {
+            if (u->motion.turn_lock > 0.0f)
+                u->motion.turn_lock = rw_approach_zero(u->motion.turn_lock, delta);
+            if (u->motion.push_x != 0.0f || u->motion.push_y != 0.0f) {
+                u->motion.push_x = u->motion.push_y = 0.0f;
+                u->motion.moved = 1;
+            }
+        }
+    }
+    int32_t result = collide_pending(world, delta, time_ms, tick);
+    if (result != RW_OK) return result;
+    commit_step(world, time_ms, tick);
+    return RW_OK;
+}

@@ -2,7 +2,7 @@
 
 以 **C17** 编写的可嵌入 Rusted Warfare 数值内核，通过同一 C ABI 提供 Rust、Java、Python 调用示例。
 
-项目最终的“引擎”是**完整的无界面游戏运行时**：没有用户交互前端，但保留碰撞、地图、寻路、命令执行、战斗、经济、AI、规则、网络同步和存档等逻辑。宿主通过 API 提交命令、读取状态。当前实现了数学、空地移动、转向、单位两两推开与邻近候选收集。**还不能运行完整对局，也不能宣称整个引擎与原版完全一致。**
+项目最终的“引擎”是**完整的无界面游戏运行时**：没有用户交互前端，但保留碰撞、地图、寻路、命令执行、战斗、经济、AI、规则、网络同步和存档等逻辑。宿主通过 API 提交命令、读取状态。当前实现了数学、空地移动、转向、单位推开、持久世界、空间索引与全局碰撞调度。**还不能运行完整对局，也不能宣称整个引擎与原版完全一致。**
 
 ## 当前能力
 
@@ -10,9 +10,10 @@
 - 空地运动：直接速度与惯性模式、漂移衰减、侧移、碰撞偏移消费。
 - 转向：角速度/角加速度、转向锁、倒车切换。
 - 碰撞：层过滤、排除单位、质量分配、编队权重、静态目标、接触记录、最多 10 个邻近候选。
-- C ABI 无堆分配、无可变全局世界，状态和生命周期由宿主持有。
+- 世界：保持单位创建顺序、32×32 空间桶、候选刷新时间与两遍碰撞；支持增删、状态读取和整帧错误回滚。
+- 数值接口无堆分配；世界接口管理内存与旧对象引用，每帧无需分配，没有可变全局世界。
 
-完整寻路、地图阻挡、全局碰撞调度、命令、单位定义、武器、经济、AI、网络同步、存档等仍待实现，见 [架构与后续边界](docs/architecture.md)。
+完整寻路、地图阻挡、命令及编队碰撞的订单副作用、单位定义、武器、经济、AI、网络同步、存档等仍待实现，见 [架构与后续边界](docs/architecture.md)。
 
 ## 构建与运行
 
@@ -57,6 +58,8 @@ java --enable-native-access=ALL-UNNAMED -cp build/examples Collision build/rw_en
 
 Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，使用 [Rust ABI 声明](bindings/rust/rw_engine.rs)。Python 用标准库 `ctypes`，Java 用标准 FFM，不需要 JNI/JNA 或第三方运行时包。
 
+同一脚本也运行三个 `world` 示例：创建 C 世界、加入两个单位、推进 120 步并读取位置、推开量、候选数及计时状态。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
+
 ## C 调用
 
 ```c
@@ -92,3 +95,11 @@ python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 扩大验证已覆盖 Clang 与 MSVC、三组随机种子、原始浮点位边界及连续 600 步，**每组 911,493 条比较、0 差异**；另有 Java 纯解释模式检查。多单位场景组合候选收集、两两推开与移动，最多 16 个单位。扩大验证发现并修复了 MSVC 将 `abs(-0)` 改成 `+0` 的问题。
 
 这里的“一致”只针对记录的输入和执行环境，不能替代全输入证明。APK 移动覆盖无订单、非倒车的部分场景；完整移动调度、Android ART、C 与服务器整局状态及 Mixin 后数值行为的差分尚未验证。另已实际运行 HPS 的启动、单位数据和本机 1v1／5v5 测试，7 项测试通过；这是参考端的运行基线，不是 C 的完整对局验证，日志中的告警也保留在 [验证记录](docs/validation.md)。可用 `--math-seed`、`--unit-seed`、`--steps` 和 `--java-mode interpreted` 复现不同数值配置。
+
+世界调度使用独立验证器，直接执行原版空间索引和全局调度方法：
+
+```sh
+python tools/compare_world.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --asm-jar "C:/path/asm.jar" --apk-jar "C:/path/apk-converted.jar" --scenes 36 --steps 600
+```
+
+Clang 构建下，桌面和 HPS 随包运行库各 21,758 个世界快照、APK 21,636 个快照逐位一致。APK 世界测试覆盖空间索引和碰撞调度，桌面和 HPS 随包运行库另覆盖空地运动、挂载单位和三语言示例场景。整局命令流的验证仍待完成。

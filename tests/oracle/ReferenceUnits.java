@@ -121,14 +121,19 @@ public final class ReferenceUnits implements Opcodes {
         overrides.put((apk ? "aU" : "bl") + "()I", "turrets");
         overrides.put((apk ? "aV" : "bm") + "()Z", "turretRotation");
         overrides.put((apk ? "a" : "c") + "(Z)V", "noop");
+        overrides.put((apk ? "H" : "I") + "()Z", "canMove");
+        overrides.put((apk ? "h" : "i") + "()Z", "airborne");
+        overrides.put("Q()Z", "submerged");
         if (!apk) overrides.put("bk()Z", "skipOrders");
         mobileFixture = fixture(loader, mobile, "OracleMobile", overrides);
-        overrides.put((apk ? "H" : "I") + "()Z", "canMove");
         staticFixture = fixture(loader, orderable, "OracleStatic", overrides);
-        baseFixture = fixture(loader, unitBase, "OracleBase", Map.of(
-            (apk ? "bu" : "bN") + "()F", "mass",
-            apk ? "bv()I" : "s(" + unitDesc + ")I", "divisor",
-            "a(" + unitDesc + "F)Z", "handles"));
+        Map<String,String> baseOverrides = new HashMap<>();
+        baseOverrides.put((apk ? "bu" : "bN") + "()F", "mass");
+        baseOverrides.put(apk ? "bv()I" : "s(" + unitDesc + ")I", "divisor");
+        baseOverrides.put("a(" + unitDesc + "F)Z", "handles");
+        baseOverrides.put((apk ? "h" : "i") + "()Z", "airborne");
+        baseOverrides.put("Q()Z", "submerged");
+        baseFixture = fixture(loader, unitBase, "OracleBase", baseOverrides);
         collision = orderable.getDeclaredMethod("a", unitBase, float.class, boolean.class);
         collision.setAccessible(true);
         movement = MethodHandles.privateLookupIn(orderable, MethodHandles.lookup())
@@ -146,6 +151,7 @@ public final class ReferenceUnits implements Opcodes {
 
     Object motion(int[] values) throws Exception {
         Object unit = UNSAFE.allocateInstance(mobileFixture);
+        set(unit,"canMove",true);
         for (int i = 0; i < 21; ++i)
             set(unit, motionFields[i], i < 17 ? (Object)Float.intBitsToFloat(values[i]) : values[i] != 0);
         if (!apk) {

@@ -46,7 +46,7 @@ def main():
              "-Wpedantic", "-fno-fast-math", "-ffp-contract=off", "-fexcess-precision=standard",
              "-fvisibility=hidden", "-I", str(ROOT / "include")]
     sources = [str(ROOT / "src" / name) for name in
-               ("rw_math.c", "rw_motion.c", "rw_collision.c")]
+               ("rw_math.c", "rw_motion.c", "rw_collision.c", "rw_world.c")]
     shared = ["-shared", "-DRW_BUILD_SHARED"]
     if os.name != "nt":
         shared += ["-fPIC"]
@@ -54,10 +54,11 @@ def main():
     subprocess.run(command, check=True, cwd=ROOT)
     print("Built", library_path(build), flush=True)
     if args.test:
-        executable = build / ("test_engine.exe" if os.name == "nt" else "test_engine")
-        subprocess.run(cc + flags + sources + [str(ROOT / "tests/test_engine.c"),
-                       "-o", str(executable), "-lm"], check=True, cwd=ROOT)
-        subprocess.run([str(executable)], check=True)
+        for name in ("test_engine", "test_world"):
+            executable = build / (name + (".exe" if os.name == "nt" else ""))
+            subprocess.run(cc + flags + sources + [str(ROOT / "tests" / (name + ".c")),
+                           "-o", str(executable), "-lm"], check=True, cwd=ROOT)
+            subprocess.run([str(executable)], check=True)
 
 
 if __name__ == "__main__":

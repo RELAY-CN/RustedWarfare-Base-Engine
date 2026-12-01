@@ -1,0 +1,68 @@
+"""World ABI; ordering, spatial indexing and simulation run in C."""
+import ctypes as C
+from enum import IntFlag
+
+from rw_engine import Motion, Neighbors, load as load_engine
+
+
+class UnitFlags(IntFlag):
+    MOBILE = 1 << 0
+    ORDERABLE = 1 << 1
+    CAN_MOVE = 1 << 2
+    COLLIDABLE = 1 << 3
+    AIRBORNE = 1 << 4
+    SUBMERGED = 1 << 5
+    TRANSPORTED = 1 << 6
+    DEAD = 1 << 7
+    MOVING = 1 << 8
+    ATTACHED = 1 << 9
+    ACTIVE = 1 << 10
+
+
+class WorldConfig(C.Structure):
+    _fields_ = [("capacity", C.c_uint32)] + [
+        (name, C.c_int32) for name in
+        "map_width map_height tile_width tile_height time_ms tick".split()]
+
+
+class UnitState(C.Structure):
+    _fields_ = [("motion", Motion)] + [(name, C.c_float) for name in
+        "radius mass formation_age moving_time".split()] + [
+        ("id", C.c_uint32), ("team", C.c_int32), ("excluded_id", C.c_uint32),
+        ("leader_id", C.c_uint32), ("leader_priority", C.c_uint32),
+        ("push_divisor", C.c_int32), ("handles_collision", C.c_uint32),
+        ("last_contact", C.c_uint32), ("last_contact_tick", C.c_int32),
+        ("flags", C.c_uint32), ("spawned_ms", C.c_int32),
+        ("next_query_ms", C.c_int32), ("collision_dirty", C.c_uint32)]
+
+
+class CollisionState(C.Structure):
+    _fields_ = [("neighbors", Neighbors)] + [
+        (name, C.c_int32) for name in "layer cell_x cell_y cell_team".split()]
+
+
+def load(path):
+    lib = load_engine(path)
+    for name, state in [("rw_unit_state_size", UnitState),
+                        ("rw_collision_state_size", CollisionState)]:
+        function = getattr(lib, name)
+        function.argtypes, function.restype = [], C.c_uint32
+        if function() != C.sizeof(state):
+            raise RuntimeError(f"Incompatible {state.__name__} ABI")
+    signatures = {
+        "create": [C.POINTER(WorldConfig), C.POINTER(C.c_void_p)],
+        "destroy": [C.c_void_p],
+        "add": [C.c_void_p, C.POINTER(UnitState)],
+        "set": [C.c_void_p, C.POINTER(UnitState)],
+        "get": [C.c_void_p, C.c_uint32, C.POINTER(UnitState), C.POINTER(CollisionState)],
+        "remove": [C.c_void_p, C.c_uint32], "count": [C.c_void_p],
+        "id_at": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
+        "clock": [C.c_void_p, C.POINTER(C.c_int32), C.POINTER(C.c_int32)],
+        "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],
+        "step": [C.c_void_p, C.c_float],
+    }
+    for name, parameters in signatures.items():
+        function = getattr(lib, "rw_world_" + name)
+        function.argtypes = parameters
+        function.restype = None if name == "destroy" else C.c_uint32 if name == "count" else C.c_int32
+    return lib

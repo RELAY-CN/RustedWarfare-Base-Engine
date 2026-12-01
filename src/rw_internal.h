@@ -1,8 +1,13 @@
 #ifndef RW_INTERNAL_H
 #define RW_INTERNAL_H
+#include "rw_engine.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+
+int rw_valid_motion(const rw_motion *state);
+int32_t rw_motion_integrate(rw_motion *state, float delta, int hold_position);
+int rw_valid_body(const rw_body *body);
 
 /* 明确支持域避免无穷循环/中间值溢出；拒绝时公共操作不产生部分修改。 */
 static inline int rw_finite_game_value(float value) {
