@@ -66,7 +66,7 @@ RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *
 
 /* 仅调度碰撞，不推进时钟或运动；供宿主明确控制原版帧阶段。 */
 RW_API int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick);
-/* 推进原版时钟、空地移动、空间索引、两遍碰撞；地图/命令层将在此入口接入。 */
+/* 推进时钟、移动、已装入的地形阻挡、空间索引与两遍碰撞。 */
 RW_API int32_t rw_world_step(rw_world *world, float delta);
 
 #ifdef __cplusplus

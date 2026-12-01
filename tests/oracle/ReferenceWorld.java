@@ -1,5 +1,6 @@
 import java.io.PrintWriter;
 import java.lang.reflect.Method;
+import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
@@ -14,6 +15,8 @@ public final class ReferenceWorld {
     final List<Object> units;
     final Method dispatch;
     Object index;
+    Object pathEngine;
+    Object[] moveTypes;
     int time, tick;
     static final Map<String,String> APK_FIELDS=Map.ofEntries(
         Map.entry("dl","dn"),Map.entry("dm","do"),Map.entry("dn","dp"),Map.entry("bU","bW"),
@@ -54,6 +57,31 @@ public final class ReferenceWorld {
         index.getClass().getMethod("a",map.getClass()).invoke(index,map);
         set(ref.engine,"cc",index);
         time=config[5]; tick=config[6];
+        pathEngine=null;
+    }
+
+    void layer(int type, int[] cells) throws Exception {
+        Object map = get(ref.engine,"bL");
+        Class<?> costClass = Class.forName(ref.prefix + "gameFramework.k." + (ref.apk ? "h" : "i"));
+        if (pathEngine == null) {
+            Class<?> pathClass = ReferenceUnits.field(ref.engineBase, ref.apk ? "bR" : "bU").getType();
+            pathEngine = ReferenceUnits.UNSAFE.allocateInstance(pathClass);
+            set(pathEngine,"q",map);
+            set(pathEngine,"s",((Number)get(map,ref.apk ? "D" : "C")).shortValue());
+            set(pathEngine,"t",((Number)get(map,ref.apk ? "E" : "D")).shortValue());
+            moveTypes = ReferenceUnits.field(costClass,"a").getType().getEnumConstants();
+            set(pathEngine,"v",Array.newInstance(costClass,moveTypes.length));
+            set(ref.engine,ref.apk ? "bR" : "bU",pathEngine);
+        }
+        Object cost = ReferenceUnits.UNSAFE.allocateInstance(costClass);
+        set(cost,"a",moveTypes[type]);
+        String[] fields = {"d","e","f","j"};
+        for (int k=0;k<fields.length;k++) {
+            byte[] data=new byte[cells.length];
+            for (int i=0;i<data.length;i++) data[i]=(byte)(cells[i] >>> (8*k));
+            set(cost,fields[k],data);
+        }
+        Array.set(get(pathEngine,"v"),type,cost);
     }
 
     Object reference(int id) {
@@ -144,6 +172,10 @@ public final class ReferenceWorld {
                 for (int j=0;j<10;++j) ReferenceUnits.bits(out,scores==null ? 0f : scores[j]);
             } else for (int j=0;j<21;++j) ReferenceUnits.bits(out,0);
             for (String f:new String[]{"bU","dl","dm","dn"}) ReferenceUnits.bits(out,raw(get(u,f)));
+            if (pathEngine != null) {
+                ReferenceUnits.bits(out,((Enum<?>)get(u,"moveType")).ordinal());
+                for (String f:new String[]{"cl","b","a"}) ReferenceUnits.bits(out,raw(get(u,f)));
+            }
         }
         out.println();
     }
@@ -160,6 +192,18 @@ public final class ReferenceWorld {
                         for (int[] value:values) load(value);
                     }
                     case "set" -> load(ReferenceUnits.read(in,38));
+                    case "layer" -> {
+                        int type=in.nextInt(), n=in.nextInt();
+                        layer(type,ReferenceUnits.read(in,n));
+                    }
+                    case "terrain" -> {
+                        int[] v=ReferenceUnits.read(in,5);
+                        Object u=reference(v[0]);
+                        set(u,"moveType",moveTypes[v[1]]);
+                        set(u,"cl",Float.intBitsToFloat(v[2]));
+                        set(u,"b",Float.intBitsToFloat(v[3]));
+                        set(u,"a",v[4]);
+                    }
                     case "remove" -> {
                         Object u=reference(ReferenceUnits.read(in,1)[0]);
                         set(u,"bV",true);

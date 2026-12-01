@@ -14,6 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
+from rw_terrain import TerrainState, TileCost, load as load_terrain
 
 
 def state_words(values, cls):
@@ -108,6 +109,7 @@ def scenarios(seed, count, steps, dispatch_only=False):
 
 def run_c(lib, lines):
     world = C.c_void_p()
+    terrain_enabled = False
     expected, origins = [], []
     def checked(result):
         if result != 0:
@@ -122,11 +124,16 @@ def run_c(lib, lines):
             checked(lib.rw_world_id_at(world, ordinal, C.byref(identity)))
             checked(lib.rw_world_get(world, identity, C.byref(unit), C.byref(collision)))
             values += words(unit) + words(collision)
+            if terrain_enabled:
+                terrain = TerrainState()
+                checked(lib.rw_world_get_terrain_state(world, identity, C.byref(terrain)))
+                values += words(terrain)
         expected.append(hexwords(values)); origins.append({"input_line": line_number, "step": len(expected)})
     try:
         for line_number, line in enumerate(lines, 1):
             operation, *tokens = line.split()
             if operation == "new":
+                terrain_enabled = False
                 lib.rw_world_destroy(world); world = C.c_void_p()
                 config = state_words([int(t, 16) for t in tokens], WorldConfig)
                 checked(lib.rw_world_create(C.byref(config), C.byref(world)))
@@ -139,6 +146,16 @@ def run_c(lib, lines):
             elif operation == "set":
                 unit = state_words([int(t, 16) for t in tokens], UnitState)
                 checked(lib.rw_world_set(world, C.byref(unit)))
+            elif operation == "layer":
+                kind, count = map(int, tokens[:2])
+                data = b"".join(int(t, 16).to_bytes(4, "little") for t in tokens[2:])
+                if len(data) != count * 4: raise ValueError("Invalid layer length")
+                cells = (TileCost * count).from_buffer_copy(data)
+                checked(lib.rw_world_set_cost_layer(world, kind, cells, count))
+                terrain_enabled = True
+            elif operation == "terrain":
+                v = [int(t, 16) for t in tokens]
+                checked(lib.rw_world_set_terrain_state(world, v[0], C.byref(state_words(v[1:], TerrainState))))
             elif operation == "remove":
                 checked(lib.rw_world_remove(world, int(tokens[0], 16)))
             elif operation in ("step", "collide"):
@@ -154,6 +171,35 @@ def run_c(lib, lines):
     return expected, origins
 
 
+def terrain_scenarios(seed, count, steps):
+    rng = random.Random(seed)
+    lines, groups = [], []
+    for scene in range(count):
+        w, h = rng.randrange(6, 21), rng.randrange(5, 16)
+        tw, th = rng.choice((10, 16, 20, 30)), rng.choice((10, 16, 20, 30))
+        cfg = WorldConfig(1, w, h, tw, th)
+        lines.append("new " + hexwords(words(cfg)))
+        for kind in range(8):
+            cells = [rng.choice((0, 0, 0, 0, 0x000000ff, 0x0000ff00, 0x00ff0000,
+                                 0x03020105, 0x04000000)) for _ in range(w*h)]
+            lines.append(f"layer {kind} {w*h} " + hexwords(cells))
+        unit = UnitState(id=1, mass=100, radius=5, flags=F.MOBILE | F.ORDERABLE | F.CAN_MOVE | F.ACTIVE)
+        for step in range(steps):
+            if step % 8 == 0:
+                # 紧贴格线与地图边界，覆盖斜向、负坐标和越过多个格子的候选位置。
+                x, y = rng.randrange(-1,w+1)*tw, rng.randrange(-1,h+1)*th
+                unit.motion = Motion(x=x+rng.choice((-0.01,0,0.01,1)), y=y+rng.choice((-0.01,0,0.01,1)),
+                                     vx=rng.uniform(-2*tw,2*tw), vy=rng.uniform(-2*th,2*th),
+                                     push_x=rng.uniform(-12,12), push_y=rng.uniform(-12,12), y_scale=1)
+                command = "add 1 " if step == 0 else "set "
+                lines.append(command + hexwords(words(unit)))
+                state = TerrainState((scene + step//8) % 8, rng.choice((0,0,0,1.5)), rng.choice((0,2.5)), 0)
+                lines.append("terrain " + hexwords([1, *words(state)]))
+            lines.append("step " + hexwords([bits(rng.choice((0,0.5,1,2)))]))
+            groups.append("terrain_step")
+    return lines, groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -164,12 +210,15 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = load(args.library)
+    lib = (load_terrain if args.terrain else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        lines, groups = scenarios(args.seed, args.scenes, args.steps, name == "apk")
+        if args.terrain:
+            lines, groups = terrain_scenarios(args.seed, args.scenes, args.steps)
+        else:
+            lines, groups = scenarios(args.seed, args.scenes, args.steps, name == "apk")
         inputs = output / f"{name}-world.txt"; inputs.write_text("\n".join(lines) + "\n", encoding="utf-8")
         expected, origins = run_c(lib, lines)
         (output / f"{name}-expected.out").write_text("\n".join(expected) + "\n", encoding="utf-8")
@@ -202,6 +251,7 @@ def main():
     parser.add_argument("--seed", type=int, default=115)
     parser.add_argument("--scenes", type=int, default=24)
     parser.add_argument("--steps", type=int, default=300)
+    parser.add_argument("--terrain", action="store_true", help="Compare movement on supplied terrain cost layers")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
     if args.scenes < 1 or args.steps < 1: parser.error("Scene and step counts must be positive")
@@ -210,7 +260,7 @@ def main():
         parser.error("Within the repository, --output must be under .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "steps": args.steps, "java_mode": args.java_mode, "references": {},
+              "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:
