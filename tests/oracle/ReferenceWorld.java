@@ -60,6 +60,7 @@ public final class ReferenceWorld {
         index.getClass().getMethod("a",map.getClass()).invoke(index,map);
         set(ref.engine,"cc",index);
         time=config[5]; tick=config[6];
+        set(ref.engine,"bx",tick);
         pathEngine=null;
         solver=null;
     }
@@ -111,6 +112,7 @@ public final class ReferenceWorld {
                 Object layer = Array.get(get(pathEngine,"v"),k);
                 int width = ((Number)get(map,widthField)).intValue(), height = ((Number)get(map,heightField)).intValue();
                 set(layer,"q",pathEngine); set(layer,"b",width); set(layer,"c",height);
+                set(layer,"k",-99);
                 if (k == 1 || k >= 4) {
                     var build = layer.getClass().getDeclaredMethod(ref.apk ? "a" : "b");
                     build.setAccessible(true); build.invoke(layer);
@@ -177,7 +179,7 @@ public final class ReferenceWorld {
         }
     }
 
-    void route(Scanner in, PrintWriter out) throws Exception {
+    void route(Scanner in, PrintWriter out, boolean plan) throws Exception {
         prepareSolver(true);
         Object unit = reference(in.nextInt());
         int[] target = ReferenceUnits.read(in,2);
@@ -189,23 +191,32 @@ public final class ReferenceWorld {
             Class<?> nodeType = ReferenceUnits.field(ref.orderable,nodes).getType().getComponentType();
             set(unit,nodes,Array.newInstance(nodeType,120));
         }
-        if ((float)get(unit,px) != x || (float)get(unit,py) != y) set(unit,counter,(byte)0);
-        set(unit,px,x); set(unit,py,y);
         set(get(ref.engine,ref.apk ? "bU" : "bX"),ref.apk ? "C" : "B",(flags & 1) != 0);
-        Method queue = ref.orderable.getMethod("a",float.class,float.class,int.class,boolean.class,boolean.class,boolean.class);
-        set(unit,path,queue.invoke(unit,x,y,radius,false,(flags & 4) != 0,(flags & 2) != 0));
+        if (plan) {
+            boolean wide = in.nextInt() != 0;
+            Method method = ref.orderable.getDeclaredMethod("a",float.class,float.class,int.class,boolean.class,boolean.class);
+            method.setAccessible(true);
+            method.invoke(unit,x,y,radius,wide,(flags & 2) != 0);
+        } else {
+            if ((float)get(unit,px) != x || (float)get(unit,py) != y) set(unit,counter,(byte)0);
+            set(unit,px,x); set(unit,py,y);
+            Method queue = ref.orderable.getMethod("a",float.class,float.class,int.class,boolean.class,boolean.class,boolean.class);
+            set(unit,path,queue.invoke(unit,x,y,radius,false,(flags & 4) != 0,(flags & 2) != 0));
+        }
         Method receive = ref.orderable.getDeclaredMethod("b",ref.engineBase);
         receive.setAccessible(true);
         int stages=in.nextInt();
         for (int i=0;i<=stages;++i) {
             if (i>0) {
                 float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+                set(ref.engine,"bx",++tick);
                 receive.invoke(unit,ref.engine);
                 pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
             }
             int count=(int)get(unit,ref.apk ? "ay" : "aw");
             for (Object value : new Object[]{get(unit,px),get(unit,py),get(unit,path)!=null,
                     get(unit,ref.apk ? "s" : "u"),count,get(unit,counter)}) ReferenceUnits.bits(out,raw(value));
+            if (plan) ReferenceUnits.bits(out,get(unit,"cK"));
             for (int j=0;j<count;++j) {
                 Object node=Array.get(get(unit,nodes),j);
                 ReferenceUnits.bits(out,get(node,"a")); ReferenceUnits.bits(out,get(node,"b"));
@@ -309,7 +320,7 @@ public final class ReferenceWorld {
                 String operation=in.next();
                 switch (operation) {
                     case "path", "schedule" -> path(in,out,operation.equals("schedule"));
-                    case "route" -> route(in,out);
+                    case "route", "plan" -> route(in,out,operation.equals("plan"));
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> {
                         int n=in.nextInt(); int[][] values=new int[n][];

@@ -198,7 +198,18 @@ static int unit_paths(void) {
     CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && state.pending);
     CHECK(rw_world_step(w,0) == RW_OK);
     CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && !state.pending && state.single_node_count == 2);
-    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK && rw_world_remove(w,1) == RW_OK);
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK);
+    /* 同格改目标后旧请求仍会交付；末点用接收时的目标，提交失败保留当前航点。 */
+    rw_vec2 adjusted = {20.125f,2.75f};
+    CHECK(rw_world_plan_unit_path(w,1,adjusted,&options) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && state.pending && state.count == 1);
+    CHECK(points[0].x == adjusted.x && points[0].y == adjusted.y && !state.single_node_count);
+    options.flags = 128;
+    CHECK(rw_world_plan_unit_path(w,1,(rw_vec2){34,5},&options) == RW_INVALID);
+    CHECK(rw_world_step(w,12) == RW_OK && rw_world_step(w,0) == RW_OK && rw_world_step(w,0) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && !state.pending && state.single_node_count == 1);
+    CHECK(points[0].x == adjusted.x && points[0].y == adjusted.y && state.target.x == adjusted.x);
+    CHECK(rw_world_remove(w,1) == RW_OK);
     rw_world_destroy(w);
     return 0;
 }

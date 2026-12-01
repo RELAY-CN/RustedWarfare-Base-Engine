@@ -81,5 +81,6 @@ unsafe extern "C" {
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
     pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
+    pub fn rw_world_plan_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_get_unit_path(world: *const c_void, id: u32, state: *mut UnitPathState, points: *mut Vec2, capacity: u32) -> i32;
 }
