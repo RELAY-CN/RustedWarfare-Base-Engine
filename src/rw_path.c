@@ -56,6 +56,22 @@ static int take(open_list *q, int32_t *pos) {
 }
 
 static int32_t clip(int32_t n, int32_t size) { return n < 0 ? 0 : n < size ? n : size-1; }
+
+float rw_path_delay(const rw_path_request *r, int32_t width, int32_t height, uint32_t flags) {
+    int x = abs(clip(r->start.x,width)-clip(r->end.x,width));
+    int y = abs(clip(r->start.y,height)-clip(r->end.y,height));
+    int distance = x > y ? x : y;
+    float delay;
+    if (!(flags & RW_PATH_LOCKSTEP)) delay = distance < 1000 ? 180.0f : 360.0f;
+    else if (distance < 15) delay = 12;
+    else if (distance < 50) delay = 16;
+    else if (distance < 200) delay = 24;
+    else if (distance < 400) delay = 50;
+    else if (distance < 1000) delay = 100;
+    else if (distance < 2000) delay = 200;
+    else delay = 300;
+    return flags & RW_PATH_LOW_PRIORITY ? delay * 2 + 50 : delay;
+}
 static int32_t estimate(int32_t x, int32_t y, rw_grid_point target) {
     int ax = abs(x-target.x), ay = abs(y-target.y);
     return 11*(ax+ay) - 7*(ax < ay ? ax : ay);
@@ -146,8 +162,21 @@ static int32_t parent(const visit *v, int32_t pos, int height) {
     return pos - dx[dir]*height - dy[dir];
 }
 
+static int32_t prepare_output(rw_grid_point **out, uint32_t capacity, uint32_t *count,
+                              uint32_t length, rw_grid_point **owned) {
+    if (owned && length) {
+        size_t bytes = (size_t)length * sizeof(**out);
+        if (bytes / sizeof(**out) != length) return RW_ALLOCATION;
+        *out = malloc(bytes);
+        if (!*out) return RW_ALLOCATION;
+        *owned = *out;
+    }
+    *count = length;
+    return owned || capacity >= length ? RW_OK : RW_CAPACITY;
+}
+
 static int32_t emit(const visit *visits[2], const int32_t join[2], int size, int height,
-                    rw_grid_point *out, uint32_t capacity, uint32_t *count) {
+                    rw_grid_point *out, uint32_t capacity, uint32_t *count, rw_grid_point **owned) {
     uint32_t lengths[2] = {0,0};
     for (int side = 0; side < 2; ++side) {
         for (int pos = join[side]; pos >= 0; pos = parent(visits[side],pos,height)) {
@@ -157,8 +186,8 @@ static int32_t emit(const visit *visits[2], const int32_t join[2], int size, int
     uint32_t n = lengths[0]+lengths[1];
     /* 原版仅在路径还有第二个格点时剔除起点。 */
     uint32_t skip = n > 1;
-    *count = n-skip;
-    if (capacity < *count) return RW_CAPACITY;
+    int32_t status = prepare_output(&out,capacity,count,n-skip,owned);
+    if (status != RW_OK) return status;
     for (int side = 0; side < 2; ++side) {
         uint32_t i = 0;
         for (int pos = join[side]; pos >= 0; pos = parent(visits[side],pos,height), ++i) {
@@ -170,13 +199,14 @@ static int32_t emit(const visit *visits[2], const int32_t join[2], int size, int
 }
 
 int32_t rw_path_solve(const rw_tile_cost *cells, const int16_t *groups, int32_t width, int32_t height,
-                      const rw_path_request *r, rw_grid_point *points, uint32_t capacity, uint32_t *count) {
+                      const rw_path_request *r, rw_grid_point *points, uint32_t capacity, uint32_t *count,
+                      rw_grid_point **owned) {
     path_map m = {cells,groups,width,height};
     rw_grid_point start = {clip(r->start.x,width),clip(r->start.y,height)};
     rw_grid_point goal = {clip(r->end.x,width),clip(r->end.y,height)}, target = goal;
     if (start.x == goal.x && start.y == goal.y) {
-        *count = 1;
-        if (!capacity) return RW_CAPACITY;
+        int32_t result = prepare_output(&points,capacity,count,1,owned);
+        if (result != RW_OK) return result;
         points[0] = start;
         return RW_OK;
     }
@@ -224,7 +254,7 @@ int32_t rw_path_solve(const rw_tile_cost *cells, const int16_t *groups, int32_t 
         if (!expand(&m,r,v[side],&q[side],pos,side ? start : target,side)) goto finish;
     }
     const visit *paths[2] = {v[0],v[1]};
-    status = emit(paths,join,size,height,points,capacity,count);
+    status = emit(paths,join,size,height,points,capacity,count,owned);
 finish:
     for (int i = 0; i < 2; ++i) { free(q[i].best.data); free(q[i].rest.data); free(v[i]); }
     return status;

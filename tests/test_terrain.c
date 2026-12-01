@@ -116,6 +116,52 @@ static int synchronous_path(void) {
     return 0;
 }
 
+static int scheduled_paths(void) {
+    rw_world_config cfg = {.capacity=1,.map_width=6,.map_height=5,.tile_width=20,.tile_height=20};
+    rw_tile_cost cells[30] = {{0}};
+    rw_world *w = NULL;
+    rw_path_job *locked = NULL, *early = NULL, *offline = NULL;
+    rw_path_request r = {.end={4,0},.movement_type=RW_MOVE_LAND};
+    rw_path_timing timing;
+    rw_grid_point points[4] = {{-1,-1}};
+    uint32_t n = 99;
+    CHECK(rw_world_create(&cfg,&w) == RW_OK);
+    CHECK(rw_world_queue_path(w,&r,0,&offline) == RW_NOT_FOUND && !offline);
+    cells[7].object = 9;
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,30) == RW_OK);
+    CHECK(rw_world_queue_path(w,&r,8,&locked) == RW_INVALID && !locked);
+    CHECK(rw_world_queue_path(w,&r,RW_PATH_LOCKSTEP,&locked) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w,RW_MOVE_LAND,cells,30) == RW_OK && cells[7].object == 0);
+    CHECK(rw_world_queue_path(w,&r,RW_PATH_LOCKSTEP,&early) == RW_OK);
+    CHECK(rw_world_queue_path(w,&r,RW_PATH_LOW_PRIORITY,&offline) == RW_OK);
+    rw_path_job_destroy(early);
+    CHECK(rw_path_job_read(locked,points,4,&n) == 0 && !n && points[0].x == -1);
+    CHECK(rw_path_job_timing(offline,&timing) == RW_OK && timing.initial == 410 && timing.readable);
+    CHECK(rw_path_job_read(offline,points,3,&n) == RW_CAPACITY && n == 4 && points[0].x == -1);
+    cells[10].terrain = -1;
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,30) == RW_OK);
+    CHECK(rw_world_collide(w,100,0,100) == RW_OK);
+    rw_unit_state u = {.id=1,.mass=1,.flags=RW_UNIT_ORDERABLE|RW_UNIT_CAN_MOVE|RW_UNIT_ACTIVE,
+                       .motion={.x=19,.push_x=5}};
+    rw_terrain_state water = {.movement_type=RW_MOVE_WATER};
+    CHECK(rw_world_add(w,&u) == RW_OK && rw_world_set_terrain_state(w,1,&water) == RW_OK);
+    CHECK(rw_world_step(w,10) == RW_NOT_FOUND);
+    CHECK(rw_path_job_timing(locked,&timing) == RW_OK && timing.remaining == 12 && !timing.released);
+    CHECK(rw_world_remove(w,1) == RW_OK);
+    CHECK(rw_world_step(w,0.25f) == RW_OK && rw_world_step(w,11.75f) == RW_OK);
+    CHECK(rw_path_job_timing(locked,&timing) == RW_OK && timing.remaining == 0 && !timing.readable);
+    CHECK(rw_world_step(w,0) == RW_OK && rw_path_job_read(locked,points,4,&n) == 1 && n == 4);
+    for (unsigned i=0; i<n; ++i) CHECK(points[i].x == (int)i+1 && points[i].y == 0);
+    CHECK(rw_world_step(w,400) == RW_OK);
+    CHECK(rw_path_job_timing(offline,&timing) == RW_OK && timing.remaining == -2 && !timing.released);
+    CHECK(rw_world_step(w,0) == RW_OK);
+    CHECK(rw_path_job_timing(offline,&timing) == RW_OK && timing.released && timing.remaining == 0);
+    rw_path_job_destroy(locked);
+    CHECK(rw_world_queue_path(w,&r,RW_PATH_URGENT_REFRESH,&early) == RW_OK);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int terrain_groups(void) {
     /* 棋盘上相邻对角不能连通，最后一个可用 short 编号之后保留原版的零尾部。 */
     enum { side=256, count=side*side };
@@ -147,6 +193,7 @@ int main(void) {
     CHECK(building_events() == 0);
     CHECK(terrain_groups() == 0);
     CHECK(synchronous_path() == 0);
+    CHECK(scheduled_paths() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);
