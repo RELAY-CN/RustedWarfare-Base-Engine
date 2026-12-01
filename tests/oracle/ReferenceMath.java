@@ -6,8 +6,15 @@ import java.util.*;
 
 /** 直接运行用户本地参考类，输入输出均为位模式；不重写参考公式。 */
 public final class ReferenceMath {
+    static void verifySource(Class<?> type, Path expected) throws Exception {
+        var source = type.getProtectionDomain().getCodeSource();
+        if (source == null || !Files.isSameFile(expected, Path.of(source.getLocation().toURI())))
+            throw new IllegalStateException("Unexpected bytecode source for " + type.getName() + ": " + source);
+    }
+
     public static void main(String[] args) throws Exception {
         Class<?> math = Class.forName(args[0]);
+        verifySource(math, Path.of(args[3]));
         boolean apk = args[0].contains(".zx.");
         Map<String, String> names = Map.ofEntries(
             Map.entry("sin_deg", "j"), Map.entry("cos_deg", "k"),

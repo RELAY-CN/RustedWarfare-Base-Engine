@@ -69,7 +69,14 @@ float rw_cos_deg(float angle) {
     return rw_cos_table[(uint32_t)rw_java_int(angle * 22.755556f) & 8191u];
 }
 float rw_sqrt(float value) { return (float)sqrt((double)value); }
-float rw_abs(float value) { return value < 0.0f ? -value : value; }
+float rw_abs(float value) {
+    uint32_t raw = rw_float_bits(value);
+    uint32_t magnitude = raw & UINT32_C(0x7fffffff);
+    /* MSVC /fp:strict 仍会把条件取负折叠为 fabs，丢失 -0。
+     * 显式保留零与 NaN 的原始位，其他数仅清除符号位。 */
+    return rw_float_from_bits(magnitude != 0 && magnitude <= UINT32_C(0x7f800000)
+                              ? magnitude : raw);
+}
 
 static int32_t atan_index(float numerator, float denominator, float scale) {
     float ratio = scale * numerator / denominator;

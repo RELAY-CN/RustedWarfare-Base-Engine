@@ -12,7 +12,7 @@
 -std=c17 -fno-fast-math -ffp-contract=off -fexcess-precision=standard
 ```
 
-MSVC 的 CMake 分支使用 `/fp:strict`；本次没有运行 MSVC 验证。构建配置不能用全局优化参数重新覆盖这些要求。`__FAST_MATH__` 与不支持的 `FLT_EVAL_METHOD` 会触发编译错误。
+MSVC 的 CMake 分支使用 `/fp:strict /utf-8`，已运行 MSVC 19.51.36244.0 的 Release 验证。构建配置不能用全局优化参数重新覆盖这些要求。`__FAST_MATH__` 与不支持的 `FLT_EVAL_METHOD` 会触发编译错误。
 
 运行线程必须为 round-to-nearest，不能启用 FTZ/DAZ。`rw_check_float_environment()` 用实际的 subnormal 运算检查它们；不会偷偷更改宿主线程状态。核心契约测试实际切换舍入模式和 x86 FTZ/DAZ，确认会拒绝不兼容环境。
 
@@ -30,6 +30,8 @@ MSVC 的 CMake 分支使用 `/fp:strict`；本次没有运行 MSVC 验证。构�
 
 三角表来自 `tools/GenerateTables.java` 的 `StrictMath` 公式，输出为精确十六进制常量。生成器不读取游戏或私有服务器文件。表已重新生成并按文件字节核对。
 
+MSVC 19.51 实测会将 `value < 0 ? -value : value` 优化为 `andps` 清除符号位，即使指定 `/fp:strict`。因此 `rw_abs` 用整数位操作明确保留负零及 NaN 原始位。不能仅凭严格浮点参数推断编译器结果一致；应实际运行契约测试和原版差分。
+
 ## 输入域
 
 状态型接口的全部 float 输入须有限且在 [-1e6, 1e6] 内，其他条件见 [接口契约](api.md)。输入或输出结构超出此域会返回错误；这类拒绝是宿主边界约束，不应理解成原版非法状态行为。
@@ -40,7 +42,7 @@ NaN/Infinity 的完整 payload、信号 NaN 异常与所有超大数输入不属
 
 ## 证据范围
 
-当前实测环境为 Windows x64、Zig 0.13.0 所带 Clang 18.1.6、JDK 25、Python 3.13、Rust 1.100.1。其他 CPU、操作系统、编译器版本、libm 和 Android ART 必须重新跑差分验证，不能由语言标准直接推定已验证。
+当前实测环境为 Windows x64、Zig 0.13.0 所带 Clang 18.1.6、MSVC 19.51.36244.0、JDK 25（混合执行与纯解释）、Python 3.13、Rust 1.100.1。其他 CPU、操作系统、编译器版本、libm 和 Android ART 必须重新跑差分验证，不能由语言标准直接推定已验证。
 
 桌面版与私有服务器归档内的 `game-lib.jar` SHA-256 相同。因此服务器包内原生游戏方法与桌面方法得到相同结果，这不是两个独立算法的相互印证。
 
@@ -48,7 +50,7 @@ APK 使用 dex2jar 2.4 转换到 JVM 运行，数学、移动更新、转向、�
 
 探索更宽输入时确认：APK 内联订单处理会在部分倒车惯性状态中将 throttle 从 `+0` 改为 `-0`。C 的运动入口接收订单处理后的 throttle 并原样保留它；它不实现该订单副作用。此差异没有通过 epsilon、零归并或修改参考方法隐藏。后续整合命令层时必须纳入逐位验收。
 
-无头服务器只使用本地包内的游戏 JAR 做参考。没有启动完整服务器，也没有执行其 ASM/Mixin 变换流水线，不能宣称与加载插件后的服务器完整对局数据一致。
+上述 C 数值差分使用服务器本地包内的原生游戏 JAR。另已运行服务器自带的真实 Headless 启动、单位数据和本机 1v1／5v5 测试，经过其模块加载和变换链路；7 项测试通过，覆盖开局及早期 tick 推进。该组测试没有接入 C，也没有逐 tick 比较双方状态；不能宣称 C 与变换后方法或服务器完整对局数据一致。实际告警与复现条件见 [验证记录](validation.md)。
 
 ## 原版符号映射
 
