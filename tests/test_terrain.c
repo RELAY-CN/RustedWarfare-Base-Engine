@@ -83,6 +83,39 @@ static int building_events(void) {
     return 0;
 }
 
+static int synchronous_path(void) {
+    enum { width=31, height=54, size=width*height };
+    rw_tile_cost cells[size];
+    rw_grid_point points[45];
+    rw_path_request r = {.start={22,47},.end={5,2},.movement_type=RW_MOVE_OVER_CLIFF_WATER,
+                         .goal_radius=1,.clearance_threshold=2};
+    rw_world *w = NULL;
+    rw_world_config cfg = {.capacity=1,.map_width=width,.map_height=height,.tile_width=20,.tile_height=20};
+    uint32_t count = 0;
+    for (int i=0; i<size; ++i) cells[i] = (rw_tile_cost){.clearance=4};
+    CHECK(rw_world_create(&cfg,&w) == RW_OK);
+    CHECK(rw_world_set_cost_layer(w,r.movement_type,cells,size) == RW_OK);
+    points[0] = (rw_grid_point){-1,-1};
+    CHECK(rw_world_find_path(w,&r,points,44,&count) == RW_CAPACITY && count == 45);
+    CHECK(points[0].x == -1 && points[0].y == -1);
+    CHECK(rw_world_find_path(w,&r,points,45,&count) == RW_OK && count == 45);
+    for (int i=0; i<45; ++i) {
+        /* 原版在第 22 个格点开始向左转，错误的同分排序会改变整段对角线。 */
+        int expected_x = i < 21 ? 23 : i < 39 ? 43-i : 5;
+        CHECK(points[i].x == expected_x && points[i].y == 46-i);
+    }
+    r.start = (rw_grid_point){-1,100};
+    r.end = (rw_grid_point){0,height-1};
+    CHECK(rw_world_find_path(w,&r,NULL,0,&count) == RW_CAPACITY && count == 1);
+    CHECK(rw_world_find_path(w,&r,points,1,&count) == RW_OK && points[0].x == 0 && points[0].y == height-1);
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_NONE,cells,size) == RW_OK);
+    r.movement_type = RW_MOVE_NONE;
+    r.end.x++;
+    CHECK(rw_world_find_path(w,&r,NULL,0,&count) == RW_OK && count == 0);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int terrain_groups(void) {
     /* 棋盘上相邻对角不能连通，最后一个可用 short 编号之后保留原版的零尾部。 */
     enum { side=256, count=side*side };
@@ -113,6 +146,7 @@ int main(void) {
     CHECK(occupancy() == 0);
     CHECK(building_events() == 0);
     CHECK(terrain_groups() == 0);
+    CHECK(synchronous_path() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

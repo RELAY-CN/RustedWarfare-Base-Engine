@@ -46,7 +46,7 @@ def main():
              "-Wpedantic", "-fno-fast-math", "-ffp-contract=off", "-fexcess-precision=standard",
              "-fvisibility=hidden", "-I", str(ROOT / "include")]
     sources = [str(ROOT / "src" / name) for name in
-               ("rw_math.c", "rw_motion.c", "rw_collision.c", "rw_world.c", "rw_terrain.c")]
+               ("rw_math.c", "rw_motion.c", "rw_collision.c", "rw_world.c", "rw_terrain.c", "rw_path.c")]
     shared = ["-shared", "-DRW_BUILD_SHARED"]
     if os.name != "nt":
         shared += ["-fPIC"]

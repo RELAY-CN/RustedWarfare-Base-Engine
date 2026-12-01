@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import GridPoint, TerrainState, TileCost, load as load_terrain
+from rw_terrain import GridPoint, PathRequest, TerrainState, TileCost, load as load_terrain
 
 
 def state_words(values, cls):
@@ -156,6 +156,18 @@ def run_c(lib, lines):
             elif operation == "terrain":
                 v = [int(t, 16) for t in tokens]
                 checked(lib.rw_world_set_terrain_state(world, v[0], C.byref(state_words(v[1:], TerrainState))))
+            elif operation == "path":
+                kind,x,y,tx,ty,radius = map(int,tokens[:6])
+                heading, = struct.unpack(">f",bytes.fromhex(tokens[6]))
+                reverse,wide,threshold = map(int,tokens[7:])
+                request = PathRequest(GridPoint(x,y),GridPoint(tx,ty),kind,radius,threshold,
+                                      heading,heading == heading,reverse,wide)
+                capacity = 2 * config.map_width * config.map_height
+                path = (GridPoint * capacity)()
+                length = C.c_uint32()
+                checked(lib.rw_world_find_path(world,C.byref(request),path,capacity,C.byref(length)))
+                expected.append(hexwords([length.value, *(v for p in path[:length.value] for v in (p.x,p.y))]))
+                origins.append({"input_line":line_number,"step":len(expected)})
             elif operation == "trace":
                 kind, x, y, tx, ty, budget, clearance, skip = map(int, tokens)
                 hit = GridPoint()
@@ -226,6 +238,34 @@ def trace_scenarios(seed, count, steps):
     return lines, groups
 
 
+def path_scenarios(seed, count, steps):
+    rng = random.Random(seed)
+    lines, groups = [], []
+    for scene in range(count):
+        w,h = rng.randint(8,85),rng.randint(8,70)
+        lines.append("new " + hexwords(words(WorldConfig(1,w,h,20,20))))
+        for kind in range(8):
+            cells = []
+            for x in range(w):
+                for y in range(h):
+                    value = 0x04000000
+                    if scene % 3 == 1:
+                        value = rng.choice([value]*12 + [0,0x02000028,0x01010000,0xff,0xff00])
+                    elif scene % 3 == 2 and x % 6 == 2 and y != (h-2 if x % 12 == 2 else 1):
+                        value = 0xff00
+                    cells.append(value)
+            lines.append(f"layer {kind} {len(cells)} " + hexwords(cells))
+        for step in range(steps):
+            kind = step % 8
+            x,y = rng.randrange(-1,w+1),rng.randrange(-1,h+1)
+            tx,ty = (x,y) if step % 23 == 0 else (rng.randrange(w),rng.randrange(h))
+            angle = rng.choice([float("nan"),-180,-45,0,45,180,360,719])
+            lines.append(f"path {kind} {x} {y} {tx} {ty} {rng.randrange(3)} {bits(angle):08x} "
+                         f"{rng.randrange(2)} {rng.randrange(2)} {rng.randrange(4)}")
+            groups.append("path")
+    return lines, groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -236,12 +276,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.trace:
+        if args.path:
+            lines, groups = path_scenarios(args.seed,args.scenes,args.steps)
+        elif args.trace:
             lines, groups = trace_scenarios(args.seed, args.scenes, args.steps)
         elif args.terrain:
             lines, groups = terrain_scenarios(args.seed, args.scenes, args.steps)
@@ -281,8 +323,11 @@ def main():
     parser.add_argument("--steps", type=int, default=300)
     parser.add_argument("--terrain", action="store_true", help="Compare movement on supplied terrain cost layers")
     parser.add_argument("--trace", action="store_true", help="Compare the desktop/HPS first blocking tile on a line")
+    parser.add_argument("--path", action="store_true", help="Compare complete synchronous point-to-point paths")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
+    if args.path and (args.trace or args.terrain):
+        parser.error("choose one of --path, --trace and --terrain")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
     if args.scenes < 1 or args.steps < 1: parser.error("Scene and step counts must be positive")
@@ -291,7 +336,8 @@ def main():
         parser.error("Within the repository, --output must be under .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace, "references": {},
+              "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
+              "path":args.path, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

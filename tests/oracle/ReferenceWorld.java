@@ -16,6 +16,7 @@ public final class ReferenceWorld {
     final Method dispatch;
     Object index;
     Object pathEngine;
+    Object solver;
     Method trace;
     Object[] moveTypes;
     int time, tick;
@@ -59,6 +60,7 @@ public final class ReferenceWorld {
         set(ref.engine,"cc",index);
         time=config[5]; tick=config[6];
         pathEngine=null;
+        solver=null;
     }
 
     void layer(int type, int[] cells) throws Exception {
@@ -90,6 +92,53 @@ public final class ReferenceWorld {
         Object value = objects.get(id);
         if (value == null) throw new IllegalArgumentException("Unknown object " + id);
         return value;
+    }
+
+    void path(Scanner in, PrintWriter out) throws Exception {
+        int type = in.nextInt();
+        short x = in.nextShort(), y = in.nextShort(), tx = in.nextShort(), ty = in.nextShort(), radius = in.nextShort();
+        float angle = Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+        boolean reverse = in.nextInt() != 0, wide = in.nextInt() != 0;
+        int clearance = in.nextInt();
+        Class<?> solverClass = Class.forName(ref.prefix+"gameFramework.k."+(ref.apk ? "n" : "o"));
+        Class<?> requestClass = Class.forName(ref.prefix+"gameFramework.k."+(ref.apk ? "j" : "k"));
+        String widthField = ref.apk ? "D" : "C", heightField = ref.apk ? "E" : "D";
+        if (solver == null) {
+            Object map = get(ref.engine,"bL");
+            Object ground = ReferenceUnits.UNSAFE.allocateInstance(ReferenceUnits.field(map.getClass(),"u").getType());
+            set(ground,"n",get(map,widthField)); set(ground,"o",get(map,heightField));
+            set(map,"u",ground);
+            var init = solverClass.getDeclaredConstructor(pathEngine.getClass());
+            init.setAccessible(true);
+            solver = init.newInstance(pathEngine);
+            solverClass.getMethod("a",map.getClass()).invoke(solver,map);
+            for (int k=0;k<moveTypes.length;k++) {
+                Object layer = Array.get(get(pathEngine,"v"),k);
+                int width = ((Number)get(map,widthField)).intValue(), height = ((Number)get(map,heightField)).intValue();
+                set(layer,"q",pathEngine); set(layer,"b",width); set(layer,"c",height);
+                if (k == 1 || k >= 4) {
+                    var build = layer.getClass().getDeclaredMethod(ref.apk ? "a" : "b");
+                    build.setAccessible(true); build.invoke(layer);
+                } else set(layer,"j",null);
+            }
+        }
+        Object request = ReferenceUnits.UNSAFE.allocateInstance(requestClass);
+        set(request,"a",pathEngine);
+        requestClass.getMethod("a",moveTypes[type].getClass(),short.class,short.class,Float.class,boolean.class)
+            .invoke(request,moveTypes[type],x,y,Float.isNaN(angle) ? null : angle,reverse);
+        requestClass.getMethod("a",short.class,short.class,short.class).invoke(request,tx,ty,radius);
+        set(request,"p",wide); set(request,"q",clearance);
+        requestClass.getMethod("e").invoke(request);
+        solverClass.getMethod("a",requestClass).invoke(solver,request);
+        var solve = solverClass.getDeclaredMethod("e");
+        solve.setAccessible(true);
+        List<?> points = (List<?>)solve.invoke(solver);
+        set(solver,"s",true);
+        ReferenceUnits.bits(out,points.size());
+        for (Object point : points) {
+            ReferenceUnits.bits(out,raw(get(point,"a"))); ReferenceUnits.bits(out,raw(get(point,"b")));
+        }
+        out.println();
     }
 
     void allocate(int[] v) throws Exception {
@@ -186,6 +235,7 @@ public final class ReferenceWorld {
             while (in.hasNext()) {
                 String operation=in.next();
                 switch (operation) {
+                    case "path" -> path(in,out);
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> {
                         int n=in.nextInt(); int[][] values=new int[n][];

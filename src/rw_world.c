@@ -471,11 +471,11 @@ int32_t rw_world_get_cost_layer(const rw_world *w, int32_t type, rw_tile_cost *c
     return RW_OK;
 }
 
-int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t count) {
-    if (!w || !groups || !valid_movement_type(type) ||
-        (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
-    if (!w->layers[type] || type == RW_MOVE_NONE || type == RW_MOVE_AIR || type == RW_MOVE_BUILDING)
-        return RW_NOT_FOUND;
+static int has_groups(int32_t type) {
+    return type == RW_MOVE_LAND || type >= RW_MOVE_WATER;
+}
+
+static int32_t prepare_groups(rw_world *w, int32_t type, uint32_t count) {
     if (!w->groups[type]) {
         /* 代价层已通过大小校验。失败时保留原世界和调用方输出。 */
         int16_t *ids = calloc(count,sizeof(*ids));
@@ -485,8 +485,37 @@ int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t
         free(queue);
         w->groups[type] = ids;
     }
+    return RW_OK;
+}
+
+int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t count) {
+    if (!w || !groups || !valid_movement_type(type) ||
+        (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
+    if (!w->layers[type] || !has_groups(type)) return RW_NOT_FOUND;
+    int32_t result = prepare_groups(w,type,count);
+    if (result != RW_OK) return result;
     memcpy(groups,w->groups[type],(size_t)count * sizeof(*groups));
     return RW_OK;
+}
+
+int32_t rw_world_find_path(rw_world *w, const rw_path_request *r,
+                           rw_grid_point *points, uint32_t capacity, uint32_t *count) {
+    if (!w || !r || !count || (capacity && !points) || !valid_movement_type(r->movement_type) ||
+        r->has_heading > 1 || r->allow_reverse > 1 || r->prefer_clearance > 1 ||
+        (r->has_heading && !rw_finite_game_value(r->heading)) || r->goal_radius < 0 ||
+        r->goal_radius > INT16_MAX || w->config.map_width >= INT16_MAX ||
+        w->config.map_height >= INT16_MAX) return RW_INVALID;
+    size_t output_bytes = (size_t)capacity * sizeof(*points);
+    if (output_bytes / sizeof(*points) != capacity ||
+        (capacity && rw_ranges_overlap(points,output_bytes,count,sizeof(*count)))) return RW_INVALID;
+    if (!w->layers[r->movement_type]) return RW_NOT_FOUND;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    if (has_groups(r->movement_type)) {
+        int32_t status = prepare_groups(w,r->movement_type,(uint32_t)(w->config.map_width * w->config.map_height));
+        if (status != RW_OK) return status;
+    }
+    return rw_path_solve(w->layers[r->movement_type],w->groups[r->movement_type],w->config.map_width,
+                         w->config.map_height,r,points,capacity,count);
 }
 
 int32_t rw_world_set_terrain_state(rw_world *w, uint32_t id, const rw_terrain_state *state) {
