@@ -61,6 +61,8 @@ RW_API int32_t rw_world_prepare_path(rw_world *world, int32_t movement_type, uin
 RW_API int32_t rw_world_set_map_tiles(rw_world *world, const rw_map_tile *tiles, uint32_t count);
 RW_API int32_t rw_world_get_cost_layer(const rw_world *world, int32_t movement_type,
                                        rw_tile_cost *cells, uint32_t count);
+/* 导出静态地形的四邻域连通区编号，列主序。无分区的移动类型返回 RW_NOT_FOUND。 */
+RW_API int32_t rw_world_get_groups(rw_world *world, int32_t movement_type, int16_t *groups, uint32_t count);
 
 /* 复制一个移动类型的地图，索引为 x * map_height + y。替换失败保留旧数据。 */
 RW_API int32_t rw_world_set_cost_layer(rw_world *world, int32_t movement_type,

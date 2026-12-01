@@ -1,5 +1,6 @@
 """Compare static path costs from local TMX tile metadata against original Java code."""
 import argparse
+import array
 import base64
 import ctypes as C
 import gzip
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -68,7 +70,7 @@ def map_input(path, tilesets):
     return width, height, result
 
 
-def prepare(lib, paths, assets, out, tmx):
+def prepare(lib, paths, assets, out, tmx, groups):
     lengths = []
     with (out/"maps.bin").open("wb") as inputs, (out/"c.bin").open("wb") as expected:
         inputs.write(struct.pack(">I", len(paths)))
@@ -86,7 +88,16 @@ def prepare(lib, paths, assets, out, tmx):
                     tiles = (MapTile * (w*h)).from_buffer(data)
                     if lib.rw_world_set_map_tiles(world,tiles,w*h): raise RuntimeError("map init failed")
                 costs = (TileCost * (w*h))()
+                ids = (C.c_int16 * (w*h))() if groups else None
                 for kind in range(8):
+                    if groups:
+                        if kind in (0,2,3): continue
+                        if lib.rw_world_get_groups(world,kind,ids,w*h): raise RuntimeError("group read failed")
+                        data_be = array.array("h")
+                        data_be.frombytes(bytes(ids))
+                        if sys.byteorder == "little": data_be.byteswap()
+                        expected.write(data_be.tobytes())
+                        continue
                     if lib.rw_world_get_cost_layer(world,kind,costs,w*h): raise RuntimeError("layer read failed")
                     expected.write(bytes(costs))
             finally:
@@ -95,19 +106,21 @@ def prepare(lib, paths, assets, out, tmx):
     return lengths
 
 
-def compare_files(expected, actual, paths, sizes):
+def compare_files(expected, actual, paths, sizes, groups):
     differences, first = 0, None
+    stride = 2 if groups else 4
     with expected.open("rb") as c, actual.open("rb") as ref:
         for path,(w,h) in zip(paths,sizes):
             for kind in range(8):
-                a,b = c.read(4*w*h),ref.read(4*w*h)
-                if len(a) != 4*w*h or len(a) != len(b): raise ValueError("short layer")
+                if groups and kind in (0,2,3): continue
+                a,b = c.read(stride*w*h),ref.read(stride*w*h)
+                if len(a) != stride*w*h or len(a) != len(b): raise ValueError("short layer")
                 if a == b: continue
                 for pos,(cv,rv) in enumerate(zip(a,b)):
                     if cv == rv: continue
                     differences += 1
                     if first is None:
-                        first = dict(map=path.name,kind=kind,x=pos//4//h,y=pos//4%h,field=pos%4,c=cv,reference=rv)
+                        first = dict(map=path.name,kind=kind,x=pos//stride//h,y=pos//stride%h,field=pos%stride,c=cv,reference=rv)
         if ref.read(1) or c.read(1): raise ValueError("extra cost data")
     return dict(maps=len(paths),bytes=actual.stat().st_size,mismatches=differences,first=first)
 
@@ -117,7 +130,7 @@ def run(args,out,report):
     paths = sorted((assets/"maps").rglob("*.tmx"))
     if args.limit: paths = paths[:args.limit]
     if not paths: raise ValueError("no TMX maps found")
-    sizes = prepare(load(args.library),paths,assets,out,args.tmx)
+    sizes = prepare(load(args.library),paths,assets,out,args.tmx,args.groups)
     classes = out/"classes"
     classes.mkdir(exist_ok=True)
     sources = ROOT/"tests/oracle"
@@ -141,8 +154,8 @@ def run(args,out,report):
             cp.insert(0,android)
         actual = out/(name+".bin")
         subprocess.run(["java","-cp",os.pathsep.join(map(str,cp)),"ReferenceMap",str(out/"maps.bin"),
-                        str(actual),str(jar),name],check=True)
-        result = compare_files(out/"c.bin",actual,paths,sizes)
+                        str(actual),str(jar),name,"groups" if args.groups else "costs"],check=True)
+        result = compare_files(out/"c.bin",actual,paths,sizes,args.groups)
         report["references"][name] = dict(sha256=sha(jar),**result)
         write_report(out,report)
         print(name,result,flush=True)
@@ -156,12 +169,13 @@ def main():
     p.add_argument("--library",type=Path,default=library_path(ROOT/"build"))
     p.add_argument("--output",type=Path,default=ROOT/".local/map-comparison")
     p.add_argument("--limit",type=int)
+    p.add_argument("--groups",action="store_true",help="Compare static connected-component IDs for five movement types")
     p.add_argument("--tmx",action="store_true",help="Pass original TMX and TSX bytes to the C library")
     args = p.parse_args()
     out = args.output.resolve()
     if out.is_relative_to(ROOT) and not out.is_relative_to(ROOT/".local"): p.error("use .local for private data")
     out.mkdir(parents=True,exist_ok=True)
-    report = {"status":"running","tmx":args.tmx,"library_sha256":sha(args.library),"references":{}}
+    report = {"status":"running","tmx":args.tmx,"groups":args.groups,"library_sha256":sha(args.library),"references":{}}
     write_report(out,report)
     try:
         passed = run(args,out,report)

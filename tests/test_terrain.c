@@ -1,5 +1,6 @@
 #include "rw_terrain.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
@@ -82,9 +83,36 @@ static int building_events(void) {
     return 0;
 }
 
+static int terrain_groups(void) {
+    /* 棋盘上相邻对角不能连通，最后一个可用 short 编号之后保留原版的零尾部。 */
+    enum { side=256, count=side*side };
+    rw_world_config cfg = {.capacity=1,.map_width=side,.map_height=side,.tile_width=1,.tile_height=1};
+    rw_tile_cost *cells = calloc(count,sizeof(*cells));
+    int16_t *ids = malloc(count*sizeof(*ids));
+    rw_world *w = NULL;
+    CHECK(cells && ids && rw_world_create(&cfg,&w) == RW_OK);
+    for (unsigned i = 0; i < count; ++i)
+        if (((i / side) + (i % side)) % 2) cells[i].terrain = -1;
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,count) == RW_OK);
+    CHECK(rw_world_get_groups(w,RW_MOVE_LAND,ids,count) == RW_OK);
+    CHECK(ids[0] == 1 && ids[1] == -1 && ids[2] == 2 && ids[count-3] == INT16_MAX);
+    CHECK(ids[count-2] == 0 && ids[count-1] == 0);
+    memset(cells,0,count*sizeof(*cells));
+    cells[1].building = -1;
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,count) == RW_OK);
+    CHECK(rw_world_get_groups(w,RW_MOVE_LAND,ids,count) == RW_OK);
+    for (int i = 0; i < count; ++i) CHECK(ids[i] == 1);
+    CHECK(rw_world_get_groups(w,RW_MOVE_AIR,ids,count) == RW_NOT_FOUND);
+    rw_world_destroy(w);
+    free(cells);
+    free(ids);
+    return 0;
+}
+
 int main(void) {
     CHECK(occupancy() == 0);
     CHECK(building_events() == 0);
+    CHECK(terrain_groups() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

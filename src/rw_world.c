@@ -29,6 +29,7 @@ struct rw_world {
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
+    int16_t *groups[RW_MOVE_TYPE_COUNT];
     int32_t object_refresh_tick[RW_MOVE_TYPE_COUNT];
     uint8_t building_changes[RW_MOVE_TYPE_COUNT], clearance_changes[RW_MOVE_TYPE_COUNT];
     int terrain_enabled;
@@ -220,7 +221,10 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
 
 void rw_world_destroy(rw_world *world) {
     if (!world) return;
-    for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) free(world->layers[i]);
+    for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
+        free(world->layers[i]);
+        free(world->groups[i]);
+    }
     free(world->table); free(world->order); free(world->queue);
     free(world->current.entries); free(world->pending.entries); free(world);
 }
@@ -425,6 +429,8 @@ int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t c
     }
     for (int32_t i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
         free(w->layers[i]);
+        free(w->groups[i]);
+        w->groups[i] = NULL;
         w->layers[i] = layers[i];
         w->object_refresh_tick[i] = -99;
         w->building_changes[i] = w->clearance_changes[i] = 0;
@@ -441,6 +447,8 @@ int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *c
     if (!copy) return RW_ALLOCATION;
     memcpy(copy, cells, (size_t)count * sizeof(*copy));
     free(w->layers[type]);
+    free(w->groups[type]);
+    w->groups[type] = NULL;
     w->layers[type] = copy;
     w->object_refresh_tick[type] = -99;
     w->building_changes[type] = w->clearance_changes[type] = 0;
@@ -460,6 +468,24 @@ int32_t rw_world_get_cost_layer(const rw_world *w, int32_t type, rw_tile_cost *c
         (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
     if (!w->layers[type]) return RW_NOT_FOUND;
     memcpy(cells, w->layers[type], (size_t)count * sizeof(*cells));
+    return RW_OK;
+}
+
+int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t count) {
+    if (!w || !groups || !valid_movement_type(type) ||
+        (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
+    if (!w->layers[type] || type == RW_MOVE_NONE || type == RW_MOVE_AIR || type == RW_MOVE_BUILDING)
+        return RW_NOT_FOUND;
+    if (!w->groups[type]) {
+        /* 代价层已通过大小校验。失败时保留原世界和调用方输出。 */
+        int16_t *ids = calloc(count,sizeof(*ids));
+        uint32_t *queue = malloc((size_t)count * sizeof(*queue));
+        if (!ids || !queue) { free(ids); free(queue); return RW_ALLOCATION; }
+        rw_terrain_build_groups(w->layers[type],count,(uint32_t)w->config.map_height,ids,queue);
+        free(queue);
+        w->groups[type] = ids;
+    }
+    memcpy(groups,w->groups[type],(size_t)count * sizeof(*groups));
     return RW_OK;
 }
 

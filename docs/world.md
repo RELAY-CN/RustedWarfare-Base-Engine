@@ -43,6 +43,8 @@ MOBILE 表示原版单位类别，CAN_MOVE 表示当前能否移动，ACTIVE 表
 
 ## 动态占位与直线查询
 
+`rw_world_get_groups` 返回陆地、水面、悬浮和两种越崖类型的静态连通区。编号按列优先从 1 开始，四邻域连通，地形阻挡为 -1。编号达到 signed short 上限后，未扫描的格保留 0。替换静态地图或对应代价层后重新生成分区，建筑变更保留已有编号。
+
 `rw_world_set_footprint` 设置建筑锚点及两个以格为单位的闭区间矩形。放置建筑的移动类型使用 placement，其他类型使用 movement。普通单位默认从世界状态取位置、半径和碰撞标志。特殊的排除类别可指定 `RW_FOOTPRINT_EXCLUDED`。
 
 `rw_world_rebuild_buildings` 刷新建筑和净空并保留单位缓存。`rw_world_rebuild_occupancy` 按当前单位状态重建三者。`rw_world_prepare_path` 分移动类型记录单位刷新 tick。普通请求在上次记录加 50 严格小于当前 tick 时刷新，记录当前 tick 减 40。紧急请求的间隔为 30，记录当前 tick。
