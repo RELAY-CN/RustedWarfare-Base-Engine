@@ -50,6 +50,15 @@ RW_API int32_t rw_world_rebuild_buildings(rw_world *world);
 RW_API int32_t rw_world_building_changed(rw_world *world, uint32_t id);
 
 typedef struct rw_grid_point { int32_t x, y; } rw_grid_point;
+typedef struct rw_path_request {
+    rw_grid_point start, end;
+    int32_t movement_type, goal_radius, clearance_threshold;
+    float heading;
+    uint32_t has_heading, allow_reverse, prefer_clearance;
+} rw_path_request;
+/* 在当前缓存上同步求解；容量不足时返回 RW_CAPACITY，count 给出所需格点数。 */
+RW_API int32_t rw_world_find_path(rw_world *world, const rw_path_request *request,
+                                  rw_grid_point *points, uint32_t capacity, uint32_t *count);
 /* 返回 1 并写入首次阻挡格，0 表示整段可通行。refresh 请求原版紧急路径刷新。 */
 RW_API int32_t rw_world_trace_tiles(rw_world *world, int32_t movement_type,
                                     rw_grid_point start, rw_grid_point end, int32_t budget,

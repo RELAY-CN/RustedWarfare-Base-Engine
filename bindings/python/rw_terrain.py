@@ -33,6 +33,13 @@ class GridPoint(C.Structure):
     _fields_ = [("x", C.c_int32), ("y", C.c_int32)]
 
 
+class PathRequest(C.Structure):
+    _fields_ = [("start", GridPoint), ("end", GridPoint), ("movement_type", C.c_int32),
+                ("goal_radius", C.c_int32), ("clearance_threshold", C.c_int32),
+                ("heading", C.c_float), ("has_heading", C.c_uint32),
+                ("allow_reverse", C.c_uint32), ("prefer_clearance", C.c_uint32)]
+
+
 class TerrainState(C.Structure):
     _fields_ = [("movement_type", C.c_int32), ("ignore_time", C.c_float),
                 ("blocked_time", C.c_float), ("clear_steps", C.c_int32)]
@@ -42,6 +49,7 @@ def load(path):
     lib = load_world(path)
     for name, args in {
         "prepare_path": [C.c_int32, C.c_uint32],
+        "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,
                         C.c_uint32, C.POINTER(GridPoint)],
         "rebuild_occupancy": [],
