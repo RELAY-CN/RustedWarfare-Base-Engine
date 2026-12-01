@@ -18,6 +18,8 @@ int main(void) {
     CHECK(rw_abi_version() == 1 && rw_motion_size() == sizeof(rw_motion));
     CHECK(rw_body_size() == sizeof(rw_body));
     CHECK(rw_float_bits(rw_abs(-0.0f)) == 0x80000000u);
+    CHECK(rw_float_bits(rw_abs(rw_float_from_bits(0x80000001u))) == 1u);
+    CHECK(rw_float_bits(rw_abs(-1.0f)) == 0x3f800000u);
     CHECK(rw_float_bits(rw_sin_deg(0)) == 0x39c90fdbu);
     CHECK(rw_java_int(INFINITY) == INT32_MAX && rw_java_int(-INFINITY) == INT32_MIN);
     CHECK(rw_java_int(NAN) == 0 && rw_floor_int(-1) == -2);

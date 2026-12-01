@@ -2,6 +2,78 @@
 
 验证日期：2026-12-01。以下是本机运行结果，不代表其他编译器、操作系统或完整对局已获验证。
 
+## 扩大验证与真实修复
+
+首版推送后新增原始浮点位采样、subnormal、正负零、sin/cos 索引及 atan 半格阈值两侧的相邻值。单位夹具增加零速度、极小加速度、负/零纵向缩放、穿透分段阈值、极端质量比、非零接触记录、静态单位、tick 回绕，以及 2/4/8/16 个单位的连续状态组合。
+
+MSVC 首次构建因 UTF-8 文件被按代码页 936 读取而触发 C4819，已加 `/utf-8`。随后契约测试与真实参考差分都发现 `rw_abs(-0)` 返回 `00000000`，参考返回 `80000000`。`dumpbin /disasm` 确认 `/O2 /fp:strict` 仍将条件表达式生成了清符号位的 `andps`。现改用整数位操作，保留负零与 NaN 原始位；没有忽略该差异或放宽比较条件。
+
+修复后最终三组差分均退出 0、报告状态为 `passed`：
+
+| C 构建 | 数学种子 / 单位种子 | 每参考数学记录 | 每参考单位记录 | 三参考合计 | 位差异 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MSVC 19.51.36244.0 Release | 151 / 115 | 261,070 | 42,761 | 911,493 | 0 |
+| Clang 18.1.6 `-O2` | 20261201 / 8675309 | 261,070 | 42,761 | 911,493 | 0 |
+| Clang 18.1.6 `-O0` | 3735928559 / 42 | 261,070 | 42,761 | 911,493 | 0 |
+
+三份参考仍为桌面、HPS 包内原生 JAR、APK 转译 JAR。每组使用 `--samples 3000 --steps 600`。每参考的单位记录由移动 10,142、转向 20,510、单位对 9,409、候选列表 300、组合场景 2,400 构成。每个组合场景连续 600 步，检查推开偏移（在限幅消费前）、接触对象/tick、21 个运动字段和全部候选槽位。其固定调度来自测试夹具，**不验证原版全局调度器、空间索引和订单**。
+
+边界用例在不同组重复，表中计数是比较记录数，不是互不重叠的独立输入数。三参考中桌面与 HPS 的 JAR 相同，也不应视为两套独立算法。
+
+另以修复后的 MSVC DLL 和 Java `-Xint` 纯解释模式运行 `--samples 20 --steps 20`：每参考数学 165,710、单位 13,691，合计 **538,203 条、0 差异**。它检查 JVM 执行模式，没有替代 Android ART 验证。
+
+复现示例：
+
+```sh
+python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --apk-jar ".local/reference/apk.jar" --asm-jar ".local/tools/asm.jar" --samples 3000 --steps 600 --math-seed 151 --unit-seed 115 --library build-msvc/rw_engine.dll --output .local/verification-msvc
+```
+
+其他组替换上表种子与库路径；纯解释组加 `--java-mode interpreted`。MSVC 需在 x64 Developer Command Prompt 中用 CMake 构建。Clang Debug 使用 `python tools/build.py --debug --build-dir build-debug --test`。
+
+本地最终报告为 `.local/verification-msvc/report.json`、`.local/verification-clang-final/report.json`、`.local/verification-debug-final/report.json` 和 `.local/verification-interpreted/report.json`。修复前失败保存在 `.local/verification-msvc-before/`。最终 DLL SHA-256：
+
+```text
+MSVC Release
+2d1a495c29dab2b0c10243c651cfb59399946026731cd84498234228846f56e5
+Clang -O2
+a251e5459e02aba0d978b6c1b28b204967e0e966729517850c645bde6e381497
+Clang -O0
+6f42b5c14d3db04c63f4947ef68004d1ecd45dc16b49939cc57a8613c8854d16
+```
+
+MSVC CTest 1/1、Clang 两个优化级别契约测试、UBSan trap 检查均通过。Python/Java/Rust 示例分别实际调用 MSVC 与 Clang Release DLL，输出均与下文相同。
+
+验证器现在检查参考类 `CodeSource` 确实来自指定 JAR；失败记录包含输入原文、输入行、连续步骤、差异字段和双方位值。报告在提取 JAR/编译夹具之前即写 `running`，异常时写 `failed` 并重新抛出，避免旧 `passed` 冒充新结果；成功重跑也会覆盖旧差异明细。`python tests/test_reference_runner.py` 的 5 项测试通过，检查负零差异、字段缺失、输出缺行、准备失败覆盖旧报告和成功重跑清空旧差异。
+
+修正差异明细写入后，用最终 MSVC DLL、混合模式 JVM 重跑 `--samples 20 --steps 20`：三参考合计 538,203 条、0 差异，报告 `.local/verification-gate-final/report.json`。另故意将预期 JAR 指向 APK、实际加载桌面数学类，验证器在比较前以 `Unexpected bytecode source` 退出 1，没有生成比较输出。
+
+## 私有 HPS 的实际运行基线
+
+在被忽略的 `.local/hps-runtime/` 解包并构建用户提供的服务器，未修改其源码。归档 SHA-256 为 `f1f2a873f58fde5fd882dafdf3333b2ad2c688d9d6c8a7b442121aeb90b0ed77`。其实际运行资源 `libs.zip` 内的 `game-lib.jar` 也核对为下文的 `8a550a37...`，与本次数值差分使用的 JAR 相同。
+
+使用经过官方 SHA-256 校验的 Gradle 9.5.1。初次构建因未安装 Vite 停在网页前端打包；选定测试明确用 `-x :Server-Core:buildConsoleFrontend` 排除此任务，没有排除游戏编译和测试。本机 `cmd` 启动配置会重置 PATH，导致 Gradle 无法启动 Git；改用 `cmd /d` 后解决。`-PdisableGraalVmAgent=true` 关闭的是 Native Image 元数据采集器，保留服务器本身的 Headless 加载和变换链路。
+
+在私有服务器的本地解包目录执行：
+
+```sh
+gradle :Server-Core:test --tests "*HeadlessModuleStarterRuntimeTest" --tests "*GameUnitDataHeadlessRuntimeTest" --tests "*HeadlessTeamMatchE2ERuntimeTest*" -PdisableGraalVmAgent=true --no-daemon --max-workers 2 --console=plain -x :Server-Core:buildConsoleFrontend
+```
+
+真实结果：Gradle `BUILD SUCCESSFUL`，退出 0；JUnit XML 合计 **7 项、0 失败、0 错误、0 跳过**。
+
+| 检查 | 数量 | 本次结果 |
+| --- | ---: | --- |
+| Headless CLIENT 模块启动与注册 | 1 | 通过 |
+| 原生单位数据、对象列表及 Mod 信息 | 4 | 通过 |
+| 1v1：LISTEN 与两个 CLIENT 进房开局 | 1 | `hostTick=10`，两个对立队伍 |
+| 5v5：CLIENT 与九个固定 AI | 1 | `hostTick=20`，两队各五人 |
+
+这里的 tick 是本次打印时刻的值，不是确定性状态哈希。测试使用服务器自带运行夹具和资源，覆盖真实模块、开局及早期 tick，没有运行至对局结束。日志仍有 `URL.ini` 缺失告警，以及 5v5 退出清理时 AI 任务等待主线程超时；这些没有使上述断言失败，也不能据此声称完整服务无异常。
+
+原始日志 `.local/hps-build.log`、JUnit XML 与运行资源仅留本机。**此组测试没有接入 C 引擎，不是 C/HPS 对局差分。** 当前 C 还缺少完整地图、命令、寻路和战斗状态，尚不能用相同命令流进行整局逐 tick 比较。
+
+以下保留首版验证基线，不能与扩展测试混为独立场景总数。
+
 ## 环境与输入
 
 Windows x64；Zig 0.13.0 / Clang 18.1.6；JDK 25；Python 3.13；Rust 1.100.1 GNU 目标；CMake 3.31.6、Ninja 1.11.1。
@@ -84,8 +156,8 @@ JDK 在编译 oracle 时提示 `sun.misc.Unsafe` 属于内部 API；这是测试
 
 ## 尚未验证
 
-- 完整服务器启动、网络对局、ASM/Mixin 变换、插件行为和整局状态哈希。
-- Android ART、真实设备、其他 CPU/编译器/libm；MSVC 配置存在但未执行。
+- C 与服务器变换后数值方法、插件行为及整局状态哈希的差分；生产服务器完整启动与对局结束。上文参考端选定测试不能替代这些验证。
+- Android ART、真实设备、其他 CPU/操作系统、未列出的编译器/libm。
 - 地形阻挡、寻路、全局碰撞调度、编队取消命令等外部状态副作用。
 - 全部 binary32 输入的穷举或形式化证明；超出约定输入域的位级行为。
 

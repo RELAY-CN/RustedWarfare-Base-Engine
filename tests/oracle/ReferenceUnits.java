@@ -91,13 +91,15 @@ public final class ReferenceUnits implements Opcodes {
     final String[] motionFields;
     final String[] bodyFields;
 
-    ReferenceUnits(boolean apk) throws Exception {
+    ReferenceUnits(boolean apk, Path jar) throws Exception {
         this.apk = apk;
         prefix = "com.corrodinggames.rts." + (apk ? "zx." : "");
         unitBase = Class.forName(prefix + "game.units." + (apk ? "ce" : "am"));
         orderable = Class.forName(prefix + "game.units." + (apk ? "bp" : "y"));
         mobile = Class.forName(prefix + "game.units." + (apk ? "bn" : "w"));
         engineBase = Class.forName(prefix + "gameFramework." + (apk ? "k" : "l"));
+        for (Class<?> type : new Class<?>[]{unitBase, orderable, mobile, engineBase})
+            ReferenceMath.verifySource(type, jar);
         engine = UNSAFE.allocateInstance(Class.forName(prefix + "game.i"));
         Field singleton = Arrays.stream(engineBase.getDeclaredFields())
             .filter(f -> Modifier.isStatic(f.getModifiers()) && f.getType() == engineBase).findFirst().orElseThrow();
@@ -167,18 +169,95 @@ public final class ReferenceUnits implements Opcodes {
         out.printf(Locale.ROOT,"%08x ", raw);
     }
 
-    void bodyLoad(Object unit, int[] v, Object other, int otherId) throws Exception {
+    void bodyLoad(Object unit, int[] v, Map<Integer,Object> objects) throws Exception {
         for (int i = 0; i < 8; ++i) {
             if (i >= 6 && !orderable.isInstance(unit)) continue;
             set(unit, bodyFields[i], Float.intBitsToFloat(v[i]));
         }
         set(unit, bodyFields[9], v[9]);
-        set(unit, apk ? "bS" : "bQ", v[11] == otherId ? other : null);
+        set(unit, apk ? "bS" : "bQ", objects.get(v[11]));
         if (orderable.isInstance(unit)) {
-            set(unit, apk ? "af" : "ad", v[12] == 0 ? null : v[12] == otherId ? other : unit);
+            set(unit, apk ? "af" : "ad", objects.get(v[12]));
             set(unit, bodyFields[13], v[13] != 0);
+            set(unit, apk ? "ab" : "Z", objects.get(v[18]));
+            set(unit, bodyFields[19], v[19]);
         }
         set(unit,"divisor",v[16]); set(unit,"handles",v[17] != 0);
+    }
+
+    final class Bodies {
+        final Object[] units;
+        final IdentityHashMap<Object,Integer> ids = new IdentityHashMap<>();
+        Bodies(int[][] values) throws Exception {
+            units = new Object[values.length];
+            var objects = new HashMap<Integer,Object>();
+            var teams = new HashMap<Integer,Object>();
+            for (int i = 0; i < values.length; ++i) {
+                int[] v = values[i];
+                units[i] = UNSAFE.allocateInstance(v[14] != 0 ? mobileFixture : v[15] != 0 ? staticFixture : baseFixture);
+                if (objects.put(v[8], units[i]) != null) throw new IllegalArgumentException("duplicate ID");
+            }
+            for (int[] v : values) for (int index : new int[]{11,12,18}) {
+                int id = v[index];
+                if (id != 0 && !objects.containsKey(id)) objects.put(id, UNSAFE.allocateInstance(mobileFixture));
+            }
+            for (var entry : objects.entrySet()) ids.put(entry.getValue(), entry.getKey());
+            for (int i = 0; i < values.length; ++i) {
+                bodyLoad(units[i], values[i], objects);
+                int team = values[i][10];
+                if (!teams.containsKey(team)) teams.put(team, UNSAFE.allocateInstance(Class.forName(prefix + "game.e")));
+                set(units[i], apk ? "bZ" : "bX", teams.get(team));
+            }
+        }
+        void contact(PrintWriter out, Object unit) throws Exception {
+            bits(out,get(unit,bodyFields[2])); bits(out,get(unit,bodyFields[3]));
+            if (orderable.isInstance(unit)) {
+                Object last = get(unit,apk ? "ab" : "Z");
+                bits(out,last == null ? 0 : ids.get(last));
+                bits(out,get(unit,bodyFields[19]));
+            } else { bits(out,0); bits(out,0); }
+        }
+        void neighbors(PrintWriter out, Object unit) throws Exception {
+            bits(out,((Number)get(unit,apk ? "aK" : "aI")).intValue());
+            Object[] list = (Object[])get(unit,apk ? "aL" : "aJ");
+            float[] scores = (float[])get(unit,apk ? "aM" : "aK");
+            for (int i = 0; i < 10; ++i) bits(out,list == null || list[i] == null ? 0 : ids.get(list[i]));
+            for (int i = 0; i < 10; ++i) bits(out,scores == null ? 0f : scores[i]);
+        }
+    }
+
+    void scene(Scanner in, PrintWriter out) throws Throwable {
+        int count = in.nextInt(), steps = in.nextInt();
+        float delta = Float.intBitsToFloat(read(in,1)[0]); int tick = in.nextInt();
+        int[][] values = new int[count][];
+        Object[] motions = new Object[count];
+        for (int i = 0; i < count; ++i) {
+            values[i] = read(in,20);
+            motions[i] = motion(read(in,21));
+        }
+        Bodies scene = new Bodies(values);
+        for (int step = 0; step < steps; ++step) {
+            set(engine,apk ? "bu" : "bx",tick + step);
+            for (Object unit : scene.units) set(unit,apk ? "aK" : "aI",(byte)0);
+            for (Object first : scene.units) for (Object second : scene.units)
+                if (first != second) collision.invoke(first,second,delta,true);
+            for (Object first : scene.units) {
+                int n = ((Number)get(first,apk ? "aK" : "aI")).intValue();
+                Object[] list = (Object[])get(first,apk ? "aL" : "aJ");
+                for (int j = 0; j < n; ++j) collision.invoke(first,list[j],delta,false);
+            }
+            for (int i = 0; i < count; ++i) {
+                Object unit = scene.units[i], m = motions[i];
+                scene.contact(out,unit);
+                // 显式组合两个内核阶段；外部调度/订单状态不参与此夹具。
+                for (int j = 0; j < 4; ++j) set(m,motionFields[j < 2 ? j : j + 2],get(unit,bodyFields[j]));
+                movement.invoke(m,delta);
+                for (int j = 0; j < 4; ++j) set(unit,bodyFields[j],get(m,motionFields[j < 2 ? j : j + 2]));
+                for (String f : motionFields) bits(out,get(m,f));
+                scene.neighbors(out,unit);
+            }
+            out.println();
+        }
     }
 
     void run(Path input, Path output) throws Throwable {
@@ -209,44 +288,27 @@ public final class ReferenceUnits implements Opcodes {
                 } else if (operation.equals("pair")) {
                     int[] a = read(in,20), b = read(in,20);
                     float delta = Float.intBitsToFloat(read(in,1)[0]); int tick = in.nextInt();
-                    Object first = UNSAFE.allocateInstance(mobileFixture);
-                    Object second = UNSAFE.allocateInstance(b[14] != 0 ? mobileFixture : b[15] != 0 ? staticFixture : baseFixture);
-                    bodyLoad(first,a,second,b[8]); bodyLoad(second,b,first,a[8]);
-                    Object teamA = UNSAFE.allocateInstance(Class.forName(prefix + "game." + (apk ? "e" : "e")));
-                    set(first,apk ? "bZ" : "bX",teamA);
-                    set(second,apk ? "bZ" : "bX",a[10] == b[10] ? teamA : null);
+                    Bodies pair = new Bodies(new int[][]{a,b});
+                    Object first = pair.units[0], second = pair.units[1];
                     set(engine,apk ? "bu" : "bx",tick);
                     collision.invoke(first,second,delta,false);
-                    for (Object unit : new Object[]{first,second}) {
-                        bits(out,get(unit,bodyFields[2])); bits(out,get(unit,bodyFields[3]));
-                        if (orderable.isInstance(unit)) {
-                            Object contact=get(unit,apk ? "ab" : "Z");
-                            bits(out,contact == first ? a[8] : contact == second ? b[8] : 0);
-                            bits(out,get(unit,bodyFields[19]));
-                        } else { bits(out,0); bits(out,0); }
-                    }
+                    pair.contact(out,first); pair.contact(out,second);
                     out.println();
                 } else if (operation.equals("collect")) {
                     int count = in.nextInt();
-                    Object first = UNSAFE.allocateInstance(mobileFixture);
-                    int[] a = read(in,20); bodyLoad(first,a,null,0);
-                    var ids = new IdentityHashMap<Object,Integer>();
-                    for (int i = 0; i < count; ++i) {
-                        Object next = UNSAFE.allocateInstance(mobileFixture);
-                        int[] b = read(in,20); bodyLoad(next,b,first,a[8]); ids.put(next,b[8]);
-                        collision.invoke(first,next,1f,true);
-                    }
-                    int n = ((Number)get(first,apk ? "aK" : "aI")).intValue(); bits(out,n);
-                    Object[] list = (Object[])get(first,apk ? "aL" : "aJ");
-                    float[] scores = (float[])get(first,apk ? "aM" : "aK");
-                    for (int i = 0; i < 10; ++i) bits(out,list == null || list[i] == null ? 0 : ids.get(list[i]));
-                    for (int i = 0; i < 10; ++i) bits(out,scores == null ? 0f : scores[i]);
+                    int[][] values = new int[count+1][];
+                    for (int i = 0; i <= count; ++i) values[i] = read(in,20);
+                    Bodies scene = new Bodies(values);
+                    for (int i = 1; i <= count; ++i) collision.invoke(scene.units[0],scene.units[i],1f,true);
+                    scene.neighbors(out,scene.units[0]);
                     out.println();
+                } else if (operation.equals("scene")) {
+                    scene(in,out);
                 } else throw new IllegalArgumentException(operation);
             }
         }
     }
     public static void main(String[] args) throws Throwable {
-        new ReferenceUnits(args[0].equals("apk")).run(Path.of(args[1]),Path.of(args[2]));
+        new ReferenceUnits(args[0].equals("apk"),Path.of(args[3])).run(Path.of(args[1]),Path.of(args[2]));
     }
 }
