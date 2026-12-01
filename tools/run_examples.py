@@ -9,6 +9,8 @@ import sys
 from build import ROOT, library_path
 
 EXPECTED = "3fb4f32d 3fb516b8 c0262c85 3eb0eb52 40262c85 beb0eb52"
+WORLD_EXPECTED = ("00000780 00000078 4325a3d5 4329c4e0 00000000 00000000 00000002 0000080a "
+                  "00000001 4339a412 4329c5a9 00000000 00000000 00000001 0000080b 00000000")
 
 
 def required_tool(name, explicit=None):
@@ -41,7 +43,8 @@ def main():
     classes = build / "examples"
     classes.mkdir(exist_ok=True)
     subprocess.run([javac, "-encoding", "UTF-8", "-d", str(classes),
-                    str(ROOT / "examples/java/Collision.java")], check=True)
+                    str(ROOT / "examples/java/Collision.java"), str(ROOT / "bindings/java/RwWorld.java"),
+                    str(ROOT / "examples/java/World.java")], check=True)
     executable = build / ("rust_collision.exe" if os.name == "nt" else "rust_collision")
     command = [rustc, "--edition=2024", str(ROOT / "examples/rust/collision.rs"),
                "-L", "native=" + str(build), "-C", "panic=abort", "-o", str(executable)]
@@ -54,21 +57,28 @@ def main():
         if bundled.is_file():
             command += ["-C", "linker=" + str(bundled), "-C", "link-self-contained=yes"]
     subprocess.run(command, check=True)
+    world_executable = build / ("rust_world.exe" if os.name == "nt" else "rust_world")
+    world_command = [str(ROOT / "examples/rust/world.rs") if item == str(ROOT / "examples/rust/collision.rs")
+                     else str(world_executable) if item == str(executable) else item for item in command]
+    subprocess.run(world_command, check=True)
     env = dict(os.environ)
     search = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
     env[search] = str(build) + os.pathsep + env.get(search, "")
     commands = {
-        "Python": [sys.executable, str(ROOT / "examples/python/collision.py"), str(library)],
-        "Java": [java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Collision", str(library)],
-        "Rust": [str(executable)],
+        "Python": ([sys.executable, str(ROOT / "examples/python/collision.py"), str(library)], EXPECTED),
+        "Java": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Collision", str(library)], EXPECTED),
+        "Rust": ([str(executable)], EXPECTED),
+        "Python world": ([sys.executable, str(ROOT / "examples/python/world.py"), str(library)], WORLD_EXPECTED),
+        "Java world": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "World", str(library)], WORLD_EXPECTED),
+        "Rust world": ([str(world_executable)], WORLD_EXPECTED),
     }
-    for language, command in commands.items():
+    for language, (command, expected) in commands.items():
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
         if result.stderr:
             print(result.stderr, file=sys.stderr, end="")
         actual = result.stdout.strip()
-        if actual != EXPECTED:
-            raise RuntimeError(f"{language}: expected {EXPECTED!r}, got {actual!r}")
+        if actual != expected:
+            raise RuntimeError(f"{language}: expected {expected!r}, got {actual!r}")
         print(f"{language}: {actual}", flush=True)
     print("All three FFI examples match the raw-bit fixture.")
 

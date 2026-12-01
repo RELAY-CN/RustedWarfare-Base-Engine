@@ -1,7 +1,7 @@
 #include "rw_engine.h"
 #include "rw_internal.h"
 
-static int valid_body(const rw_body *b) {
+int rw_valid_body(const rw_body *b) {
     if (!b || b->id == 0) return 0;
     const float values[] = {b->x, b->y, b->push_x, b->push_y, b->radius,
                            b->mass, b->formation_age, b->moving_time};
@@ -48,7 +48,7 @@ static float mass_share(const rw_body *a, const rw_body *b) {
 }
 
 int32_t rw_collision_pair(rw_body *a, rw_body *b, float delta, int32_t tick) {
-    if (!valid_body(a) || !valid_body(b) || !a->orderable ||
+    if (!rw_valid_body(a) || !rw_valid_body(b) || !a->orderable ||
         !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
     if (a != b && rw_ranges_overlap(a, sizeof(*a), b, sizeof(*b))) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -90,7 +90,7 @@ int32_t rw_collision_pair(rw_body *a, rw_body *b, float delta, int32_t tick) {
         next_b.last_contact = a->id;
         next_b.last_contact_tick = tick;
     }
-    if (!valid_body(&next_a) || !valid_body(&next_b)) return RW_INVALID;
+    if (!rw_valid_body(&next_a) || !rw_valid_body(&next_b)) return RW_INVALID;
     *a = next_a;
     *b = next_b;
     return 1;
@@ -98,7 +98,7 @@ int32_t rw_collision_pair(rw_body *a, rw_body *b, float delta, int32_t tick) {
 
 int32_t rw_collision_collect(rw_neighbors *list, const rw_body *a,
                               const rw_body *b, const rw_neighbors *other) {
-    if (!valid_neighbors(list) || !valid_body(a) || !valid_body(b) ||
+    if (!valid_neighbors(list) || !rw_valid_body(a) || !rw_valid_body(b) ||
         !a->orderable || (other && !valid_neighbors(other))) return RW_INVALID;
     if (rw_ranges_overlap(list, sizeof(*list), a, sizeof(*a)) ||
         rw_ranges_overlap(list, sizeof(*list), b, sizeof(*b)) ||

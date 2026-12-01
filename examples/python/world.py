@@ -1,0 +1,35 @@
+"""A persistent C world updates movement, spatial buckets and collision scheduling."""
+import ctypes as C
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
+from rw_engine import Motion
+from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig, load
+
+lib = load(sys.argv[1])
+world = C.c_void_p()
+def checked(status):
+    if status != 0: raise RuntimeError(f"World status {status}")
+
+config = WorldConfig(8, 128, 128, 20, 20)
+checked(lib.rw_world_create(C.byref(config), C.byref(world)))
+try:
+    for identity in (1, 2):
+        unit = UnitState(id=identity, radius=10, mass=3000,
+            flags=F.MOBILE | F.ORDERABLE | F.CAN_MOVE | F.COLLIDABLE | F.ACTIVE,
+            motion=Motion(x=(identity - 1) * 12, speed=2, y_scale=1, throttle=1, heading=45))
+        checked(lib.rw_world_add(world, C.byref(unit)))
+    for _ in range(120): checked(lib.rw_world_step(world, 1))
+    time, tick = C.c_int32(), C.c_int32()
+    checked(lib.rw_world_clock(world, C.byref(time), C.byref(tick)))
+    output = [time.value, tick.value]
+    for identity in (1, 2):
+        unit, collision = UnitState(), CollisionState()
+        checked(lib.rw_world_get(world, identity, C.byref(unit), C.byref(collision)))
+        output += [lib.rw_float_bits(v) for v in
+                   (unit.motion.x, unit.motion.y, unit.motion.push_x, unit.motion.push_y)]
+        output += [unit.last_contact, unit.next_query_ms, collision.neighbors.count]
+    print(" ".join(f"{value & 0xffffffff:08x}" for value in output))
+finally:
+    lib.rw_world_destroy(world)

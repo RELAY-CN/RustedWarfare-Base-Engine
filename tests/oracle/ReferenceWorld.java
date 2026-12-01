@@ -1,0 +1,183 @@
+import java.io.PrintWriter;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.*;
+
+/** 直接运行原版空间索引及全局碰撞调度；这里只装载、读取状态，不重写算法。 */
+public final class ReferenceWorld {
+    final ReferenceUnits ref;
+    final Map<Integer,Object> objects = new HashMap<>();
+    final Map<Integer,Object> teams = new HashMap<>();
+    final IdentityHashMap<Object,Integer> ids = new IdentityHashMap<>();
+    final Map<Integer,int[]> inputs = new HashMap<>();
+    final List<Object> units;
+    final Method dispatch;
+    Object index;
+    int time, tick;
+    static final Map<String,String> APK_FIELDS=Map.ofEntries(
+        Map.entry("dl","dn"),Map.entry("dm","do"),Map.entry("dn","dp"),Map.entry("bU","bW"),
+        Map.entry("cm","co"),Map.entry("cu","cw"),Map.entry("cv","cx"),Map.entry("cl","cn"),
+        Map.entry("W","Y"),Map.entry("ad","af"),Map.entry("ae","ag"),Map.entry("Z","ab"),
+        Map.entry("aa","ac"),Map.entry("aL","aN"),Map.entry("cb","cd"),Map.entry("cj","cl"),
+        Map.entry("bQ","bS"),Map.entry("bX","bZ"),Map.entry("bT","bV"),Map.entry("cN","cP"),
+        Map.entry("bV","bX"),Map.entry("cK","cM"),Map.entry("cO","cQ"),Map.entry("bz","bB"),
+        Map.entry("aI","aK"),Map.entry("aJ","aL"),Map.entry("aK","aM"));
+    String fieldName(Object o,String name) {
+        if (!ref.apk) return name;
+        if (o==ref.engine) return switch(name) { case "bL" -> "bI"; case "cc" -> "bZ";
+            case "by" -> "bv"; case "bx" -> "bu"; default -> name; };
+        return ref.unitBase.isInstance(o) ? APK_FIELDS.getOrDefault(name,name) : name;
+    }
+    void set(Object o,String name,Object value) throws Exception { ReferenceUnits.set(o,fieldName(o,name),value); }
+    Object get(Object o,String name) throws Exception { return ReferenceUnits.get(o,fieldName(o,name)); }
+
+    @SuppressWarnings("unchecked")
+    ReferenceWorld(boolean apk,Path jar) throws Exception {
+        ref = new ReferenceUnits(apk, jar);
+        units = (List<Object>)ReferenceUnits.field(ref.unitBase,apk ? "bG" : "bE").get(null);
+        dispatch = ref.orderable.getDeclaredMethod("g",float.class);
+        Class<?> spatial = Class.forName(ref.prefix + "game.units.f.c");
+        ReferenceMath.verifySource(spatial,jar);
+        if (!apk) set(ref.engine,"cd",ReferenceUnits.UNSAFE.allocateInstance(
+            Class.forName(ref.prefix + "gameFramework.br")));
+    }
+
+    void create(int[] config) throws Exception {
+        units.clear(); objects.clear(); teams.clear(); ids.clear(); inputs.clear();
+        Object map = get(ref.engine,"bL");
+        ReferenceUnits.set(map,ref.apk ? "D" : "C",config[1]);
+        ReferenceUnits.set(map,ref.apk ? "E" : "D",config[2]);
+        ReferenceUnits.set(map,"n",config[3]); ReferenceUnits.set(map,"o",config[4]);
+        ReferenceUnits.set(map,"r",1f / config[3]); ReferenceUnits.set(map,"s",1f / config[4]);
+        index = Class.forName(ref.prefix + "game.units.f.c").getConstructor().newInstance();
+        index.getClass().getMethod("a",map.getClass()).invoke(index,map);
+        set(ref.engine,"cc",index);
+        time=config[5]; tick=config[6];
+    }
+
+    Object reference(int id) {
+        if (id == 0) return null;
+        Object value = objects.get(id);
+        if (value == null) throw new IllegalArgumentException("Unknown object " + id);
+        return value;
+    }
+
+    void allocate(int[] v) throws Exception {
+        int flags=v[34], id=v[25];
+        Class<?> type=(flags&1)!=0 ? ref.mobileFixture : (flags&2)!=0 ? ref.staticFixture : ref.baseFixture;
+        Object u=ReferenceUnits.UNSAFE.allocateInstance(type);
+        if (objects.putIfAbsent(id,u)!=null) throw new IllegalArgumentException("Duplicate ID");
+        ids.put(u,id); units.add(u);
+        set(u,"dl",-1); set(u,"dm",-1); set(u,"dn",-99);
+        set(u,"bU",1);
+    }
+
+    void load(int[] v) throws Exception {
+        int flags=v[34], id=v[25];
+        Object u=reference(id);
+        boolean orderable=ref.orderable.isInstance(u);
+        if (orderable != ((flags&2)!=0) || ref.mobile.isInstance(u) != ((flags&1)!=0))
+            throw new IllegalArgumentException("Changing unit class is unsupported");
+        inputs.put(id,v.clone());
+        if (orderable) {
+            for (int j=0;j<21;++j) ReferenceUnits.set(u,ref.motionFields[j],
+                j<17 ? (Object)Float.intBitsToFloat(v[j]) : v[j]!=0);
+            set(u,"canMove",(flags&4)!=0);
+            if (!ref.apk) set(u,"skipOrders",true);
+            set(u,"cm",(flags&1024)!=0 ? 1f : 0f);
+            set(u,"cu",100f); set(u,"cv",100f);
+            // 此组验证覆盖空地运动；地图阻挡由独立真实地图夹具覆盖。
+            set(u,"cl",1000000f);
+            set(u,"W",Float.intBitsToFloat(v[23])); set(u,"c",Float.intBitsToFloat(v[24]));
+            set(u,"ad",reference(v[28])); set(u,"ae",v[29]!=0);
+            set(u,"Z",reference(v[32])); set(u,"aa",v[33]);
+            set(u,"aL",v[36]); set(u,"cb",v[37]!=0);
+        } else {
+            for (int j : new int[]{0,1,4,5}) ReferenceUnits.set(u,ref.motionFields[j],Float.intBitsToFloat(v[j]));
+        }
+        set(u,"cj",Float.intBitsToFloat(v[21])); set(u,"mass",Float.intBitsToFloat(v[22]));
+        set(u,"bQ",reference(v[27])); set(u,"divisor",v[30]); set(u,"handles",v[31]!=0);
+        int team=v[26];
+        if (!teams.containsKey(team)) {
+            Object player=ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix + "game.e"));
+            ReferenceUnits.set(player,ref.apk ? "l" : "k",team); teams.put(team,player);
+        }
+        set(u,"bX",teams.get(team)); set(u,"bT",(flags&8)!=0);
+        set(u,"airborne",(flags&16)!=0); set(u,"submerged",(flags&32)!=0);
+        set(u,"cN",(flags&64)!=0 ? u : null); set(u,"bV",(flags&128)!=0);
+        set(u,"cK",(flags&256)!=0); set(u,"cO",(flags&512)!=0 ? reference(1) : null);
+        set(u,"bz",v[35]);
+    }
+
+    void advance(float delta, boolean move) throws Throwable {
+        if (move) { time=(int)(time+delta*16.666666f); ++tick; }
+        set(ref.engine,"by",time); set(ref.engine,"bx",tick);
+        if (move) for (Object u:units) if (ref.orderable.isInstance(u)) ref.movement.invoke(u,delta);
+        index.getClass().getMethod("a").invoke(index);
+        dispatch.invoke(null,delta);
+    }
+
+    int raw(Object value) {
+        return value instanceof Float ? Float.floatToRawIntBits((Float)value)
+            : value instanceof Boolean ? ((Boolean)value ? 1 : 0) : ((Number)value).intValue();
+    }
+    int id(Object value) { return value==null ? 0 : ids.get(value); }
+
+    void dump(PrintWriter out) throws Exception {
+        ReferenceUnits.bits(out,time); ReferenceUnits.bits(out,tick); ReferenceUnits.bits(out,units.size());
+        for (Object u:units) {
+            int[] v=inputs.get(id(u)).clone();
+            if (ref.orderable.isInstance(u)) {
+                for (int j=0;j<21;++j) v[j]=raw(ReferenceUnits.get(u,ref.motionFields[j]));
+                v[23]=raw(get(u,"W")); v[24]=raw(get(u,"c"));
+                v[32]=id(get(u,"Z")); v[33]=raw(get(u,"aa"));
+                v[36]=raw(get(u,"aL")); v[37]=raw(get(u,"cb"));
+            } else {
+                for (int j:new int[]{0,1,4,5}) v[j]=raw(ReferenceUnits.get(u,ref.motionFields[j]));
+            }
+            for (int value:v) ReferenceUnits.bits(out,value);
+            if (ref.orderable.isInstance(u)) {
+                ReferenceUnits.bits(out,raw(get(u,"aI")));
+                Object[] list=(Object[])get(u,"aJ"); float[] scores=(float[])get(u,"aK");
+                for (int j=0;j<10;++j) ReferenceUnits.bits(out,list==null ? 0 : id(list[j]));
+                for (int j=0;j<10;++j) ReferenceUnits.bits(out,scores==null ? 0f : scores[j]);
+            } else for (int j=0;j<21;++j) ReferenceUnits.bits(out,0);
+            for (String f:new String[]{"bU","dl","dm","dn"}) ReferenceUnits.bits(out,raw(get(u,f)));
+        }
+        out.println();
+    }
+
+    void run(Path input,Path output) throws Throwable {
+        try (var in=new Scanner(input); var out=new PrintWriter(output.toFile(),StandardCharsets.UTF_8)) {
+            while (in.hasNext()) {
+                String operation=in.next();
+                switch (operation) {
+                    case "new" -> create(ReferenceUnits.read(in,7));
+                    case "add" -> {
+                        int n=in.nextInt(); int[][] values=new int[n][];
+                        for (int j=0;j<n;++j) { values[j]=ReferenceUnits.read(in,38); allocate(values[j]); }
+                        for (int[] value:values) load(value);
+                    }
+                    case "set" -> load(ReferenceUnits.read(in,38));
+                    case "remove" -> {
+                        Object u=reference(ReferenceUnits.read(in,1)[0]);
+                        set(u,"bV",true);
+                        index.getClass().getMethod("a",ref.unitBase).invoke(index,u);
+                        if (!units.remove(u)) throw new IllegalArgumentException("Unit already removed");
+                    }
+                    case "collide" -> {
+                        int[] v=ReferenceUnits.read(in,3); time=v[1]; tick=v[2];
+                        advance(Float.intBitsToFloat(v[0]),false); dump(out);
+                    }
+                    case "step" -> { advance(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]),true); dump(out); }
+                    case "dump" -> dump(out);
+                    default -> throw new IllegalArgumentException(operation);
+                }
+            }
+        }
+    }
+    public static void main(String[] args) throws Throwable {
+        new ReferenceWorld(args[3].equals("apk"),Path.of(args[2])).run(Path.of(args[0]),Path.of(args[1]));
+    }
+}

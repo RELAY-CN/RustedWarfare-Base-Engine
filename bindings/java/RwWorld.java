@@ -1,0 +1,85 @@
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+import static java.lang.foreign.ValueLayout.*;
+
+/** JDK 22+ FFM binding. One instance owns one native world and its library arena. */
+public final class RwWorld implements AutoCloseable {
+    public static final int MOBILE=1, ORDERABLE=2, CAN_MOVE=4, COLLIDABLE=8,
+        AIRBORNE=16, SUBMERGED=32, TRANSPORTED=64, DEAD=128, MOVING=256,
+        ATTACHED=512, ACTIVE=1024;
+    public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
+    public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
+    public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
+    // ABI 字偏移，绑定只描述布局，不参与模拟计算。
+    public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
+        Y_SCALE=13,RADIUS=21,MASS=22,ID=25,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
+    private final Arena arena=Arena.ofConfined();
+    private final SymbolLookup library;
+    private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
+    private MemorySegment world=MemorySegment.NULL;
+
+    private MethodHandle bind(String name,FunctionDescriptor descriptor) {
+        return Linker.nativeLinker().downcallHandle(library.find(name).orElseThrow(),descriptor);
+    }
+    public static void check(int status) {
+        if (status!=0) throw new IllegalStateException("World status " + status);
+    }
+    public static void putFloat(MemorySegment unit,int word,float value) { unit.set(JAVA_FLOAT,word*4L,value); }
+    public static void putInt(MemorySegment unit,int word,int value) { unit.set(JAVA_INT,word*4L,value); }
+    public static int word(MemorySegment unit,int offset) { return unit.get(JAVA_INT,offset*4L); }
+    private static MemorySegment sized(MemorySegment data,long bytes) {
+        if (data.byteSize()<bytes) throw new IllegalArgumentException("Buffer requires " + bytes + " bytes");
+        return data;
+    }
+
+    public RwWorld(Path path,MemorySegment config) throws Throwable {
+        try {
+            sized(config,CONFIG.byteSize());
+            library=SymbolLookup.libraryLookup(path.toAbsolutePath(),arena);
+            if ((int)bind("rw_unit_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNIT.byteSize() ||
+                (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
+                throw new IllegalStateException("Incompatible world ABI");
+            add=bind("rw_world_add",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
+            set=bind("rw_world_set",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
+            get=bind("rw_world_get",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
+            remove=bind("rw_world_remove",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            step=bind("rw_world_step",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_FLOAT));
+            collide=bind("rw_world_collide",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_FLOAT,JAVA_INT,JAVA_INT));
+            count=bind("rw_world_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
+            idAt=bind("rw_world_id_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            clock=bind("rw_world_clock",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
+            destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
+            var result=arena.allocate(ADDRESS);
+            check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
+            world=result.get(ADDRESS,0);
+        } catch (Throwable error) { arena.close(); throw error; }
+    }
+    private MemorySegment handle() {
+        if (world.equals(MemorySegment.NULL)) throw new IllegalStateException("World closed");
+        return world;
+    }
+    public void add(MemorySegment unit) throws Throwable { check((int)add.invokeExact(handle(),sized(unit,UNIT.byteSize()))); }
+    public void set(MemorySegment unit) throws Throwable { check((int)set.invokeExact(handle(),sized(unit,UNIT.byteSize()))); }
+    public void get(int id,MemorySegment unit,MemorySegment collision) throws Throwable {
+        check((int)get.invokeExact(handle(),id,sized(unit,UNIT.byteSize()),sized(collision,COLLISION.byteSize())));
+    }
+    public void remove(int id) throws Throwable { check((int)remove.invokeExact(handle(),id)); }
+    public void step(float delta) throws Throwable { check((int)step.invokeExact(handle(),delta)); }
+    public void collide(float delta,int time,int tick) throws Throwable {
+        check((int)collide.invokeExact(handle(),delta,time,tick));
+    }
+    public int count() throws Throwable { return (int)count.invokeExact(handle()); }
+    public void idAt(int ordinal,MemorySegment id) throws Throwable {
+        check((int)idAt.invokeExact(handle(),ordinal,sized(id,4)));
+    }
+    public void clock(MemorySegment time,MemorySegment tick) throws Throwable {
+        check((int)clock.invokeExact(handle(),sized(time,4),sized(tick,4)));
+    }
+    @Override public void close() {
+        if (world.equals(MemorySegment.NULL)) return;
+        try { destroy.invokeExact(world); }
+        catch (Throwable error) { throw new IllegalStateException(error); }
+        finally { world=MemorySegment.NULL; arena.close(); }
+    }
+}

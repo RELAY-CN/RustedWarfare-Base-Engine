@@ -1,6 +1,6 @@
 # ABI v1 与宿主调用契约
 
-公开头文件为 `include/rw_engine.h`。C17 实现只使用 `float`、`uint32_t`、`int32_t` 构成公开状态，不使用跨语言 `bool`、C++ 类型或内存释放回调。所有状态由调用者分配，函数返回后不保留指针。
+本页描述 `include/rw_engine.h` 数值接口。C17 实现只使用 `float`、`uint32_t`、`int32_t` 构成公开状态，不使用跨语言 `bool`、C++ 类型或内存释放回调。数值状态由调用者分配，函数返回后不保留指针。新增的 `include/rw_world.h` 使用由 C 管理的 opaque 世界对象，见 [世界接口](world.md)。
 
 ## 布局
 

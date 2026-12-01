@@ -1,0 +1,58 @@
+//! World ABI. Destroy every successful create; serialize access to the same world.
+#![allow(dead_code)]
+use super::rw_engine::Motion;
+use std::ffi::c_void;
+
+pub const MOBILE: u32 = 1 << 0;
+pub const ORDERABLE: u32 = 1 << 1;
+pub const CAN_MOVE: u32 = 1 << 2;
+pub const COLLIDABLE: u32 = 1 << 3;
+pub const AIRBORNE: u32 = 1 << 4;
+pub const SUBMERGED: u32 = 1 << 5;
+pub const TRANSPORTED: u32 = 1 << 6;
+pub const DEAD: u32 = 1 << 7;
+pub const MOVING: u32 = 1 << 8;
+pub const ATTACHED: u32 = 1 << 9;
+pub const ACTIVE: u32 = 1 << 10;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct WorldConfig {
+    pub capacity: u32, pub map_width: i32, pub map_height: i32,
+    pub tile_width: i32, pub tile_height: i32, pub time_ms: i32, pub tick: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct UnitState {
+    pub motion: Motion,
+    pub radius: f32, pub mass: f32, pub formation_age: f32, pub moving_time: f32,
+    pub id: u32, pub team: i32, pub excluded_id: u32, pub leader_id: u32,
+    pub leader_priority: u32, pub push_divisor: i32, pub handles_collision: u32,
+    pub last_contact: u32, pub last_contact_tick: i32, pub flags: u32,
+    pub spawned_ms: i32, pub next_query_ms: i32, pub collision_dirty: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CollisionState {
+    pub count: u32, pub ids: [u32; 10], pub scores: [f32; 10],
+    pub layer: i32, pub cell_x: i32, pub cell_y: i32, pub cell_team: i32,
+}
+
+#[link(name = "rw_engine")]
+unsafe extern "C" {
+    pub fn rw_unit_state_size() -> u32;
+    pub fn rw_collision_state_size() -> u32;
+    pub fn rw_world_create(config: *const WorldConfig, world: *mut *mut c_void) -> i32;
+    pub fn rw_world_destroy(world: *mut c_void);
+    pub fn rw_world_add(world: *mut c_void, unit: *const UnitState) -> i32;
+    pub fn rw_world_set(world: *mut c_void, unit: *const UnitState) -> i32;
+    pub fn rw_world_get(world: *const c_void, id: u32, unit: *mut UnitState, collision: *mut CollisionState) -> i32;
+    pub fn rw_world_remove(world: *mut c_void, id: u32) -> i32;
+    pub fn rw_world_count(world: *const c_void) -> u32;
+    pub fn rw_world_id_at(world: *const c_void, ordinal: u32, id: *mut u32) -> i32;
+    pub fn rw_world_clock(world: *const c_void, time_ms: *mut i32, tick: *mut i32) -> i32;
+    pub fn rw_world_collide(world: *mut c_void, delta: f32, time_ms: i32, tick: i32) -> i32;
+    pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
+}

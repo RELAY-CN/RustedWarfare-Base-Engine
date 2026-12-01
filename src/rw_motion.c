@@ -1,7 +1,7 @@
 #include "rw_engine.h"
 #include "rw_internal.h"
 
-static int valid_motion(const rw_motion *s) {
+int rw_valid_motion(const rw_motion *s) {
     if (!s) return 0;
     const float values[] = {s->x, s->y, s->vx, s->vy, s->push_x, s->push_y,
         s->heading, s->target_heading, s->angular_velocity, s->throttle,
@@ -20,8 +20,8 @@ static void damp_velocity(rw_motion *s, float delta) {
     s->vy = (float)((double)s->vy - (double)s->vy * 0.05 * (double)delta);
 }
 
-int32_t rw_motion_step(rw_motion *state, float delta) {
-    if (!valid_motion(state) || !rw_finite_game_value(delta) || delta < 0.0f)
+int32_t rw_motion_integrate(rw_motion *state, float delta, int hold_position) {
+    if (!rw_valid_motion(state) || !rw_finite_game_value(delta) || delta < 0.0f)
         return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     rw_motion s = *state;
@@ -75,15 +75,21 @@ int32_t rw_motion_step(rw_motion *state, float delta) {
         s.push_x = s.push_y = 0.0f;
         s.moved = 1;
     }
-    if (!valid_motion(&s)) return RW_INVALID;
+    /* 挂载单位仍更新速度并消费推开，候选位置不会提交也不属于结果有效域。 */
+    if (hold_position) { s.x = state->x; s.y = state->y; }
+    if (!rw_valid_motion(&s)) return RW_INVALID;
     *state = s;
     return RW_OK;
+}
+
+int32_t rw_motion_step(rw_motion *state, float delta) {
+    return rw_motion_integrate(state, delta, 0);
 }
 
 int32_t rw_motion_turn(rw_motion *state, float target, float delta,
                        uint32_t allow_reverse, uint32_t reverse_if_large,
                        float *remaining_angle, uint32_t *reverse_changed) {
-    if (!valid_motion(state) || !remaining_angle || !reverse_changed ||
+    if (!rw_valid_motion(state) || !remaining_angle || !reverse_changed ||
         !rw_finite_game_value(target) || !rw_finite_game_value(delta) || delta < 0.0f ||
         allow_reverse > 1 || reverse_if_large > 1) return RW_INVALID;
     if (rw_ranges_overlap(state, sizeof(*state), remaining_angle, sizeof(*remaining_angle)) ||
@@ -129,7 +135,7 @@ int32_t rw_motion_turn(rw_motion *state, float target, float delta,
             if (s.heading < -180.0f) s.heading += 360.0f;
         }
     }
-    if (!valid_motion(&s)) return RW_INVALID;
+    if (!rw_valid_motion(&s)) return RW_INVALID;
     *state = s;
     *remaining_angle = angle;
     *reverse_changed = previous_reverse != s.reversing;
