@@ -20,6 +20,19 @@ class MapTile(C.Structure):
     _fields_ = [(field, TileProperties) for field in ("ground", "item", "override_tile")]
 
 
+class TileRect(C.Structure):
+    _fields_ = [(field, C.c_int16) for field in ("left", "top", "right", "bottom")]
+
+
+class Footprint(C.Structure):
+    _fields_ = [("kind", C.c_int32), ("anchor_x", C.c_float), ("anchor_y", C.c_float),
+                ("movement", TileRect), ("placement", TileRect)]
+
+
+class GridPoint(C.Structure):
+    _fields_ = [("x", C.c_int32), ("y", C.c_int32)]
+
+
 class TerrainState(C.Structure):
     _fields_ = [("movement_type", C.c_int32), ("ignore_time", C.c_float),
                 ("blocked_time", C.c_float), ("clear_steps", C.c_int32)]
@@ -28,6 +41,12 @@ class TerrainState(C.Structure):
 def load(path):
     lib = load_world(path)
     for name, args in {
+        "prepare_path": [C.c_int32, C.c_uint32],
+        "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,
+                        C.c_uint32, C.POINTER(GridPoint)],
+        "rebuild_occupancy": [],
+        "rebuild_buildings": [],
+        "set_footprint": [C.c_uint32, C.POINTER(Footprint)],
         "set_map_tiles": [C.POINTER(MapTile), C.c_uint32],
         "get_cost_layer": [C.c_int32, C.POINTER(TileCost), C.c_uint32],
         "set_cost_layer": [C.c_int32, C.POINTER(TileCost), C.c_uint32],

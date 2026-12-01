@@ -4,7 +4,53 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+static int occupancy(void) {
+    rw_world_config cfg = {.capacity=2, .map_width=6, .map_height=5, .tile_width=20, .tile_height=20};
+    rw_map_tile tiles[30] = {0};
+    rw_tile_cost cells[30];
+    rw_world *w = NULL;
+    CHECK(rw_world_create(&cfg, &w) == RW_OK);
+    CHECK(rw_world_set_map_tiles(w, tiles, 30) == RW_OK);
+    rw_unit_state unit = {.id=1, .mass=1, .radius=8, .motion={.x=50, .y=50}, .flags=RW_UNIT_COLLIDABLE};
+    rw_unit_state building = {.id=2, .mass=1, .motion={.x=-18, .y=10}};
+    rw_unit_footprint footprint = {.kind=RW_FOOTPRINT_BUILDING, .anchor_x=5,
+        .movement={-2,-1,1,1}, .placement={-2,-1,2,2}};
+    CHECK(rw_world_add(w, &unit) == RW_OK && rw_world_add(w, &building) == RW_OK);
+    CHECK(rw_world_set_footprint(w, 2, &footprint) == RW_OK);
+    CHECK(rw_world_rebuild_buildings(w) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 30) == RW_OK);
+    CHECK(cells[0].building == -1 && cells[1].building == -1 && cells[2].building == 0);
+    CHECK(cells[5].building == 0 && cells[12].object == 0);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_BUILDING, cells, 30) == RW_OK);
+    CHECK(cells[7].building == -1 && cells[8].building == 0 && cells[10].building == 0);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_LAND, 0) == RW_OK);
+    unit.motion.x = 90;
+    CHECK(rw_world_set(w, &unit) == RW_OK && rw_world_rebuild_buildings(w) == RW_OK);
+    /* 普通请求在 tick 0 写入 -40；恰好达到 50 时仍读旧缓存。 */
+    CHECK(rw_world_collide(w, 0, 0, 10) == RW_OK);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_LAND, 0) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 30) == RW_OK);
+    CHECK(cells[12].object == 6 && cells[22].object == 0);
+    CHECK(rw_world_collide(w, 0, 0, 11) == RW_OK && rw_world_prepare_path(w, RW_MOVE_LAND, 0) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_LAND, cells, 30) == RW_OK);
+    CHECK(cells[12].object == 0 && cells[22].object == 6);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 30) == RW_OK && cells[22].object == 0);
+    CHECK(rw_world_prepare_path(w, RW_MOVE_HOVER, 1) == RW_OK);
+    CHECK(rw_world_remove(w, 1) == RW_OK);
+    CHECK(rw_world_collide(w, 0, 0, 41) == RW_OK && rw_world_prepare_path(w, RW_MOVE_HOVER, 1) == RW_OK);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 30) == RW_OK && cells[22].object == 6);
+    rw_grid_point p = {4,2}, hit = {-1,-1};
+    CHECK(rw_world_trace_tiles(w, RW_MOVE_HOVER, p, p, 1, 0, 0, 0, &hit) == 1);
+    CHECK(hit.x == p.x && hit.y == p.y);
+    CHECK(rw_world_collide(w, 0, 0, 42) == RW_OK);
+    CHECK(rw_world_trace_tiles(w, RW_MOVE_HOVER, p, p, 1, 0, 0, 1, &hit) == 0);
+    CHECK(rw_world_get_cost_layer(w, RW_MOVE_HOVER, cells, 30) == RW_OK && cells[22].object == 0);
+    rw_world_destroy(w);
+    return 0;
+}
+
 int main(void) {
+    CHECK(occupancy() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

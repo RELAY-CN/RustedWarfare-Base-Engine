@@ -41,6 +41,14 @@ MOBILE 表示原版单位类别，CAN_MOVE 表示当前能否移动，ACTIVE 表
 
 `rw_world_set_terrain_state` 和 `rw_world_get_terrain_state` 读写单位移动类型、忽略阻挡倒计时、已受阻时间和连续畅通计数。世界在计算候选位置后依原版顺序处理跨格、贴边、斜角与从建筑格脱困，再更新空间索引。当前代价层由宿主提供。完整订单、编队取消命令、路径跟随、单位碰撞脚本和战斗仍待接入。
 
+## 动态占位与直线查询
+
+`rw_world_set_footprint` 设置建筑锚点及两个以格为单位的闭区间矩形。放置建筑的移动类型使用 placement，其他类型使用 movement。普通单位默认从世界状态取位置、半径和碰撞标志。特殊的排除类别可指定 `RW_FOOTPRINT_EXCLUDED`。
+
+`rw_world_rebuild_buildings` 刷新建筑和净空并保留单位缓存。`rw_world_rebuild_occupancy` 按当前单位状态重建三者。`rw_world_prepare_path` 分移动类型记录单位刷新 tick。普通请求在上次记录加 50 严格小于当前 tick 时刷新，记录当前 tick 减 40。紧急请求的间隔为 30，记录当前 tick。
+
+`rw_world_trace_tiles` 接受起止格、累计代价预算、最低净空和开头跳过代价的格数。预算为零时仅检查阻挡和净空。返回 1 时写入首个受阻格，返回 0 时整段畅通，负数表示调用错误。此查询包含起止两格。
+
 ## 验证边界
 
 `rw_world_set_map_tiles` 从列主序图块的地面、物件和覆盖层生成八种移动类型的初始地形及净空，原子替换世界地图。默认没有建筑和单位占位。启用 CMake 选项 `RW_WITH_TMX` 后，`include/rw_tmx.h` 提供读取静态地图的入口，支持正交 TMX、内嵌及外部 TSX、Base64 层和 gzip/zlib 压缩。读取范围包括 Ground、Items/Objects 和 PathingOverride。宿主可以通过 `rw_world_get_cost_layer` 导出任一类型的底层代价数组。

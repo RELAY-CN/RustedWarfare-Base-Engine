@@ -34,6 +34,27 @@ enum rw_tile_flags {
 typedef struct rw_tile_properties { uint8_t flags; int8_t cost; } rw_tile_properties;
 typedef struct rw_map_tile { rw_tile_properties ground, item, override_tile; } rw_map_tile;
 
+enum rw_footprint_kind { RW_FOOTPRINT_UNIT, RW_FOOTPRINT_BUILDING, RW_FOOTPRINT_EXCLUDED };
+typedef struct rw_tile_rect { int16_t left, top, right, bottom; } rw_tile_rect;
+typedef struct rw_unit_footprint {
+    int32_t kind;
+    float anchor_x, anchor_y;
+    rw_tile_rect movement, placement;
+} rw_unit_footprint;
+
+RW_API int32_t rw_world_set_footprint(rw_world *world, uint32_t id, const rw_unit_footprint *footprint);
+/* 按当前世界单位重建已装入地图的建筑、单位占位和净空，供原版对应刷新阶段调用。 */
+RW_API int32_t rw_world_rebuild_occupancy(rw_world *world);
+RW_API int32_t rw_world_rebuild_buildings(rw_world *world);
+
+typedef struct rw_grid_point { int32_t x, y; } rw_grid_point;
+/* 返回 1 并写入首次阻挡格，0 表示整段可通行。refresh 请求原版紧急路径刷新。 */
+RW_API int32_t rw_world_trace_tiles(rw_world *world, int32_t movement_type,
+                                    rw_grid_point start, rw_grid_point end, int32_t budget,
+                                    int32_t min_clearance, int32_t skip_cost, uint32_t refresh,
+                                    rw_grid_point *hit);
+RW_API int32_t rw_world_prepare_path(rw_world *world, int32_t movement_type, uint32_t urgent);
+
 /* 从列主序的地图格一次构造全部移动类型的初始代价和净空。 */
 RW_API int32_t rw_world_set_map_tiles(rw_world *world, const rw_map_tile *tiles, uint32_t count);
 RW_API int32_t rw_world_get_cost_layer(const rw_world *world, int32_t movement_type,

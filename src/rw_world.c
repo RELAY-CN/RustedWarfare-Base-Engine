@@ -12,6 +12,7 @@ typedef struct rw_world_entry {
     rw_unit_state unit;
     rw_collision_state collision;
     rw_terrain_state terrain;
+    rw_unit_footprint footprint;
     int32_t previous, next;
     uint32_t listed, marked;
 } rw_world_entry;
@@ -28,6 +29,7 @@ struct rw_world {
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
+    int32_t object_refresh_tick[RW_MOVE_TYPE_COUNT];
     int terrain_enabled;
 };
 
@@ -195,6 +197,7 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
     rw_world *w = calloc(1, sizeof(*w));
     if (!w) return RW_ALLOCATION;
     w->config = *config;
+    for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) w->object_refresh_tick[i] = -99;
     w->storage_capacity = config->capacity;
     w->grid_x_scale = 1.0f / (float)(width / RW_GRID_SIDE);
     w->grid_y_scale = 1.0f / (float)(height / RW_GRID_SIDE);
@@ -281,6 +284,87 @@ uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0
 
 static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
 
+int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint *fp) {
+    if (!w || !fp || fp->kind < RW_FOOTPRINT_UNIT || fp->kind > RW_FOOTPRINT_EXCLUDED ||
+        !rw_finite_game_value(fp->anchor_x) || !rw_finite_game_value(fp->anchor_y)) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    w->current.entries[slot].footprint = *fp;
+    return RW_OK;
+}
+
+static void rebuild_dynamic_layer(rw_world *w, int32_t type, int buildings, int objects) {
+    rw_tile_cost *cells = w->layers[type];
+    size_t count = (size_t)w->config.map_width * (size_t)w->config.map_height;
+    for (size_t i = 0; i < count; ++i) {
+        if (buildings) cells[i].building = 0;
+        if (objects) cells[i].object = 0;
+    }
+    for (uint32_t i = 0; i < w->count; ++i) {
+        const rw_world_entry *e = &w->current.entries[w->order[i]];
+        if ((e->footprint.kind == RW_FOOTPRINT_BUILDING && buildings) ||
+            (e->footprint.kind == RW_FOOTPRINT_UNIT && objects))
+            rw_terrain_mark_unit(cells,type,&w->config,&e->unit,&e->footprint);
+    }
+    if (buildings) rw_terrain_clearance(cells,type,w->config.map_width,w->config.map_height);
+}
+
+static int32_t rebuild_all_layers(rw_world *w, int objects) {
+    if (!w) return RW_INVALID;
+    if (!w->terrain_enabled) return RW_NOT_FOUND;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
+        if (w->layers[type]) rebuild_dynamic_layer(w,type,1,objects);
+    }
+    return RW_OK;
+}
+
+int32_t rw_world_rebuild_occupancy(rw_world *w) { return rebuild_all_layers(w,1); }
+int32_t rw_world_rebuild_buildings(rw_world *w) { return rebuild_all_layers(w,0); }
+
+int32_t rw_world_prepare_path(rw_world *w, int32_t type, uint32_t urgent) {
+    if (!w || !valid_movement_type(type) || urgent > 1) return RW_INVALID;
+    if (!w->layers[type]) return RW_NOT_FOUND;
+    int32_t tick = w->config.tick;
+    if (add_java_int(w->object_refresh_tick[type],urgent ? 30 : 50) >= tick) return RW_OK;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    rebuild_dynamic_layer(w,type,0,1);
+    w->object_refresh_tick[type] = urgent ? tick : add_java_int(tick,-40);
+    return RW_OK;
+}
+
+int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_grid_point end,
+                             int32_t budget, int32_t min_clearance, int32_t skip_cost,
+                             uint32_t refresh, rw_grid_point *hit) {
+    if (!w || !hit || !valid_movement_type(type) || refresh > 1) return RW_INVALID;
+    if (!w->layers[type]) return RW_NOT_FOUND;
+    if (refresh) {
+        int32_t status = rw_world_prepare_path(w,type,1);
+        if (status != RW_OK) return status;
+    }
+    int64_t dx = (int64_t)end.x - start.x, dy = (int64_t)end.y - start.y;
+    int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+    dx *= sx; dy *= sy;
+    int64_t error = dx - dy;
+    int32_t cost = 0;
+    for (;;) {
+        rw_tile_info cell = rw_terrain_sample(&w->config,w->layers[type],type,start.x,start.y);
+        int blocked = (min_clearance != 0 && cell.clearance < min_clearance) ||
+                      (budget != 0 ? cell.cost == -1 : cell.blocked);
+        if (!blocked && budget != 0) {
+            if (skip_cost > 0) --skip_cost;
+            else cost = add_java_int(cost,cell.cost);
+            blocked = cost >= budget;
+        }
+        if (blocked) { *hit = start; return 1; }
+        if (start.x == end.x && start.y == end.y) return 0;
+        /* 误差相等时原版同时走两轴，中间两个旁格不参与本次格线查询。 */
+        int move_x = error >= 0, move_y = error <= 0;
+        if (move_x) { start.x += sx; error -= 2*dy; }
+        if (move_y) { start.y += sy; error += 2*dx; }
+    }
+}
+
 int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t count) {
     if (!w || !tiles || (int64_t)w->config.map_width * w->config.map_height != count ||
         w->config.map_width >= INT16_MAX || w->config.map_height >= INT16_MAX ||
@@ -297,6 +381,7 @@ int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t c
     for (int32_t i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
         free(w->layers[i]);
         w->layers[i] = layers[i];
+        w->object_refresh_tick[i] = -99;
     }
     w->terrain_enabled = 1;
     return RW_OK;
@@ -311,6 +396,7 @@ int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *c
     memcpy(copy, cells, (size_t)count * sizeof(*copy));
     free(w->layers[type]);
     w->layers[type] = copy;
+    w->object_refresh_tick[type] = -99;
     w->terrain_enabled = 1;
     return RW_OK;
 }

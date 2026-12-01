@@ -31,10 +31,16 @@ static int8_t terrain_cost(rw_map_tile tile, int32_t type) {
 
 void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32_t type,
                             int32_t width, int32_t height) {
+    size_t count = (size_t)width * (size_t)height;
+    for (size_t i = 0; i < count; ++i)
+        cells[i] = (rw_tile_cost){.terrain=terrain_cost(tiles[i], type)};
+    rw_terrain_clearance(cells,type,width,height);
+}
+
+void rw_terrain_clearance(rw_tile_cost *cells, int32_t type, int32_t width, int32_t height) {
     int clearance = type != RW_MOVE_NONE && type != RW_MOVE_BUILDING && type != RW_MOVE_AIR;
     for (int32_t x = 0; x < width; ++x) for (int32_t y = 0; y < height; ++y) {
         size_t index = (size_t)x * (size_t)height + (size_t)y;
-        int8_t cost = terrain_cost(tiles[index], type);
         int distance = 4;
         if (clearance) {
             /* 原版右侧和下侧边界采样在 size+1，左侧和上侧在 -1。 */
@@ -42,13 +48,13 @@ void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32
             if (y + 1 < distance) distance = y + 1;
             if (width + 1 - x < distance) distance = width + 1 - x;
             if (height + 1 - y < distance) distance = height + 1 - y;
-            if (cost == -1) distance = 0;
+            if (cells[index].terrain == -1 || cells[index].building == -1) distance = 0;
         } else distance = -1;
-        cells[index] = (rw_tile_cost){cost, 0, 0, (int8_t)distance};
+        cells[index].clearance = (int8_t)distance;
     }
     if (!clearance) return;
     for (int32_t x = 0; x < width; ++x) for (int32_t y = 0; y < height; ++y) {
-        if (cells[(size_t)x * (size_t)height + (size_t)y].terrain != -1) continue;
+        if (cells[(size_t)x * (size_t)height + (size_t)y].clearance != 0) continue;
         for (int32_t dx = -3; dx <= 3; ++dx) for (int32_t dy = -3; dy <= 3; ++dy) {
             int32_t nx = x + dx, ny = y + dy;
             if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
@@ -57,6 +63,43 @@ void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32
             rw_tile_cost *neighbor = &cells[(size_t)nx * (size_t)height + (size_t)ny];
             if (neighbor->clearance > distance) neighbor->clearance = distance;
         }
+    }
+}
+
+void rw_terrain_mark_unit(rw_tile_cost *cells, int32_t type, const rw_world_config *cfg,
+                          const rw_unit_state *unit, const rw_unit_footprint *fp) {
+    if (type == RW_MOVE_AIR || (unit->flags & RW_UNIT_DEAD) || fp->kind == RW_FOOTPRINT_EXCLUDED) return;
+    float sx = 1.0f / (float)cfg->tile_width, sy = 1.0f / (float)cfg->tile_height;
+    int building = fp->kind == RW_FOOTPRINT_BUILDING;
+    int32_t cx, cy;
+    rw_tile_rect rect;
+    float inner = unit->radius + 5.0f, outer = unit->radius + 10.0f;
+    if (building) {
+        cx = rw_java_int((unit->motion.x - fp->anchor_x + 1.0f) * sx);
+        cy = rw_java_int((unit->motion.y - fp->anchor_y + 1.0f) * sy);
+        rect = type == RW_MOVE_BUILDING ? fp->placement : fp->movement;
+    } else {
+        if (!(unit->flags & RW_UNIT_COLLIDABLE) ||
+            (unit->flags & (RW_UNIT_MOVING | RW_UNIT_AIRBORNE | RW_UNIT_SUBMERGED | RW_UNIT_TRANSPORTED))) return;
+        cx = rw_java_int(unit->motion.x * sx); cy = rw_java_int(unit->motion.y * sy);
+        int16_t extent = outer < 10.0f ? 0 : outer < 20.0f ? 1 : 2;
+        rect = (rw_tile_rect){(int16_t)-extent,(int16_t)-extent,extent,extent};
+    }
+    int32_t left = cx + rect.left, top = cy + rect.top;
+    int32_t right = cx + rect.right, bottom = cy + rect.bottom;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right >= cfg->map_width) right = cfg->map_width - 1;
+    if (bottom >= cfg->map_height) bottom = cfg->map_height - 1;
+    for (int32_t x = left; x <= right; ++x) for (int32_t y = top; y <= bottom; ++y) {
+        rw_tile_cost *cell = &cells[(size_t)x * (size_t)cfg->map_height + (size_t)y];
+        if (building) { cell->building = -1; continue; }
+        float px = (float)(x * cfg->tile_width + cfg->tile_width/2);
+        float py = (float)(y * cfg->tile_height + cfg->tile_height/2);
+        float d = rw_distance_sq(px,py,unit->motion.x,unit->motion.y);
+        /* 外圈按 Java 的 (byte)(old + 6 * 0.333) 截断，每次只加一。 */
+        int value = cell->object + (d < inner * inner ? 6 : d < outer * outer ? 1 : 0);
+        cell->object = (int8_t)(value > 127 ? 127 : value);
     }
 }
 
