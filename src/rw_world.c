@@ -22,6 +22,13 @@ typedef struct rw_world_bank {
     int32_t heads[RW_GRID_CELLS], tails[RW_GRID_CELLS];
 } rw_world_bank;
 
+struct rw_path_job {
+    rw_path_timing timing;
+    rw_grid_point *points;
+    uint32_t count;
+    rw_path_job *next, **link;
+};
+
 struct rw_world {
     rw_world_config config;
     float grid_x_scale, grid_y_scale;
@@ -32,8 +39,28 @@ struct rw_world {
     int16_t *groups[RW_MOVE_TYPE_COUNT];
     int32_t object_refresh_tick[RW_MOVE_TYPE_COUNT];
     uint8_t building_changes[RW_MOVE_TYPE_COUNT], clearance_changes[RW_MOVE_TYPE_COUNT];
+    rw_path_job *waiting, *delivered;
     int terrain_enabled;
 };
+
+static void link_job(rw_path_job **head, rw_path_job *job) {
+    job->next = *head;
+    job->link = head;
+    if (*head) (*head)->link = &job->next;
+    *head = job;
+}
+
+static void unlink_job(rw_path_job *job) {
+    *job->link = job->next;
+    if (job->next) job->next->link = job->link;
+}
+
+void rw_path_job_destroy(rw_path_job *job) {
+    if (!job) return;
+    unlink_job(job);
+    free(job->points);
+    free(job);
+}
 
 _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
@@ -221,6 +248,8 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
 
 void rw_world_destroy(rw_world *world) {
     if (!world) return;
+    while (world->waiting) rw_path_job_destroy(world->waiting);
+    while (world->delivered) rw_path_job_destroy(world->delivered);
     for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
         free(world->layers[i]);
         free(world->groups[i]);
@@ -298,8 +327,7 @@ int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint
     return RW_OK;
 }
 
-static void rebuild_dynamic_layer(rw_world *w, int32_t type, int buildings, int objects) {
-    rw_tile_cost *cells = w->layers[type];
+static void rebuild_dynamic_layer(const rw_world *w, rw_tile_cost *cells, int32_t type, int buildings, int objects) {
     size_t count = (size_t)w->config.map_width * (size_t)w->config.map_height;
     for (size_t i = 0; i < count; ++i) {
         if (buildings) cells[i].building = 0;
@@ -319,7 +347,7 @@ static int32_t rebuild_all_layers(rw_world *w, int objects) {
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
         if (!w->layers[type]) continue;
-        rebuild_dynamic_layer(w,type,1,objects);
+        rebuild_dynamic_layer(w,w->layers[type],type,1,objects);
         rw_terrain_clearance(w->layers[type],type,w->config.map_width,w->config.map_height);
     }
     return RW_OK;
@@ -346,7 +374,7 @@ int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
     for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
         if (!w->layers[type]) continue;
         if (record_change(&w->building_changes[type]) <= RW_BUILDING_CHANGE_LIMIT)
-            rebuild_dynamic_layer(w,type,1,0);
+            rebuild_dynamic_layer(w,w->layers[type],type,1,0);
         if (type == RW_MOVE_LAND || type == RW_MOVE_HOVER ||
             type == RW_MOVE_OVER_CLIFF || type == RW_MOVE_OVER_CLIFF_WATER) {
             if (record_change(&w->clearance_changes[type]) <= RW_BUILDING_CHANGE_LIMIT)
@@ -356,29 +384,52 @@ int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
     return RW_OK;
 }
 
-static void finish_path_tick(rw_world *w) {
+static void finish_path_tick(rw_world *w, float delta) {
     for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
-        if (w->building_changes[type] > RW_BUILDING_CHANGE_LIMIT) rebuild_dynamic_layer(w,type,1,0);
+        if (w->building_changes[type] > RW_BUILDING_CHANGE_LIMIT) rebuild_dynamic_layer(w,w->layers[type],type,1,0);
         w->building_changes[type] = 0;
     }
+    for (rw_path_job *job = w->waiting, *next; job; job = next) {
+        next = job->next;
+        /* 先判断再扣时间，恰好归零或超减都在下次帧末发布。 */
+        if (job->timing.remaining <= 0) {
+            job->timing.remaining = 0;
+            job->timing.released = job->timing.readable = 1;
+            unlink_job(job);
+            link_job(&w->delivered,job);
+        } else job->timing.remaining -= delta;
+    }
+}
+
+typedef struct { int objects, clearance; } path_refresh;
+
+static path_refresh required_refresh(const rw_world *w, int32_t type, uint32_t urgent) {
+    return (path_refresh){
+        .objects=add_java_int(w->object_refresh_tick[type],urgent ? 30 : 50) < w->config.tick,
+        .clearance=urgent && w->clearance_changes[type] > RW_BUILDING_CHANGE_LIMIT
+    };
+}
+
+static void refresh_cells(const rw_world *w, rw_tile_cost *cells, int32_t type, path_refresh refresh) {
+    if (refresh.objects || refresh.clearance)
+        rebuild_dynamic_layer(w,cells,type,refresh.clearance,refresh.objects);
+    if (refresh.clearance)
+        rw_terrain_clearance(cells,type,w->config.map_width,w->config.map_height);
+}
+
+static void commit_refresh(rw_world *w, int32_t type, uint32_t urgent, path_refresh refresh) {
+    if (refresh.objects)
+        w->object_refresh_tick[type] = urgent ? w->config.tick : add_java_int(w->config.tick,-40);
+    if (urgent) w->clearance_changes[type] = 0;
 }
 
 int32_t rw_world_prepare_path(rw_world *w, int32_t type, uint32_t urgent) {
     if (!w || !valid_movement_type(type) || urgent > 1) return RW_INVALID;
     if (!w->layers[type]) return RW_NOT_FOUND;
-    int32_t tick = w->config.tick;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
-    if (add_java_int(w->object_refresh_tick[type],urgent ? 30 : 50) < tick) {
-        rebuild_dynamic_layer(w,type,0,1);
-        w->object_refresh_tick[type] = urgent ? tick : add_java_int(tick,-40);
-    }
-    if (urgent) {
-        if (w->clearance_changes[type] > RW_BUILDING_CHANGE_LIMIT) {
-            rebuild_dynamic_layer(w,type,1,0);
-            rw_terrain_clearance(w->layers[type],type,w->config.map_width,w->config.map_height);
-        }
-        w->clearance_changes[type] = 0;
-    }
+    path_refresh refresh = required_refresh(w,type,urgent);
+    refresh_cells(w,w->layers[type],type,refresh);
+    commit_refresh(w,type,urgent,refresh);
     return RW_OK;
 }
 
@@ -498,24 +549,83 @@ int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t
     return RW_OK;
 }
 
-int32_t rw_world_find_path(rw_world *w, const rw_path_request *r,
-                           rw_grid_point *points, uint32_t capacity, uint32_t *count) {
-    if (!w || !r || !count || (capacity && !points) || !valid_movement_type(r->movement_type) ||
+static int32_t prepare_request(rw_world *w, const rw_path_request *r) {
+    if (!w || !r || !valid_movement_type(r->movement_type) ||
         r->has_heading > 1 || r->allow_reverse > 1 || r->prefer_clearance > 1 ||
         (r->has_heading && !rw_finite_game_value(r->heading)) || r->goal_radius < 0 ||
         r->goal_radius > INT16_MAX || w->config.map_width >= INT16_MAX ||
         w->config.map_height >= INT16_MAX) return RW_INVALID;
-    size_t output_bytes = (size_t)capacity * sizeof(*points);
-    if (output_bytes / sizeof(*points) != capacity ||
-        (capacity && rw_ranges_overlap(points,output_bytes,count,sizeof(*count)))) return RW_INVALID;
     if (!w->layers[r->movement_type]) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     if (has_groups(r->movement_type)) {
-        int32_t status = prepare_groups(w,r->movement_type,(uint32_t)(w->config.map_width * w->config.map_height));
-        if (status != RW_OK) return status;
+        return prepare_groups(w,r->movement_type,(uint32_t)(w->config.map_width * w->config.map_height));
     }
+    return RW_OK;
+}
+
+static int valid_path_output(rw_grid_point *points, uint32_t capacity, uint32_t *count) {
+    size_t bytes = (size_t)capacity * sizeof(*points);
+    return count && (!capacity || (points && bytes / sizeof(*points) == capacity &&
+        !rw_ranges_overlap(points,bytes,count,sizeof(*count))));
+}
+
+int32_t rw_world_find_path(rw_world *w, const rw_path_request *r,
+                           rw_grid_point *points, uint32_t capacity, uint32_t *count) {
+    if (!valid_path_output(points,capacity,count)) return RW_INVALID;
+    int32_t status = prepare_request(w,r);
+    if (status != RW_OK) return status;
     return rw_path_solve(w->layers[r->movement_type],w->groups[r->movement_type],w->config.map_width,
-                         w->config.map_height,r,points,capacity,count);
+                         w->config.map_height,r,points,capacity,count,NULL);
+}
+
+int32_t rw_world_queue_path(rw_world *w, const rw_path_request *r, uint32_t flags, rw_path_job **result) {
+    if (!result || flags & ~(uint32_t)(RW_PATH_LOCKSTEP | RW_PATH_LOW_PRIORITY | RW_PATH_URGENT_REFRESH))
+        return RW_INVALID;
+    int32_t status = prepare_request(w,r);
+    if (status != RW_OK) return status;
+    int32_t type = r->movement_type;
+    uint32_t urgent = (flags & RW_PATH_URGENT_REFRESH) != 0;
+    path_refresh refresh = required_refresh(w,type,urgent);
+    rw_path_job *job = calloc(1,sizeof(*job));
+    if (!job) return RW_ALLOCATION;
+    rw_tile_cost *cells = w->layers[type];
+    /* 只有需要刷新时才复制该层。求解失败仍保留请求前的缓存内容与刷新时钟。 */
+    if (refresh.objects || refresh.clearance) {
+        size_t bytes = (size_t)w->config.map_width * (size_t)w->config.map_height * sizeof(*cells);
+        cells = malloc(bytes);
+        if (!cells) { free(job); return RW_ALLOCATION; }
+        memcpy(cells,w->layers[type],bytes);
+        refresh_cells(w,cells,type,refresh);
+    }
+    status = rw_path_solve(cells,w->groups[type],w->config.map_width,w->config.map_height,
+                           r,NULL,0,&job->count,&job->points);
+    if (status != RW_OK) {
+        if (cells != w->layers[type]) free(cells);
+        free(job);
+        return status;
+    }
+    if (cells != w->layers[type]) { free(w->layers[type]); w->layers[type] = cells; }
+    commit_refresh(w,type,urgent,refresh);
+    float delay = rw_path_delay(r,w->config.map_width,w->config.map_height,flags);
+    job->timing = (rw_path_timing){delay,delay,0,!(flags & RW_PATH_LOCKSTEP)};
+    link_job(&w->waiting,job);
+    *result = job;
+    return RW_OK;
+}
+
+int32_t rw_path_job_timing(const rw_path_job *job, rw_path_timing *timing) {
+    if (!job || !timing) return RW_INVALID;
+    *timing = job->timing;
+    return RW_OK;
+}
+
+int32_t rw_path_job_read(const rw_path_job *job, rw_grid_point *points, uint32_t capacity, uint32_t *count) {
+    if (!job || !valid_path_output(points,capacity,count)) return RW_INVALID;
+    if (!job->timing.readable) { *count = 0; return 0; }
+    *count = job->count;
+    if (capacity < job->count) return RW_CAPACITY;
+    if (job->count) memcpy(points,job->points,(size_t)job->count * sizeof(*points));
+    return 1;
 }
 
 int32_t rw_world_set_terrain_state(rw_world *w, uint32_t id, const rw_terrain_state *state) {
@@ -696,6 +806,6 @@ int32_t rw_world_step(rw_world *world, float delta) {
     int32_t result = collide_pending(world, delta, time_ms, tick);
     if (result != RW_OK) return result;
     commit_step(world, time_ms, tick);
-    finish_path_tick(world);
+    finish_path_tick(world,delta);
     return RW_OK;
 }

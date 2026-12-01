@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import GridPoint, PathRequest, TerrainState, TileCost, load as load_terrain
+from rw_terrain import GridPoint, PathRequest, PathTiming, TerrainState, TileCost, load as load_terrain
 
 
 def state_words(values, cls):
@@ -156,17 +156,36 @@ def run_c(lib, lines):
             elif operation == "terrain":
                 v = [int(t, 16) for t in tokens]
                 checked(lib.rw_world_set_terrain_state(world, v[0], C.byref(state_words(v[1:], TerrainState))))
-            elif operation == "path":
+            elif operation in ("path", "schedule"):
                 kind,x,y,tx,ty,radius = map(int,tokens[:6])
                 heading, = struct.unpack(">f",bytes.fromhex(tokens[6]))
-                reverse,wide,threshold = map(int,tokens[7:])
+                reverse,wide,threshold = map(int,tokens[7:10])
                 request = PathRequest(GridPoint(x,y),GridPoint(tx,ty),kind,radius,threshold,
                                       heading,heading == heading,reverse,wide)
                 capacity = 2 * config.map_width * config.map_height
                 path = (GridPoint * capacity)()
                 length = C.c_uint32()
-                checked(lib.rw_world_find_path(world,C.byref(request),path,capacity,C.byref(length)))
-                expected.append(hexwords([length.value, *(v for p in path[:length.value] for v in (p.x,p.y))]))
+                values = []
+                if operation == "schedule":
+                    flags,mode,checks = map(int,tokens[10:13])
+                    job = C.c_void_p()
+                    checked(lib.rw_world_queue_path(world,C.byref(request),flags | int(mode != 0),C.byref(job)))
+                    if len(tokens[13:]) != checks: raise ValueError("Invalid frame count")
+                    for delta in [None, *tokens[13:]]:
+                        if delta is not None:
+                            checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(delta))[0]))
+                        timing = PathTiming()
+                        checked(lib.rw_path_job_timing(job,C.byref(timing)))
+                        values.extend(words(timing))
+                        visible = lib.rw_path_job_read(job,path,capacity,C.byref(length))
+                        if visible != timing.readable: raise ValueError("Inconsistent C job visibility")
+                        if visible:
+                            values.extend([length.value, *(v for p in path[:length.value] for v in (p.x,p.y))])
+                    lib.rw_path_job_destroy(job)
+                else:
+                    checked(lib.rw_world_find_path(world,C.byref(request),path,capacity,C.byref(length)))
+                    values = [length.value, *(v for p in path[:length.value] for v in (p.x,p.y))]
+                expected.append(hexwords(values))
                 origins.append({"input_line":line_number,"step":len(expected)})
             elif operation == "trace":
                 kind, x, y, tx, ty, budget, clearance, skip = map(int, tokens)
@@ -266,6 +285,25 @@ def path_scenarios(seed, count, steps):
     return lines, groups
 
 
+def schedule_scenarios():
+    lines, groups = [], []
+    for w,h in ((2002,2),(2,2002)):
+        lines.append("new " + hexwords(words(WorldConfig(1,w,h,20,20))))
+        for kind in range(8):
+            lines.append(f"layer {kind} {w*h} " + hexwords([0x04000000]*(w*h)))
+        for distance in (0,14,15,49,50,199,200,399,400,999,1000,1999,2000,2100):
+            x,y = (distance,1) if w > h else (1,distance)
+            for mode in range(3):
+                for flags in (0,2,4,6):
+                    deltas = [0.25,11.75,0,4,8,26,50,80,20,100,60,500,0]
+                    # 长距离用空路径也要区分“未发布”和“已发布零个格点”。
+                    kind = int(distance < 200)
+                    command = f"schedule {kind} -2 -2 {x} {y} 0 7fc00000 0 0 0 {flags} {mode} {len(deltas)}"
+                    lines.append(command + " " + hexwords([bits(d) for d in deltas]))
+                    groups.append(("offline","lockstep","replay")[mode])
+    return lines, groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -276,12 +314,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace or args.path else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.path:
+        if args.schedule:
+            lines, groups = schedule_scenarios()
+        elif args.path:
             lines, groups = path_scenarios(args.seed,args.scenes,args.steps)
         elif args.trace:
             lines, groups = trace_scenarios(args.seed, args.scenes, args.steps)
@@ -324,10 +364,11 @@ def main():
     parser.add_argument("--terrain", action="store_true", help="Compare movement on supplied terrain cost layers")
     parser.add_argument("--trace", action="store_true", help="Compare the desktop/HPS first blocking tile on a line")
     parser.add_argument("--path", action="store_true", help="Compare complete synchronous point-to-point paths")
+    parser.add_argument("--schedule", action="store_true", help="Compare path visibility and countdown bits at distance boundaries")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
-    if args.path and (args.trace or args.terrain):
-        parser.error("choose one of --path, --trace and --terrain")
+    if sum((args.path,args.trace,args.terrain,args.schedule)) > 1:
+        parser.error("choose one of --path, --trace, --terrain and --schedule")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
     if args.scenes < 1 or args.steps < 1: parser.error("Scene and step counts must be positive")
@@ -337,7 +378,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
               "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
-              "path":args.path, "references": {},
+              "path":args.path, "schedule":args.schedule, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

@@ -59,6 +59,19 @@ typedef struct rw_path_request {
 /* 在当前缓存上同步求解；容量不足时返回 RW_CAPACITY，count 给出所需格点数。 */
 RW_API int32_t rw_world_find_path(rw_world *world, const rw_path_request *request,
                                   rw_grid_point *points, uint32_t capacity, uint32_t *count);
+typedef struct rw_path_job rw_path_job;
+enum rw_path_flags { RW_PATH_LOCKSTEP=1, RW_PATH_LOW_PRIORITY=2, RW_PATH_URGENT_REFRESH=4 };
+typedef struct rw_path_timing {
+    float initial, remaining;
+    uint32_t released, readable;
+} rw_path_timing;
+/* 提交时刷新代价并同步求解，锁步/回放模式在帧末交付。世界销毁时所有任务句柄失效。 */
+RW_API int32_t rw_world_queue_path(rw_world *world, const rw_path_request *request,
+                                   uint32_t flags, rw_path_job **job);
+RW_API int32_t rw_path_job_timing(const rw_path_job *job, rw_path_timing *timing);
+/* 等待中返回 0 并将 count 置零；可读时返回 1，容量不足返回 RW_CAPACITY 并报告所需长度。 */
+RW_API int32_t rw_path_job_read(const rw_path_job *job, rw_grid_point *points, uint32_t capacity, uint32_t *count);
+RW_API void rw_path_job_destroy(rw_path_job *job);
 /* 返回 1 并写入首次阻挡格，0 表示整段可通行。refresh 请求原版紧急路径刷新。 */
 RW_API int32_t rw_world_trace_tiles(rw_world *world, int32_t movement_type,
                                     rw_grid_point start, rw_grid_point end, int32_t budget,

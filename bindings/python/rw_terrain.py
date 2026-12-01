@@ -44,11 +44,19 @@ class TerrainState(C.Structure):
     _fields_ = [("movement_type", C.c_int32), ("ignore_time", C.c_float),
                 ("blocked_time", C.c_float), ("clear_steps", C.c_int32)]
 
+PATH_LOCKSTEP, PATH_LOW_PRIORITY, PATH_URGENT_REFRESH = 1, 2, 4
+
+
+class PathTiming(C.Structure):
+    _fields_ = [("initial", C.c_float), ("remaining", C.c_float),
+                ("released", C.c_uint32), ("readable", C.c_uint32)]
+
 
 def load(path):
     lib = load_world(path)
     for name, args in {
         "prepare_path": [C.c_int32, C.c_uint32],
+        "queue_path": [C.POINTER(PathRequest), C.c_uint32, C.POINTER(C.c_void_p)],
         "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,
                         C.c_uint32, C.POINTER(GridPoint)],
@@ -67,4 +75,10 @@ def load(path):
         fn = getattr(lib, "rw_world_" + name)
         fn.argtypes = [C.c_void_p, *args]
         fn.restype = C.c_int32
+    lib.rw_path_job_read.argtypes = [C.c_void_p, C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)]
+    lib.rw_path_job_read.restype = C.c_int32
+    lib.rw_path_job_timing.argtypes = [C.c_void_p, C.POINTER(PathTiming)]
+    lib.rw_path_job_timing.restype = C.c_int32
+    lib.rw_path_job_destroy.argtypes = [C.c_void_p]
+    lib.rw_path_job_destroy.restype = None
     return lib
