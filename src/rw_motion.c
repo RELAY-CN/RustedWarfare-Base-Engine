@@ -20,7 +20,7 @@ static void damp_velocity(rw_motion *s, float delta) {
     s->vy = (float)((double)s->vy - (double)s->vy * 0.05 * (double)delta);
 }
 
-int32_t rw_motion_integrate(rw_motion *state, float delta, int hold_position) {
+int32_t rw_motion_integrate(rw_motion *state, float delta, rw_vec2 *candidate) {
     if (!rw_valid_motion(state) || !rw_finite_game_value(delta) || delta < 0.0f)
         return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -75,15 +75,17 @@ int32_t rw_motion_integrate(rw_motion *state, float delta, int hold_position) {
         s.push_x = s.push_y = 0.0f;
         s.moved = 1;
     }
-    /* 挂载单位仍更新速度并消费推开，候选位置不会提交也不属于结果有效域。 */
-    if (hold_position) { s.x = state->x; s.y = state->y; }
+    /* 世界在地形检测后提交候选位置；挂载单位则只消费推开并更新速度。 */
+    rw_vec2 destination = {s.x, s.y};
+    if (candidate) { s.x = state->x; s.y = state->y; }
     if (!rw_valid_motion(&s)) return RW_INVALID;
+    if (candidate) *candidate = destination;
     *state = s;
     return RW_OK;
 }
 
 int32_t rw_motion_step(rw_motion *state, float delta) {
-    return rw_motion_integrate(state, delta, 0);
+    return rw_motion_integrate(state, delta, NULL);
 }
 
 int32_t rw_motion_turn(rw_motion *state, float target, float delta,

@@ -1,5 +1,6 @@
 #include "rw_world.h"
 #include "rw_internal.h"
+#include "rw_terrain_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +11,7 @@
 typedef struct rw_world_entry {
     rw_unit_state unit;
     rw_collision_state collision;
+    rw_terrain_state terrain;
     int32_t previous, next;
     uint32_t listed, marked;
 } rw_world_entry;
@@ -25,6 +27,8 @@ struct rw_world {
     uint32_t used, count, storage_capacity, table_size;
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
+    rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
+    int terrain_enabled;
 };
 
 _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
@@ -212,6 +216,7 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
 
 void rw_world_destroy(rw_world *world) {
     if (!world) return;
+    for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) free(world->layers[i]);
     free(world->table); free(world->order); free(world->queue);
     free(world->current.entries); free(world->pending.entries); free(world);
 }
@@ -225,6 +230,7 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     if (status != RW_OK) return status;
     rw_world_entry *e = &world->current.entries[slot];
     *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
+                          .terrain={.movement_type=RW_MOVE_LAND},
                           .previous=-1, .next=-1, .listed=1};
     index_slot(world, slot);
     world->order[world->count++] = slot;
@@ -272,6 +278,47 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
 }
 
 uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
+
+static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
+
+int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *cells, uint32_t count) {
+    if (!w || !cells || !valid_movement_type(type) ||
+        (int64_t)w->config.map_width * w->config.map_height != count ||
+        SIZE_MAX / count < sizeof(*cells)) return RW_INVALID;
+    rw_tile_cost *copy = malloc((size_t)count * sizeof(*copy));
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy, cells, (size_t)count * sizeof(*copy));
+    free(w->layers[type]);
+    w->layers[type] = copy;
+    w->terrain_enabled = 1;
+    return RW_OK;
+}
+
+int32_t rw_world_tile_info(const rw_world *w, int32_t type, int32_t x, int32_t y, rw_tile_info *info) {
+    if (!w || !info || !valid_movement_type(type)) return RW_INVALID;
+    if (!w->layers[type] && type != RW_MOVE_AIR) return RW_NOT_FOUND;
+    *info = rw_terrain_sample(&w->config, w->layers[type], type, x, y);
+    return RW_OK;
+}
+
+int32_t rw_world_set_terrain_state(rw_world *w, uint32_t id, const rw_terrain_state *state) {
+    if (!w || !state || !valid_movement_type(state->movement_type) ||
+        !rw_finite_game_value(state->ignore_time) || !rw_finite_game_value(state->blocked_time) ||
+        state->clear_steps < 0 || state->clear_steps > 3 ||
+        (state->clear_steps == 3 && state->blocked_time != 0.0f)) return RW_INVALID;
+    int32_t slot = find_slot(w, id);
+    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    w->current.entries[slot].terrain = *state;
+    return RW_OK;
+}
+
+int32_t rw_world_get_terrain_state(const rw_world *w, uint32_t id, rw_terrain_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot = find_slot(w, id);
+    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    *state = w->current.entries[slot].terrain;
+    return RW_OK;
+}
 
 int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t *id) {
     if (!world || !id) return RW_INVALID;
@@ -399,14 +446,27 @@ int32_t rw_world_step(rw_world *world, float delta) {
     int32_t time_ms = rw_java_int((float)world->config.time_ms + delta * 16.666666f);
     int32_t tick = add_java_int(world->config.tick, 1);
     for (uint32_t i = 0; i < world->count; ++i) {
-        rw_unit_state *u = &world->pending.entries[world->order[i]].unit;
+        rw_world_entry *entry = &world->pending.entries[world->order[i]];
+        rw_unit_state *u = &entry->unit;
         if (!(u->flags & RW_UNIT_ORDERABLE)) continue;
         u->motion.moved = 0;
+        if (entry->terrain.ignore_time != 0.0f)
+            entry->terrain.ignore_time = rw_approach_zero(entry->terrain.ignore_time, delta);
         if ((u->flags & (RW_UNIT_DEAD | RW_UNIT_TRANSPORTED)) || !(u->flags & RW_UNIT_ACTIVE)) continue;
         int32_t result;
         if (u->flags & RW_UNIT_CAN_MOVE) {
-            result = rw_motion_integrate(&u->motion, delta, (u->flags & RW_UNIT_ATTACHED) != 0);
+            int attached = (u->flags & RW_UNIT_ATTACHED) != 0;
+            rw_vec2 candidate = {u->motion.x, u->motion.y};
+            result = rw_motion_integrate(&u->motion, delta,
+                                         attached || world->terrain_enabled ? &candidate : NULL);
             if (result != RW_OK) return result;
+            if (world->terrain_enabled && !attached && u->motion.moved) {
+                int32_t type = entry->terrain.movement_type;
+                if (!world->layers[type] && type != RW_MOVE_AIR) return RW_NOT_FOUND;
+                result = rw_terrain_move(&world->config, world->layers[type], &entry->terrain,
+                                         &u->motion, candidate, delta);
+                if (result != RW_OK) return result;
+            }
         } else {
             if (u->motion.turn_lock > 0.0f)
                 u->motion.turn_lock = rw_approach_zero(u->motion.turn_lock, delta);

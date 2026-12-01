@@ -1,0 +1,68 @@
+#include "rw_terrain.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+int main(void) {
+    rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
+    rw_world *w = NULL;
+    CHECK(rw_world_create(&cfg, &w) == RW_OK);
+    rw_tile_cost cells[12] = {{0}};
+    cells[1 * 3 + 1] = (rw_tile_cost){0,-1,0,0};
+    cells[3 * 3 + 1] = (rw_tile_cost){7,2,4,3};
+    CHECK(rw_world_set_cost_layer(w, RW_MOVE_LAND, cells, 12) == RW_OK);
+    rw_tile_info info;
+    CHECK(rw_world_tile_info(w, RW_MOVE_LAND, 3, 1, &info) == RW_OK);
+    CHECK(info.cost == 49 && info.clearance == 3 && !info.blocked);
+    CHECK(rw_world_tile_info(w, RW_MOVE_LAND, 1, 1, &info) == RW_OK);
+    CHECK(info.blocked && !info.blocked_ignoring_buildings && info.cost == -1);
+    CHECK(rw_world_tile_info(w, RW_MOVE_AIR, -1, 0, &info) == RW_OK && info.blocked);
+    CHECK(rw_world_tile_info(w, RW_MOVE_AIR, 1, 1, &info) == RW_OK && !info.blocked && info.clearance == 4);
+
+    rw_unit_state unit = {.id=1, .mass=1, .motion={.x=19, .y=30, .push_x=5},
+        .flags=RW_UNIT_ORDERABLE | RW_UNIT_MOBILE | RW_UNIT_CAN_MOVE | RW_UNIT_ACTIVE};
+    rw_collision_state collision;
+    rw_terrain_state terrain;
+    CHECK(rw_world_add(w, &unit) == RW_OK);
+    CHECK(rw_world_step(w, 1) == RW_OK);
+    CHECK(rw_world_get(w, 1, &unit, &collision) == RW_OK);
+    CHECK(unit.motion.x == (1.0f - 0.01f) * 20 && unit.motion.y == 30);
+    CHECK(rw_world_get_terrain_state(w, 1, &terrain) == RW_OK && terrain.blocked_time == 1);
+    for (int i = 1; i <= 3; ++i) {
+        unit.motion.push_x = -1;
+        CHECK(rw_world_set(w, &unit) == RW_OK && rw_world_step(w, 1) == RW_OK);
+        CHECK(rw_world_get(w, 1, &unit, &collision) == RW_OK);
+        CHECK(rw_world_get_terrain_state(w, 1, &terrain) == RW_OK);
+        CHECK(terrain.clear_steps == i && terrain.blocked_time == (i == 3 ? 0 : 1));
+    }
+    /* 出发格也是阻挡格时，只被建筑挡住的目标允许通过。 */
+    cells[1].terrain = -1;
+    CHECK(rw_world_set_cost_layer(w, RW_MOVE_LAND, cells, 12) == RW_OK);
+    unit.motion.x = 19;
+    unit.motion.push_x = 2;
+    CHECK(rw_world_set(w, &unit) == RW_OK && rw_world_step(w, 1) == RW_OK);
+    CHECK(rw_world_get(w, 1, &unit, &collision) == RW_OK && unit.motion.x == 21);
+    cells[3].terrain = -1;
+    cells[4].terrain = -1;
+    CHECK(rw_world_set_cost_layer(w, RW_MOVE_LAND, cells, 12) == RW_OK);
+    unit.motion.x = unit.motion.y = 19;
+    unit.motion.push_x = unit.motion.push_y = 2;
+    CHECK(rw_world_set(w, &unit) == RW_OK && rw_world_step(w, 1) == RW_OK);
+    CHECK(rw_world_get(w, 1, &unit, &collision) == RW_OK && unit.motion.x == 19 && unit.motion.y == 19);
+    CHECK(rw_world_get_terrain_state(w, 1, &terrain) == RW_OK && terrain.blocked_time == 1);
+
+    unit.motion.push_x = unit.motion.push_y = 2;
+    CHECK(rw_world_set(w, &unit) == RW_OK);
+    unit.id = 2;
+    CHECK(rw_world_add(w, &unit) == RW_OK);
+    rw_terrain_state water = {.movement_type=RW_MOVE_WATER};
+    CHECK(rw_world_set_terrain_state(w, 2, &water) == RW_OK);
+    CHECK(rw_world_step(w, 1) == RW_NOT_FOUND);
+    rw_terrain_state actual;
+    CHECK(rw_world_get_terrain_state(w, 1, &actual) == RW_OK && !memcmp(&actual, &terrain, sizeof(actual)));
+    CHECK(rw_world_get(w, 1, &unit, &collision) == RW_OK && unit.motion.push_x == 2);
+    rw_world_destroy(w);
+    puts("C terrain contract checks passed");
+    return 0;
+}

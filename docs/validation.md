@@ -62,6 +62,17 @@ MSVC CTest 1/1、Clang 两个优化级别契约测试、UBSan trap 检查均通�
 
 ### HPS 运行时
 
+地形移动另以 `tools/compare_world.py --terrain` 在三端执行真实单位更新和阻挡查询。每个场景给两边装入相同的八种预计算代价层，含建筑、地形和动态阻挡，坐标覆盖格线两侧、地图外和跨多格移动。每八步重新设置速度、位置等输入。每一步对比公开状态、受阻时间、忽略时间和畅通计数。APK 此组仅用无订单漂移和推开。地图文件解码与代价层生成不在此组输入范围内。
+
+| 构建 | 参数 | 桌面 / HPS 随包 / APK 各自的快照数 | 位差异 |
+| --- | --- | ---: | ---: |
+| Clang | `--seed 115 --scenes 48 --steps 600` | 28,800 | 0 |
+| MSVC | `--seed 20261202 --scenes 24 --steps 300` | 7,200 | 0 |
+
+两种编译器各 3 项 C 契约测试通过，Clang UBSan trap 通过。原始报告在本机 `.local/terrain-clang/report.json` 和 `.local/terrain-msvc/report.json`。
+
+### 真实服务器基线
+
 在被忽略的 `.local/hps-runtime/` 解包并构建用户提供的服务器，未修改其源码。归档 SHA-256 为 `f1f2a873f58fde5fd882dafdf3333b2ad2c688d9d6c8a7b442121aeb90b0ed77`。其实际运行资源 `libs.zip` 内的 `game-lib.jar` 也核对为下文的 `8a550a37...`，与本次数值差分使用的 JAR 相同。
 
 使用经过官方 SHA-256 校验的 Gradle 9.5.1。初次构建因未安装 Vite 停在网页前端打包；选定测试明确用 `-x :Server-Core:buildConsoleFrontend` 排除此任务，没有排除游戏编译和测试。本机 `cmd` 启动配置会重置 PATH，导致 Gradle 无法启动 Git；改用 `cmd /d` 后解决。`-PdisableGraalVmAgent=true` 关闭的是 Native Image 元数据采集器，保留服务器本身的 Headless 加载和变换链路。

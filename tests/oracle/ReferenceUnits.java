@@ -107,6 +107,8 @@ public final class ReferenceUnits implements Opcodes {
         var loader = new Loader();
         Map<String,String> overrides = new HashMap<>();
         String unitDesc = org.objectweb.asm.Type.getDescriptor(unitBase);
+        Class<?> moveType = Class.forName(prefix + "game.units." + (apk ? "cg" : "ao"));
+        overrides.put((apk ? "g" : "h") + "()" + org.objectweb.asm.Type.getDescriptor(moveType), "moveType");
         overrides.put((apk ? "y" : "z") + "()F", "speed");
         overrides.put((apk ? "B" : "C") + "()F", "accel");
         overrides.put((apk ? "C" : "D") + "()F", "decel");
