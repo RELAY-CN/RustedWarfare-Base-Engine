@@ -47,7 +47,7 @@ fn main() {
             assert_eq!(0,rw_world_set_cost_layer(world.0,MOVE_LAND,cells.as_ptr(),cells.len() as u32));
             let options = UnitPathOptions { flags: PATH_LOCKSTEP, ..Default::default() };
             let target = Vec2 { x: 226.25, y: 168.75 };
-            assert_eq!(0,rw_world_queue_unit_path(world.0,1,target,&options));
+            assert_eq!(0,rw_world_plan_unit_path(world.0,1,target,&options));
             for _ in 0..14 { assert_eq!(0,rw_world_step(world.0,1.0)); }
             let mut state = UnitPathState::default();
             let mut points = [Vec2::default(); UNIT_PATH_CAPACITY];

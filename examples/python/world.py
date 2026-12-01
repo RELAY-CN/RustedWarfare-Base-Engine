@@ -37,7 +37,7 @@ try:
         cells[9*128+8].terrain = -1
         checked(lib.rw_world_set_cost_layer(world,1,cells,len(cells)))
         options = UnitPathOptions(flags=PATH_LOCKSTEP)
-        checked(lib.rw_world_queue_unit_path(world,1,Vec2(226.25,168.75),C.byref(options)))
+        checked(lib.rw_world_plan_unit_path(world,1,Vec2(226.25,168.75),C.byref(options)))
         for _ in range(14): checked(lib.rw_world_step(world,1))
         state, points = UnitPathState(), (Vec2*120)()
         checked(lib.rw_world_get_unit_path(world,1,C.byref(state),points,len(points)))

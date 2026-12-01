@@ -22,7 +22,7 @@ public final class RwWorld implements AutoCloseable {
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
-    private final MethodHandle setCostLayer,queueUnitPath,getUnitPath;
+    private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -58,6 +58,7 @@ public final class RwWorld implements AutoCloseable {
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
             setCostLayer=bind("rw_world_set_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             queueUnitPath=bind("rw_world_queue_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
+            planUnitPath=bind("rw_world_plan_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
             getUnitPath=bind("rw_world_get_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
@@ -82,6 +83,9 @@ public final class RwWorld implements AutoCloseable {
     }
     public void queueUnitPath(int id,MemorySegment target,MemorySegment options) throws Throwable {
         check((int)queueUnitPath.invokeExact(handle(),id,sized(target,VEC2.byteSize()),sized(options,PATH_OPTIONS.byteSize())));
+    }
+    public void planUnitPath(int id,MemorySegment target,MemorySegment options) throws Throwable {
+        check((int)planUnitPath.invokeExact(handle(),id,sized(target,VEC2.byteSize()),sized(options,PATH_OPTIONS.byteSize())));
     }
     public void getUnitPath(int id,MemorySegment state,MemorySegment points) throws Throwable {
         int capacity=Math.toIntExact(points.byteSize()/VEC2.byteSize());

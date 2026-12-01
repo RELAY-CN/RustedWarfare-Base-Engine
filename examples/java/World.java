@@ -39,7 +39,7 @@ public final class World {
                     RwWorld.putFloat(target,0,226.25f); RwWorld.putFloat(target,1,168.75f);
                     var options=arena.allocate(RwWorld.PATH_OPTIONS);
                     RwWorld.putInt(options,4,RwWorld.PATH_LOCKSTEP);
-                    world.queueUnitPath(1,target,options);
+                    world.planUnitPath(1,target,options);
                     for (int i=0;i<14;++i) world.step(1f);
                     var state=arena.allocate(RwWorld.PATH_STATE);
                     var points=arena.allocate(RwWorld.VEC2,RwWorld.UNIT_PATH_CAPACITY);

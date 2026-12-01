@@ -10,7 +10,7 @@
 
 typedef struct rw_unit_route {
     rw_path_job *job;
-    rw_vec2 target, points[RW_UNIT_PATH_CAPACITY];
+    rw_vec2 points[RW_UNIT_PATH_CAPACITY];
     uint32_t count, truncated;
 } rw_unit_route;
 
@@ -20,6 +20,7 @@ typedef struct rw_world_entry {
     rw_terrain_state terrain;
     rw_unit_footprint footprint;
     rw_unit_route *route, *incoming;
+    rw_vec2 path_target;
     int32_t single_node_count;
     int32_t previous, next;
     uint32_t listed, marked;
@@ -456,22 +457,16 @@ int32_t rw_world_prepare_path(rw_world *w, int32_t type, uint32_t urgent) {
     return RW_OK;
 }
 
-int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_grid_point end,
-                             int32_t budget, int32_t min_clearance, int32_t skip_cost,
-                             uint32_t refresh, rw_grid_point *hit) {
-    if (!w || !hit || !valid_movement_type(type) || refresh > 1) return RW_INVALID;
-    if (!w->layers[type]) return RW_NOT_FOUND;
-    if (refresh) {
-        int32_t status = rw_world_prepare_path(w,type,1);
-        if (status != RW_OK) return status;
-    }
+static int trace_cells(const rw_world *w, const rw_tile_cost *cells, int32_t type,
+                       rw_grid_point start, rw_grid_point end, int32_t budget,
+                       int32_t min_clearance, int32_t skip_cost, rw_grid_point *hit) {
     int64_t dx = (int64_t)end.x - start.x, dy = (int64_t)end.y - start.y;
     int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
     dx *= sx; dy *= sy;
     int64_t error = dx - dy;
     int32_t cost = 0;
     for (;;) {
-        rw_tile_info cell = rw_terrain_sample(&w->config,w->layers[type],type,start.x,start.y);
+        rw_tile_info cell = rw_terrain_sample(&w->config,cells,type,start.x,start.y);
         int blocked = (min_clearance != 0 && cell.clearance < min_clearance) ||
                       (budget != 0 ? cell.cost == -1 : cell.blocked);
         if (!blocked && budget != 0) {
@@ -486,6 +481,18 @@ int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_
         if (move_x) { start.x += sx; error -= 2*dy; }
         if (move_y) { start.y += sy; error += 2*dx; }
     }
+}
+
+int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_grid_point end,
+                             int32_t budget, int32_t min_clearance, int32_t skip_cost,
+                             uint32_t refresh, rw_grid_point *hit) {
+    if (!w || !hit || !valid_movement_type(type) || refresh > 1) return RW_INVALID;
+    if (!w->layers[type]) return RW_NOT_FOUND;
+    if (refresh) {
+        int32_t status = rw_world_prepare_path(w,type,1);
+        if (status != RW_OK) return status;
+    }
+    return trace_cells(w,w->layers[type],type,start,end,budget,min_clearance,skip_cost,hit);
 }
 
 int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t count) {
@@ -601,39 +608,93 @@ int32_t rw_world_find_path(rw_world *w, const rw_path_request *r,
                          w->config.map_height,r,points,capacity,count,NULL);
 }
 
-int32_t rw_world_queue_path(rw_world *w, const rw_path_request *r, uint32_t flags, rw_path_job **result) {
-    if (!result || flags & ~(uint32_t)(RW_PATH_LOCKSTEP | RW_PATH_LOW_PRIORITY | RW_PATH_URGENT_REFRESH))
-        return RW_INVALID;
-    int32_t status = prepare_request(w,r);
-    if (status != RW_OK) return status;
-    int32_t type = r->movement_type;
-    uint32_t urgent = (flags & RW_PATH_URGENT_REFRESH) != 0;
-    path_refresh refresh = required_refresh(w,type,urgent);
+static int32_t solve_job(rw_world *w, const rw_tile_cost *cells, const rw_path_request *r,
+                         uint32_t flags, rw_path_job **result) {
     rw_path_job *job = calloc(1,sizeof(*job));
     if (!job) return RW_ALLOCATION;
-    rw_tile_cost *cells = w->layers[type];
-    /* 只有需要刷新时才复制该层。求解失败仍保留请求前的缓存内容与刷新时钟。 */
-    if (refresh.objects || refresh.clearance) {
-        size_t bytes = (size_t)w->config.map_width * (size_t)w->config.map_height * sizeof(*cells);
-        cells = malloc(bytes);
-        if (!cells) { free(job); return RW_ALLOCATION; }
-        memcpy(cells,w->layers[type],bytes);
-        refresh_cells(w,cells,type,refresh);
-    }
-    status = rw_path_solve(cells,w->groups[type],w->config.map_width,w->config.map_height,
-                           r,NULL,0,&job->count,&job->points);
-    if (status != RW_OK) {
-        if (cells != w->layers[type]) free(cells);
-        free(job);
-        return status;
-    }
-    if (cells != w->layers[type]) { free(w->layers[type]); w->layers[type] = cells; }
-    commit_refresh(w,type,urgent,refresh);
+    int32_t status = rw_path_solve(cells,w->groups[r->movement_type],w->config.map_width,w->config.map_height,
+                                   r,NULL,0,&job->count,&job->points);
+    if (status != RW_OK) { free(job); return status; }
     float delay = rw_path_delay(r,w->config.map_width,w->config.map_height,flags);
     job->timing = (rw_path_timing){delay,delay,0,!(flags & RW_PATH_LOCKSTEP)};
     link_job(&w->waiting,job);
     *result = job;
     return RW_OK;
+}
+
+static void make_direct_route(const rw_world_config *cfg, rw_vec2 start, rw_vec2 target, rw_unit_route *route,
+                              int airborne, int escaping) {
+    rw_vec2 goal = {
+        rw_clamp(target.x,0,(float)(cfg->tile_width*cfg->map_width)),
+        rw_clamp(target.y,0,(float)(cfg->tile_height*cfg->map_height))
+    };
+    if (airborne && !escaping) { route->points[route->count++] = goal; return; }
+    float heading = rw_bearing(start.x,start.y,goal.x,goal.y);
+    float length = rw_distance(start.x,start.y,goal.x,goal.y);
+    float cosine = rw_cos_deg(heading), sine = rw_sin_deg(heading);
+    if (escaping) {
+        if (length > 60.0f) { length = 60.0f; route->truncated = 1; }
+        route->points[route->count++] = (rw_vec2){start.x+cosine*length,start.y+sine*length};
+        return;
+    }
+    int steps = rw_java_int(length*0.05f-1.0f);
+    for (int i=0; i<steps; ++i) {
+        start.x += cosine*20.0f;
+        start.y += sine*20.0f;
+        if (!i && steps >= 4) continue;
+        route->points[route->count++] = start;
+        /* 直达路线保留到第 119 点。达到上限时不再写精确终点。 */
+        if (route->count == RW_UNIT_PATH_CAPACITY-1) { route->truncated = 1; return; }
+    }
+    route->points[route->count++] = goal;
+}
+
+static int32_t submit_path(rw_world *w, const rw_path_request *r, uint32_t flags, rw_path_job **result,
+                           const rw_unit_state *planner, rw_vec2 target, rw_unit_route *direct) {
+    if (!result || flags & ~(uint32_t)(RW_PATH_LOCKSTEP | RW_PATH_LOW_PRIORITY | RW_PATH_URGENT_REFRESH))
+        return RW_INVALID;
+    int32_t status = prepare_request(w,r);
+    if (status != RW_OK) return status;
+    int32_t type = r->movement_type;
+    rw_tile_cost *cells = w->layers[type];
+    rw_vec2 start = {0};
+    rw_grid_point from = {0};
+    if (planner) {
+        start = (rw_vec2){planner->motion.x,planner->motion.y};
+        from = rw_terrain_grid(&w->config,start,0);
+        rw_tile_info tile = rw_terrain_sample(&w->config,cells,type,from.x,from.y);
+        int escaping = tile.blocked && !tile.blocked_ignoring_buildings;
+        if (escaping || (planner->flags & RW_UNIT_AIRBORNE)) {
+            make_direct_route(&w->config,start,target,direct,1,escaping);
+            return RW_OK;
+        }
+    }
+    uint32_t urgent = planner != NULL || (flags & RW_PATH_URGENT_REFRESH) != 0;
+    path_refresh refresh = required_refresh(w,type,urgent);
+    /* 只有需要刷新时才复制该层。求解失败仍保留请求前的缓存内容与刷新时钟。 */
+    if (refresh.objects || refresh.clearance) {
+        size_t bytes = (size_t)w->config.map_width * (size_t)w->config.map_height * sizeof(*cells);
+        cells = malloc(bytes);
+        if (!cells) return RW_ALLOCATION;
+        memcpy(cells,w->layers[type],bytes);
+        refresh_cells(w,cells,type,refresh);
+    }
+    rw_grid_point hit;
+    if (planner && !trace_cells(w,cells,type,from,rw_terrain_grid(&w->config,target,0),
+                                80,r->prefer_clearance ? 3 : 0,1,&hit))
+        make_direct_route(&w->config,start,target,direct,0,0);
+    else status = solve_job(w,cells,r,flags,result);
+    if (status != RW_OK) {
+        if (cells != w->layers[type]) free(cells);
+        return status;
+    }
+    if (cells != w->layers[type]) { free(w->layers[type]); w->layers[type] = cells; }
+    commit_refresh(w,type,urgent,refresh);
+    return RW_OK;
+}
+
+int32_t rw_world_queue_path(rw_world *w, const rw_path_request *r, uint32_t flags, rw_path_job **result) {
+    return submit_path(w,r,flags,result,NULL,(rw_vec2){0},NULL);
 }
 
 int32_t rw_path_job_timing(const rw_path_job *job, rw_path_timing *timing) {
@@ -651,7 +712,8 @@ int32_t rw_path_job_read(const rw_path_job *job, rw_grid_point *points, uint32_t
     return 1;
 }
 
-int32_t rw_world_queue_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const rw_unit_path_options *options) {
+static int32_t request_unit_path(rw_world *w, uint32_t id, rw_vec2 target,
+                                 const rw_unit_path_options *options, int plan) {
     if (!w || !options || !rw_finite_game_value(target.x) || !rw_finite_game_value(target.y)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
@@ -671,11 +733,18 @@ int32_t rw_world_queue_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const
     /* 原版在提交期间把请求者标记为移动，刷新该层时跳过自身占位。 */
     uint32_t flags = e->unit.flags;
     e->unit.flags |= RW_UNIT_MOVING;
-    int32_t status = rw_world_queue_path(w,&r,options->flags,&route->job);
-    e->unit.flags = flags;
+    int32_t status = submit_path(w,&r,options->flags,&route->job,plan ? &e->unit : NULL,target,route);
+    if (!plan || status != RW_OK) e->unit.flags = flags;
     if (status != RW_OK) { free(route); return status; }
+    if (target.x != e->path_target.x || target.y != e->path_target.y) e->single_node_count = 0;
+    e->path_target = target;
     rw_path_job *job = route->job;
-    route->target = target;
+    if (!job) {
+        /* 新的直达路线立刻可见；尚未交付的逐格请求仍可在之后覆盖它。 */
+        free_route(e->route);
+        e->route = route;
+        return RW_OK;
+    }
     route->truncated = job->count >= RW_UNIT_PATH_CAPACITY;
     route->count = route->truncated ? RW_UNIT_PATH_CAPACITY : job->count;
     for (uint32_t i=0; i<route->count; ++i) {
@@ -684,16 +753,17 @@ int32_t rw_world_queue_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const
             (float)(job->points[i].y*w->config.tile_height + w->config.tile_height/2)
         };
     }
-    if (route->count && !route->truncated) {
-        rw_grid_point last = job->points[route->count-1];
-        rw_grid_point goal = rw_terrain_grid(&w->config,target,0);
-        if (last.x == goal.x && last.y == goal.y) route->points[route->count-1] = target;
-    }
-    rw_unit_route *previous = e->incoming ? e->incoming : e->route;
-    if (!previous || target.x != previous->target.x || target.y != previous->target.y) e->single_node_count = 0;
     free_route(e->incoming);
     e->incoming = route;
     return RW_OK;
+}
+
+int32_t rw_world_queue_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const rw_unit_path_options *options) {
+    return request_unit_path(w,id,target,options,0);
+}
+
+int32_t rw_world_plan_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const rw_unit_path_options *options) {
+    return request_unit_path(w,id,target,options,1);
 }
 
 int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_state *state,
@@ -704,9 +774,9 @@ int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_stat
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     const rw_world_entry *e = &w->current.entries[slot];
-    const rw_unit_route *route = e->route, *latest = e->incoming ? e->incoming : route;
-    *state = (rw_unit_path_state){.pending=e->incoming != NULL,.single_node_count=e->single_node_count};
-    if (latest) state->target = latest->target;
+    const rw_unit_route *route = e->route;
+    *state = (rw_unit_path_state){.target=e->path_target,.pending=e->incoming != NULL,
+                                  .single_node_count=e->single_node_count};
     if (route) {
         state->count = route->count;
         state->truncated = route->truncated;
@@ -906,7 +976,13 @@ int32_t rw_world_step(rw_world *world, float delta) {
     for (uint32_t i=0; i<received; ++i) {
         uint32_t slot = world->queue[i];
         free_route(world->pending.entries[slot].route);
-        rw_unit_route *route = world->current.entries[slot].route;
+        rw_world_entry *entry = &world->current.entries[slot];
+        rw_unit_route *route = entry->route;
+        if (route->count && !route->truncated) {
+            rw_grid_point last = route->job->points[route->count-1];
+            rw_grid_point goal = rw_terrain_grid(&world->config,entry->path_target,0);
+            if (last.x == goal.x && last.y == goal.y) route->points[route->count-1] = entry->path_target;
+        }
         rw_path_job_destroy(route->job);
         route->job = NULL;
     }
