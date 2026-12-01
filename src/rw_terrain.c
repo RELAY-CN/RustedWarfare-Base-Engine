@@ -66,6 +66,40 @@ void rw_terrain_clearance(rw_tile_cost *cells, int32_t type, int32_t width, int3
     }
 }
 
+static int32_t java_short(int32_t value) {
+    uint32_t bits = (uint32_t)value & 0xffffu;
+    return bits <= INT16_MAX ? (int32_t)bits : (int32_t)bits - 65536;
+}
+
+void rw_terrain_update_clearance(rw_tile_cost *cells, const rw_world_config *cfg,
+                                 const rw_unit_state *unit, rw_tile_rect rect) {
+    /* 原版更新范围用单位中心和 short 坐标，不使用建筑锚点；右、下界不包含。 */
+    int32_t cx = java_short(rw_java_int(unit->motion.x * (1.0f / (float)cfg->tile_width)));
+    int32_t cy = java_short(rw_java_int(unit->motion.y * (1.0f / (float)cfg->tile_height)));
+    int32_t left = java_short(cx - 5 + rect.left), right = java_short(cx + 5 + rect.right);
+    int32_t top = java_short(cy - 5 + rect.top), bottom = java_short(cy + 5 + rect.bottom);
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > cfg->map_width) right = cfg->map_width;
+    if (bottom > cfg->map_height) bottom = cfg->map_height;
+    size_t height = (size_t)cfg->map_height;
+    for (int32_t x = left; x < right; ++x) for (int32_t y = top; y < bottom; ++y) {
+        int8_t distance = 4;
+        for (int32_t dx = -3; dx <= 3; ++dx) for (int32_t dy = -3; dy <= 3; ++dy) {
+            int32_t nx = x + dx, ny = y + dy;
+            /* 局部算法把每个越界格当作障碍，包括 width 与 height 本身。 */
+            if (nx >= 0 && nx < cfg->map_width && ny >= 0 && ny < cfg->map_height) {
+                const rw_tile_cost *c = &cells[(size_t)nx * height + (size_t)ny];
+                if (c->terrain != -1 && c->building != -1) continue;
+            }
+            int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            int32_t d = ax > ay ? ax : ay;
+            if (d < distance) distance = (int8_t)d;
+        }
+        cells[(size_t)x * height + (size_t)y].clearance = distance;
+    }
+}
+
 void rw_terrain_mark_unit(rw_tile_cost *cells, int32_t type, const rw_world_config *cfg,
                           const rw_unit_state *unit, const rw_unit_footprint *fp) {
     if (type == RW_MOVE_AIR || (unit->flags & RW_UNIT_DEAD) || fp->kind == RW_FOOTPRINT_EXCLUDED) return;

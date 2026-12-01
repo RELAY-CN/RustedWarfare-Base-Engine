@@ -46,6 +46,7 @@ def load(path):
                         C.c_uint32, C.POINTER(GridPoint)],
         "rebuild_occupancy": [],
         "rebuild_buildings": [],
+        "building_changed": [C.c_uint32],
         "set_footprint": [C.c_uint32, C.POINTER(Footprint)],
         "set_map_tiles": [C.POINTER(MapTile), C.c_uint32],
         "get_cost_layer": [C.c_int32, C.POINTER(TileCost), C.c_uint32],
