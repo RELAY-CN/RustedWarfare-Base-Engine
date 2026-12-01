@@ -4,6 +4,8 @@
 
 rw_tile_info rw_terrain_sample(const rw_world_config *config, const rw_tile_cost *layer,
                                int32_t movement_type, int32_t x, int32_t y);
+void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32_t type,
+                            int32_t width, int32_t height);
 int32_t rw_terrain_move(const rw_world_config *config, const rw_tile_cost *layer,
                         rw_terrain_state *state, rw_motion *motion, rw_vec2 target, float delta);
 #endif

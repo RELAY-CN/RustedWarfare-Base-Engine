@@ -43,6 +43,8 @@ MOBILE 表示原版单位类别，CAN_MOVE 表示当前能否移动，ACTIVE 表
 
 ## 验证边界
 
+`rw_world_set_map_tiles` 从列主序图块的地面、物件和覆盖层生成八种移动类型的初始地形及净空，原子替换世界地图。默认没有建筑和单位占位。启用 CMake 选项 `RW_WITH_TMX` 后，`include/rw_tmx.h` 提供读取静态地图的入口，支持正交 TMX、内嵌及外部 TSX、Base64 层和 gzip/zlib 压缩。读取范围包括 Ground、Items/Objects 和 PathingOverride。宿主可以通过 `rw_world_get_cost_layer` 导出任一类型的底层代价数组。
+
 `tests/oracle/ReferenceWorld.java` 装载可控单位，调用真实原版空间索引和静态全局调度；不会在 oracle 重写桶查询、候选刷新或推开公式。桌面/HPS 的运动覆盖无订单空地场景，APK 世界对照只调用空间与碰撞阶段。输出包含全部公开单位状态、候选旧槽位、层、空间桶、时钟及单位顺序。
 
 HPS 归档里的运行库与桌面 JAR 哈希相同，二者通过不代表两个独立算法实现，也不代表已验证运行时 Mixin。测试在 JVM 执行转换后的 APK 字节码，尚未验证 Android ART。完整对局与全部模拟状态仍须后续逐 tick 验证。

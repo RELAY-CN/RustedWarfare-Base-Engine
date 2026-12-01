@@ -1,6 +1,65 @@
 #include "rw_terrain_internal.h"
 #include "rw_internal.h"
 
+static int8_t ground_cost(rw_tile_properties tile, int32_t type) {
+    uint8_t f = tile.flags;
+    if (!(f & RW_TILE_PRESENT)) return 0;
+    int water = type == RW_MOVE_WATER || type == RW_MOVE_HOVER || type == RW_MOVE_OVER_CLIFF_WATER;
+    int cliff = type == RW_MOVE_HOVER || type == RW_MOVE_OVER_CLIFF || type == RW_MOVE_OVER_CLIFF_WATER;
+    if (((f & RW_TILE_WATER) && !water) || ((f & RW_TILE_CLIFF) && !cliff) ||
+        ((f & RW_TILE_LARGE_CLIFF) && type != RW_MOVE_OVER_CLIFF && type != RW_MOVE_OVER_CLIFF_WATER) ||
+        (f & RW_TILE_LAVA) || (type == RW_MOVE_WATER && !(f & (RW_TILE_WATER | RW_TILE_BRIDGE))))
+        return -1;
+    return tile.cost;
+}
+
+static int8_t terrain_cost(rw_map_tile tile, int32_t type) {
+    if (type == RW_MOVE_NONE || type == RW_MOVE_AIR) return 0;
+    if (tile.override_tile.flags & RW_TILE_PRESENT) return ground_cost(tile.override_tile, type);
+    /* 先判地面通行性，物件非零代价优先于地面自身的岩石代价。 */
+    int8_t base_cost = tile.ground.cost;
+    tile.ground.cost = 0;
+    if (ground_cost(tile.ground, type) == -1) return -1;
+    if (tile.item.flags & RW_TILE_PRESENT) {
+        if ((type == RW_MOVE_LAND && (tile.item.flags & RW_TILE_RESOURCE)) ||
+            ((tile.item.flags & RW_TILE_LARGE_CLIFF) && type != RW_MOVE_OVER_CLIFF && type != RW_MOVE_OVER_CLIFF_WATER))
+            return -1;
+        if (tile.item.cost) return tile.item.cost;
+    }
+    return tile.ground.flags & RW_TILE_PRESENT ? base_cost : 0;
+}
+
+void rw_terrain_build_layer(rw_tile_cost *cells, const rw_map_tile *tiles, int32_t type,
+                            int32_t width, int32_t height) {
+    int clearance = type != RW_MOVE_NONE && type != RW_MOVE_BUILDING && type != RW_MOVE_AIR;
+    for (int32_t x = 0; x < width; ++x) for (int32_t y = 0; y < height; ++y) {
+        size_t index = (size_t)x * (size_t)height + (size_t)y;
+        int8_t cost = terrain_cost(tiles[index], type);
+        int distance = 4;
+        if (clearance) {
+            /* 原版右侧和下侧边界采样在 size+1，左侧和上侧在 -1。 */
+            if (x + 1 < distance) distance = x + 1;
+            if (y + 1 < distance) distance = y + 1;
+            if (width + 1 - x < distance) distance = width + 1 - x;
+            if (height + 1 - y < distance) distance = height + 1 - y;
+            if (cost == -1) distance = 0;
+        } else distance = -1;
+        cells[index] = (rw_tile_cost){cost, 0, 0, (int8_t)distance};
+    }
+    if (!clearance) return;
+    for (int32_t x = 0; x < width; ++x) for (int32_t y = 0; y < height; ++y) {
+        if (cells[(size_t)x * (size_t)height + (size_t)y].terrain != -1) continue;
+        for (int32_t dx = -3; dx <= 3; ++dx) for (int32_t dy = -3; dy <= 3; ++dy) {
+            int32_t nx = x + dx, ny = y + dy;
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+            int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            int8_t distance = (int8_t)(ax > ay ? ax : ay);
+            rw_tile_cost *neighbor = &cells[(size_t)nx * (size_t)height + (size_t)ny];
+            if (neighbor->clearance > distance) neighbor->clearance = distance;
+        }
+    }
+}
+
 rw_tile_info rw_terrain_sample(const rw_world_config *config, const rw_tile_cost *layer,
                                int32_t movement_type, int32_t x, int32_t y) {
     if (x < 0 || y < 0 || x >= config->map_width || y >= config->map_height)
