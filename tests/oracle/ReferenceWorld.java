@@ -54,6 +54,7 @@ public final class ReferenceWorld {
         ReferenceUnits.set(map,ref.apk ? "D" : "C",config[1]);
         ReferenceUnits.set(map,ref.apk ? "E" : "D",config[2]);
         ReferenceUnits.set(map,"n",config[3]); ReferenceUnits.set(map,"o",config[4]);
+        ReferenceUnits.set(map,"p",config[3]/2); ReferenceUnits.set(map,"q",config[4]/2);
         ReferenceUnits.set(map,"r",1f / config[3]); ReferenceUnits.set(map,"s",1f / config[4]);
         index = Class.forName(ref.prefix + "game.units.f.c").getConstructor().newInstance();
         index.getClass().getMethod("a",map.getClass()).invoke(index,map);
@@ -94,14 +95,8 @@ public final class ReferenceWorld {
         return value;
     }
 
-    void path(Scanner in, PrintWriter out, boolean scheduled) throws Exception {
-        int type = in.nextInt();
-        short x = in.nextShort(), y = in.nextShort(), tx = in.nextShort(), ty = in.nextShort(), radius = in.nextShort();
-        float angle = Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
-        boolean reverse = in.nextInt() != 0, wide = in.nextInt() != 0;
-        int clearance = in.nextInt();
+    void prepareSolver(boolean scheduled) throws Exception {
         Class<?> solverClass = Class.forName(ref.prefix+"gameFramework.k."+(ref.apk ? "n" : "o"));
-        Class<?> requestClass = Class.forName(ref.prefix+"gameFramework.k."+(ref.apk ? "j" : "k"));
         String widthField = ref.apk ? "D" : "C", heightField = ref.apk ? "E" : "D";
         if (solver == null) {
             Object map = get(ref.engine,"bL");
@@ -129,6 +124,17 @@ public final class ReferenceWorld {
                     set(ref.engine,field,ReferenceUnits.UNSAFE.allocateInstance(ReferenceUnits.field(ref.engineBase,field).getType()));
             }
         }
+    }
+
+    void path(Scanner in, PrintWriter out, boolean scheduled) throws Exception {
+        int type = in.nextInt();
+        short x = in.nextShort(), y = in.nextShort(), tx = in.nextShort(), ty = in.nextShort(), radius = in.nextShort();
+        float angle = Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+        boolean reverse = in.nextInt() != 0, wide = in.nextInt() != 0;
+        int clearance = in.nextInt();
+        prepareSolver(scheduled);
+        Class<?> solverClass = solver.getClass();
+        Class<?> requestClass = Class.forName(ref.prefix+"gameFramework.k."+(ref.apk ? "j" : "k"));
         Object request = ReferenceUnits.UNSAFE.allocateInstance(requestClass);
         set(request,"a",pathEngine);
         requestClass.getMethod("a",moveTypes[type].getClass(),short.class,short.class,Float.class,boolean.class)
@@ -169,6 +175,43 @@ public final class ReferenceWorld {
         for (Object point : points) {
             ReferenceUnits.bits(out,raw(get(point,"a"))); ReferenceUnits.bits(out,raw(get(point,"b")));
         }
+    }
+
+    void route(Scanner in, PrintWriter out) throws Exception {
+        prepareSolver(true);
+        Object unit = reference(in.nextInt());
+        int[] target = ReferenceUnits.read(in,2);
+        float x = Float.intBitsToFloat(target[0]), y = Float.intBitsToFloat(target[1]);
+        int flags = in.nextInt(), radius = in.nextInt();
+        String px=ref.apk ? "m" : "o", py=ref.apk ? "n" : "p", counter=ref.apk ? "o" : "q";
+        String path=ref.apk ? "aW" : "aU", nodes=ref.apk ? "ax" : "av";
+        if (get(unit,nodes) == null) {
+            Class<?> nodeType = ReferenceUnits.field(ref.orderable,nodes).getType().getComponentType();
+            set(unit,nodes,Array.newInstance(nodeType,120));
+        }
+        if ((float)get(unit,px) != x || (float)get(unit,py) != y) set(unit,counter,(byte)0);
+        set(unit,px,x); set(unit,py,y);
+        set(get(ref.engine,ref.apk ? "bU" : "bX"),ref.apk ? "C" : "B",(flags & 1) != 0);
+        Method queue = ref.orderable.getMethod("a",float.class,float.class,int.class,boolean.class,boolean.class,boolean.class);
+        set(unit,path,queue.invoke(unit,x,y,radius,false,(flags & 4) != 0,(flags & 2) != 0));
+        Method receive = ref.orderable.getDeclaredMethod("b",ref.engineBase);
+        receive.setAccessible(true);
+        int stages=in.nextInt();
+        for (int i=0;i<=stages;++i) {
+            if (i>0) {
+                float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+                receive.invoke(unit,ref.engine);
+                pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
+            }
+            int count=(int)get(unit,ref.apk ? "ay" : "aw");
+            for (Object value : new Object[]{get(unit,px),get(unit,py),get(unit,path)!=null,
+                    get(unit,ref.apk ? "s" : "u"),count,get(unit,counter)}) ReferenceUnits.bits(out,raw(value));
+            for (int j=0;j<count;++j) {
+                Object node=Array.get(get(unit,nodes),j);
+                ReferenceUnits.bits(out,get(node,"a")); ReferenceUnits.bits(out,get(node,"b"));
+            }
+        }
+        out.println();
     }
 
     void allocate(int[] v) throws Exception {
@@ -266,6 +309,7 @@ public final class ReferenceWorld {
                 String operation=in.next();
                 switch (operation) {
                     case "path", "schedule" -> path(in,out,operation.equals("schedule"));
+                    case "route" -> route(in,out);
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> {
                         int n=in.nextInt(); int[][] values=new int[n][];

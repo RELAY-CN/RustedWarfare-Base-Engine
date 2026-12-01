@@ -71,6 +71,12 @@ static int32_t java_short(int32_t value) {
     return bits <= INT16_MAX ? (int32_t)bits : (int32_t)bits - 65536;
 }
 
+rw_grid_point rw_terrain_grid(const rw_world_config *cfg, rw_vec2 point, int narrow) {
+    int32_t x = rw_java_int(point.x * (1.0f / (float)cfg->tile_width));
+    int32_t y = rw_java_int(point.y * (1.0f / (float)cfg->tile_height));
+    return narrow ? (rw_grid_point){java_short(x),java_short(y)} : (rw_grid_point){x,y};
+}
+
 static void enqueue_tile(uint32_t index, int16_t id, const rw_tile_cost *cells,
                          int16_t *groups, uint32_t *queue, size_t *end) {
     if (!groups[index] && cells[index].terrain != -1) {
@@ -106,8 +112,8 @@ void rw_terrain_build_groups(const rw_tile_cost *cells, uint32_t count, uint32_t
 void rw_terrain_update_clearance(rw_tile_cost *cells, const rw_world_config *cfg,
                                  const rw_unit_state *unit, rw_tile_rect rect) {
     /* 原版更新范围用单位中心和 short 坐标，不使用建筑锚点；右、下界不包含。 */
-    int32_t cx = java_short(rw_java_int(unit->motion.x * (1.0f / (float)cfg->tile_width)));
-    int32_t cy = java_short(rw_java_int(unit->motion.y * (1.0f / (float)cfg->tile_height)));
+    rw_grid_point center = rw_terrain_grid(cfg,(rw_vec2){unit->motion.x,unit->motion.y},1);
+    int32_t cx = center.x, cy = center.y;
     int32_t left = java_short(cx - 5 + rect.left), right = java_short(cx + 5 + rect.right);
     int32_t top = java_short(cy - 5 + rect.top), bottom = java_short(cy + 5 + rect.bottom);
     if (left < 0) left = 0;

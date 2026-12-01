@@ -14,7 +14,8 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import GridPoint, PathRequest, PathTiming, TerrainState, TileCost, load as load_terrain
+from rw_terrain import (GridPoint, PathRequest, PathTiming, TerrainState, TileCost, UnitPathOptions,
+                        UnitPathState, Vec2, load as load_terrain)
 
 
 def state_words(values, cls):
@@ -156,6 +157,23 @@ def run_c(lib, lines):
             elif operation == "terrain":
                 v = [int(t, 16) for t in tokens]
                 checked(lib.rw_world_set_terrain_state(world, v[0], C.byref(state_words(v[1:], TerrainState))))
+            elif operation == "route":
+                identity = int(tokens[0])
+                target = state_words([int(v,16) for v in tokens[1:3]],Vec2)
+                flags,radius,checks = map(int,tokens[3:6])
+                options = UnitPathOptions(goal_radius=radius,flags=flags)
+                checked(lib.rw_world_queue_unit_path(world,identity,target,C.byref(options)))
+                values = []
+                if len(tokens[6:]) != checks: raise ValueError("Invalid route frame count")
+                for delta in [None,*tokens[6:]]:
+                    if delta is not None:
+                        checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(delta))[0]))
+                    state, points = UnitPathState(), (Vec2*120)()
+                    checked(lib.rw_world_get_unit_path(world,identity,C.byref(state),points,len(points)))
+                    values.extend(words(state))
+                    for p in points[:state.count]: values.extend(words(p))
+                expected.append(hexwords(values))
+                origins.append({"input_line":line_number,"step":len(expected)})
             elif operation in ("path", "schedule"):
                 kind,x,y,tx,ty,radius = map(int,tokens[:6])
                 heading, = struct.unpack(">f",bytes.fromhex(tokens[6]))
@@ -304,6 +322,28 @@ def schedule_scenarios():
     return lines, groups
 
 
+def unit_path_scenarios():
+    lines, groups = [], []
+    w,h = 166,4
+    for tw,th in ((20,20),(17,23)):
+        for kind in (0,1,3,5):
+            lines.append("new " + hexwords(words(WorldConfig(1,w,h,tw,th))))
+            for layer in range(8):
+                lines.append(f"layer {layer} {w*h} " + hexwords([0x04000000]*(w*h)))
+            u = UnitState(id=1,mass=1,flags=F.MOBILE|F.ORDERABLE|F.ACTIVE|F.CAN_MOVE,
+                          motion=Motion(x=1,y=th+1,heading=-30))
+            lines += ["add 1 " + hexwords(words(u)), "terrain " + hexwords([1,*words(TerrainState(kind))])]
+            for i,dx in enumerate((0,1,0,0,118,119,120,121,150,-3,40000,0)):
+                x, y = dx*tw+0.125,th+0.75
+                flags = (i % 8)
+                radius = int(i % 4 == 1 and dx < 118)
+                deltas = [0,1,1000,0,0,1]
+                lines.append("route 1 " + hexwords([bits(x),bits(y)]) + f" {flags} {radius} {len(deltas)} " +
+                             hexwords([bits(d) for d in deltas]))
+                groups.append("unit_route")
+    return lines, groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -314,12 +354,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.schedule:
+        if args.unit_path:
+            lines, groups = unit_path_scenarios()
+        elif args.schedule:
             lines, groups = schedule_scenarios()
         elif args.path:
             lines, groups = path_scenarios(args.seed,args.scenes,args.steps)
@@ -365,10 +407,11 @@ def main():
     parser.add_argument("--trace", action="store_true", help="Compare the desktop/HPS first blocking tile on a line")
     parser.add_argument("--path", action="store_true", help="Compare complete synchronous point-to-point paths")
     parser.add_argument("--schedule", action="store_true", help="Compare path visibility and countdown bits at distance boundaries")
+    parser.add_argument("--unit-path", action="store_true", help="Compare the unit's grid path request and waypoint reception")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
-    if sum((args.path,args.trace,args.terrain,args.schedule)) > 1:
-        parser.error("choose one of --path, --trace, --terrain and --schedule")
+    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path)) > 1:
+        parser.error("choose one path, trace, terrain, schedule or unit path comparison")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
     if args.scenes < 1 or args.steps < 1: parser.error("Scene and step counts must be positive")
@@ -378,7 +421,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
               "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
-              "path":args.path, "schedule":args.schedule, "references": {},
+              "path":args.path, "schedule":args.schedule, "unit_path":args.unit_path, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

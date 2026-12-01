@@ -2,6 +2,7 @@
 import ctypes as C
 
 from rw_world import load as load_world
+from rw_engine import Vec2
 
 
 class TileCost(C.Structure):
@@ -51,12 +52,23 @@ class PathTiming(C.Structure):
     _fields_ = [("initial", C.c_float), ("remaining", C.c_float),
                 ("released", C.c_uint32), ("readable", C.c_uint32)]
 
+class UnitPathOptions(C.Structure):
+    _fields_ = [("goal_radius", C.c_int32), ("clearance_threshold", C.c_int32),
+                ("allow_reverse", C.c_uint32), ("prefer_clearance", C.c_uint32), ("flags", C.c_uint32)]
+
+
+class UnitPathState(C.Structure):
+    _fields_ = [("target", Vec2), ("pending", C.c_uint32), ("truncated", C.c_uint32),
+                ("count", C.c_uint32), ("single_node_count", C.c_int32)]
+
 
 def load(path):
     lib = load_world(path)
     for name, args in {
         "prepare_path": [C.c_int32, C.c_uint32],
         "queue_path": [C.POINTER(PathRequest), C.c_uint32, C.POINTER(C.c_void_p)],
+        "queue_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
+        "get_unit_path": [C.c_uint32, C.POINTER(UnitPathState), C.POINTER(Vec2), C.c_uint32],
         "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,
                         C.c_uint32, C.POINTER(GridPoint)],

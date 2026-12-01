@@ -11,6 +11,8 @@ from build import ROOT, library_path
 EXPECTED = "3fb4f32d 3fb516b8 c0262c85 3eb0eb52 40262c85 beb0eb52"
 WORLD_EXPECTED = ("00000780 00000078 4325a3d5 4329c4e0 00000000 00000000 00000002 0000080a "
                   "00000001 4339a412 4329c5a9 00000000 00000000 00000001 0000080b 00000000")
+ROUTE_EXPECTED = ("00000000 00000000 00000004 432a0000 433e0000 433e0000 433e0000 "
+                  "43520000 433e0000 43624000 4328c000")
 
 
 def required_tool(name, explicit=None):
@@ -68,9 +70,9 @@ def main():
         "Python": ([sys.executable, str(ROOT / "examples/python/collision.py"), str(library)], EXPECTED),
         "Java": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Collision", str(library)], EXPECTED),
         "Rust": ([str(executable)], EXPECTED),
-        "Python world": ([sys.executable, str(ROOT / "examples/python/world.py"), str(library)], WORLD_EXPECTED),
-        "Java world": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "World", str(library)], WORLD_EXPECTED),
-        "Rust world": ([str(world_executable)], WORLD_EXPECTED),
+        "Python world": ([sys.executable, str(ROOT / "examples/python/world.py"), str(library), "--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
+        "Java world": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "World", str(library), "--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
+        "Rust world": ([str(world_executable),"--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
     }
     for language, (command, expected) in commands.items():
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)

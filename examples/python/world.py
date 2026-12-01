@@ -5,7 +5,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
-from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig, load
+from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig
+from rw_terrain import PATH_LOCKSTEP, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
 world = C.c_void_p()
@@ -31,5 +32,17 @@ try:
                    (unit.motion.x, unit.motion.y, unit.motion.push_x, unit.motion.push_y)]
         output += [unit.last_contact, unit.next_query_ms, collision.neighbors.count]
     print(" ".join(f"{value & 0xffffffff:08x}" for value in output))
+    if "--route" in sys.argv[2:]:
+        cells = (TileCost * (128*128))()
+        cells[9*128+8].terrain = -1
+        checked(lib.rw_world_set_cost_layer(world,1,cells,len(cells)))
+        options = UnitPathOptions(flags=PATH_LOCKSTEP)
+        checked(lib.rw_world_queue_unit_path(world,1,Vec2(226.25,168.75),C.byref(options)))
+        for _ in range(14): checked(lib.rw_world_step(world,1))
+        state, points = UnitPathState(), (Vec2*120)()
+        checked(lib.rw_world_get_unit_path(world,1,C.byref(state),points,len(points)))
+        route = [state.pending,state.truncated,state.count]
+        route.extend(lib.rw_float_bits(v) for p in points[:state.count] for v in (p.x,p.y))
+        print(" ".join(f"{word:08x}" for word in route))
 finally:
     lib.rw_world_destroy(world)

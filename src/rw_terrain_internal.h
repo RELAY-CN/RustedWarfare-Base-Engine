@@ -2,6 +2,7 @@
 #define RW_TERRAIN_INTERNAL_H
 #include "rw_terrain.h"
 float rw_path_delay(const rw_path_request *request, int32_t width, int32_t height, uint32_t flags);
+rw_grid_point rw_terrain_grid(const rw_world_config *cfg, rw_vec2 point, int narrow);
 int32_t rw_path_solve(const rw_tile_cost *cells, const int16_t *groups, int32_t width, int32_t height,
                       const rw_path_request *request, rw_grid_point *points, uint32_t capacity, uint32_t *count,
                       rw_grid_point **owned);

@@ -41,5 +41,20 @@ fn main() {
             }
         }
         println!();
+        if std::env::args().any(|arg| arg == "--route") {
+            let mut cells = vec![TileCost::default(); 128*128];
+            cells[9*128+8].terrain = -1;
+            assert_eq!(0,rw_world_set_cost_layer(world.0,MOVE_LAND,cells.as_ptr(),cells.len() as u32));
+            let options = UnitPathOptions { flags: PATH_LOCKSTEP, ..Default::default() };
+            let target = Vec2 { x: 226.25, y: 168.75 };
+            assert_eq!(0,rw_world_queue_unit_path(world.0,1,target,&options));
+            for _ in 0..14 { assert_eq!(0,rw_world_step(world.0,1.0)); }
+            let mut state = UnitPathState::default();
+            let mut points = [Vec2::default(); UNIT_PATH_CAPACITY];
+            assert_eq!(0,rw_world_get_unit_path(world.0,1,&mut state,points.as_mut_ptr(),points.len() as u32));
+            print!("{:08x} {:08x} {:08x}",state.pending,state.truncated,state.count);
+            for p in &points[..state.count as usize] { print!(" {:08x} {:08x}",p.x.to_bits(),p.y.to_bits()); }
+            println!();
+        }
     }
 }
