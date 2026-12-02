@@ -7,7 +7,7 @@ import static java.lang.foreign.ValueLayout.*;
 public final class RwWorld implements AutoCloseable {
     public static final int MOBILE=1, ORDERABLE=2, CAN_MOVE=4, COLLIDABLE=8,
         AIRBORNE=16, SUBMERGED=32, TRANSPORTED=64, DEAD=128, MOVING=256,
-        ATTACHED=512, ACTIVE=1024;
+        ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048;
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
@@ -17,6 +17,8 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
     public static final MemoryLayout PATH_STATE=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout ROUTE_DRIVER=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
+    public static final MemoryLayout MOVE_ORDER=MemoryLayout.structLayout(VEC2,JAVA_INT);
+    public static final MemoryLayout MOVE_STATUS=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
     public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
         ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
@@ -24,6 +26,7 @@ public final class RwWorld implements AutoCloseable {
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
+    private final MethodHandle queueMove,clearMoves,getMove;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -62,6 +65,9 @@ public final class RwWorld implements AutoCloseable {
             planUnitPath=bind("rw_world_plan_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
             getUnitPath=bind("rw_world_get_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             setRouteDriver=bind("rw_world_set_route_driver",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            queueMove=bind("rw_world_queue_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            clearMoves=bind("rw_world_clear_moves",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            getMove=bind("rw_world_get_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -96,6 +102,13 @@ public final class RwWorld implements AutoCloseable {
     public void setRouteDriver(int id,MemorySegment driver) throws Throwable {
         if (!driver.equals(MemorySegment.NULL)) sized(driver,ROUTE_DRIVER.byteSize());
         check((int)setRouteDriver.invokeExact(handle(),id,driver));
+    }
+    public void queueMove(int id,MemorySegment order) throws Throwable {
+        check((int)queueMove.invokeExact(handle(),id,sized(order,MOVE_ORDER.byteSize())));
+    }
+    public void clearMoves(int id) throws Throwable { check((int)clearMoves.invokeExact(handle(),id)); }
+    public void getMove(int id,MemorySegment status) throws Throwable {
+        check((int)getMove.invokeExact(handle(),id,sized(status,MOVE_STATUS.byteSize())));
     }
     public void collide(float delta,int time,int tick) throws Throwable {
         check((int)collide.invokeExact(handle(),delta,time,tick));

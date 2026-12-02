@@ -65,6 +65,13 @@ class UnitPathState(C.Structure):
 class RouteDriver(C.Structure):
     _fields_ = [("reverse_speed",C.c_float),("bearing_y_scale",C.c_float),("align_first",C.c_uint32)]
 
+class MoveOrder(C.Structure):
+    _fields_ = [("target",Vec2),("path_flags",C.c_uint32)]
+
+class MoveStatus(C.Structure):
+    _fields_ = [("target",Vec2),("count",C.c_uint32),("elapsed",C.c_float),
+                ("near_time",C.c_float),("replan_delay",C.c_float)]
+
 
 def load(path):
     lib = load_world(path)
@@ -74,6 +81,9 @@ def load(path):
         "queue_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
         "plan_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
         "set_route_driver": [C.c_uint32, C.POINTER(RouteDriver)],
+        "queue_move": [C.c_uint32, C.POINTER(MoveOrder)],
+        "clear_moves": [C.c_uint32],
+        "get_move": [C.c_uint32, C.POINTER(MoveStatus)],
         "get_unit_path": [C.c_uint32, C.POINTER(UnitPathState), C.POINTER(Vec2), C.c_uint32],
         "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,

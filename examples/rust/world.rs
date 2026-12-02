@@ -64,6 +64,15 @@ fn main() {
             assert_eq!(0,rw_world_get(world.0,1,&mut unit,&mut collision));
             assert_eq!(0,rw_world_get_unit_path(world.0,1,&mut state,points.as_mut_ptr(),points.len() as u32));
             println!("{:08x} {:08x} {:08x}",unit.motion.x.to_bits(),unit.motion.y.to_bits(),state.count);
+            for (x,y) in [(180.0,210.0),(120.0,200.0)] {
+                let order = MoveOrder { target: Vec2 { x,y }, path_flags: PATH_LOCKSTEP };
+                assert_eq!(0,rw_world_queue_move(world.0,1,&order));
+            }
+            for _ in 0..240 { assert_eq!(0,rw_world_step(world.0,1.0)); }
+            let mut status = MoveStatus::default();
+            assert_eq!(0,rw_world_get_move(world.0,1,&mut status));
+            assert_eq!(0,rw_world_get(world.0,1,&mut unit,&mut collision));
+            println!("{:08x} {:08x} {:08x}",unit.motion.x.to_bits(),unit.motion.y.to_bits(),status.count);
         }
     }
 }

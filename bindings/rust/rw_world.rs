@@ -14,6 +14,7 @@ pub const DEAD: u32 = 1 << 7;
 pub const MOVING: u32 = 1 << 8;
 pub const ATTACHED: u32 = 1 << 9;
 pub const ACTIVE: u32 = 1 << 10;
+pub const REFRESH_POSITION: u32 = 1 << 11;
 pub const MOVE_LAND: i32 = 1;
 pub const PATH_LOCKSTEP: u32 = 1;
 pub const UNIT_PATH_CAPACITY: usize = 120;
@@ -26,6 +27,16 @@ pub struct Vec2 { pub x: f32, pub y: f32 }
 #[derive(Default)]
 pub struct RouteDriver {
     pub reverse_speed: f32, pub bearing_y_scale: f32, pub align_first: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MoveOrder { pub target: Vec2, pub path_flags: u32 }
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MoveStatus {
+    pub target: Vec2, pub count: u32, pub elapsed: f32, pub near_time: f32, pub replan_delay: f32,
 }
 
 #[repr(C)]
@@ -89,5 +100,8 @@ unsafe extern "C" {
     pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_plan_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_set_route_driver(world: *mut c_void, id: u32, driver: *const RouteDriver) -> i32;
+    pub fn rw_world_queue_move(world: *mut c_void, id: u32, order: *const MoveOrder) -> i32;
+    pub fn rw_world_clear_moves(world: *mut c_void, id: u32) -> i32;
+    pub fn rw_world_get_move(world: *const c_void, id: u32, status: *mut MoveStatus) -> i32;
     pub fn rw_world_get_unit_path(world: *const c_void, id: u32, state: *mut UnitPathState, points: *mut Vec2, capacity: u32) -> i32;
 }

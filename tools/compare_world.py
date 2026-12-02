@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import (GridPoint, PathRequest, PathTiming, RouteDriver, TerrainState, TileCost, UnitPathOptions,
+from rw_terrain import (GridPoint, MoveOrder, MoveStatus, PathRequest, PathTiming, RouteDriver, TerrainState, TileCost, UnitPathOptions,
                         UnitPathState, Vec2, load as load_terrain)
 
 
@@ -183,7 +183,10 @@ def run_c(lib, lines):
                 origins.append({"input_line":line_number,"step":len(expected)})
             elif operation == "follow":
                 checked(lib.rw_world_set_route_driver(world,int(tokens[0]),C.byref(RouteDriver(0.6,1,0))))
-            elif operation == "travel":
+            elif operation == "move":
+                target = state_words([int(v,16) for v in tokens[1:3]],Vec2)
+                checked(lib.rw_world_queue_move(world,int(tokens[0]),C.byref(MoveOrder(target,int(tokens[3])))))
+            elif operation in ("travel","orders"):
                 checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(tokens[0]))[0]))
                 u,c,path,points = UnitState(),CollisionState(),UnitPathState(),(Vec2*120)()
                 values = []
@@ -194,6 +197,12 @@ def run_c(lib, lines):
                     checked(lib.rw_world_get_unit_path(world,identity,C.byref(path),points,len(points)))
                     values.extend(words(u.motion)+[int(bool(u.flags & F.MOVING)),bits(u.formation_age),
                                                    path.count,path.pending,u.last_contact,u.last_contact_tick])
+                    if operation == "orders":
+                        order = MoveStatus()
+                        checked(lib.rw_world_get_move(world,identity,C.byref(order)))
+                        values.extend(words(order))
+                        values.extend(words(path))
+                        for p in points[:path.count]: values.extend(words(p))
                 expected.append(hexwords(values))
                 origins.append({"input_line":line_number,"step":len(expected)})
             elif operation in ("path", "schedule"):
@@ -430,6 +439,27 @@ def follow_scenarios():
     return lines,groups
 
 
+def order_scenarios():
+    lines, groups = [], []
+    for wall in (False, True):
+        for speed in (0, 1.5, 6):
+            w,h = 24,8
+            lines.append("new "+hexwords(words(WorldConfig(1,w,h,20,20))))
+            for layer in range(8):
+                cells = [0x04000000]*(w*h)
+                if wall: cells[5*h+2] |= 0xff
+                lines.append(f"layer {layer} {w*h} "+hexwords(cells))
+            u = UnitState(id=1,mass=1,radius=7,flags=F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE,
+                          motion=Motion(x=11,y=41,speed=speed,turn_speed=4,y_scale=1,acceleration=.12,deceleration=.1))
+            lines.extend(["add 1 "+hexwords(words(u)),"terrain "+hexwords([1,*words(TerrainState(1))])])
+            for x,y in ((17.5,41),(25,41),(248.25,49.5),(32,70)):
+                lines.append("move 1 "+hexwords([bits(x),bits(y)])+f" {int(wall)}")
+            for i in range(720):
+                lines.append("orders "+hexwords([bits((1,0.5,1.25)[i%3])]))
+                groups.append("move_wall" if wall else "move_open")
+    return lines,groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -440,12 +470,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan or args.follow else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan or args.follow or args.orders else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.follow:
+        if args.orders:
+            lines, groups = order_scenarios()
+        elif args.follow:
             lines, groups = follow_scenarios()
         elif args.plan:
             lines, groups = plan_scenarios()
@@ -500,9 +532,10 @@ def main():
     parser.add_argument("--unit-path", action="store_true", help="Compare the unit's grid path request and waypoint reception")
     parser.add_argument("--plan", action="store_true", help="Compare independent route selection, replanning and waypoint reception")
     parser.add_argument("--follow", action="store_true", help="Compare per-tick driving along preplanned move routes")
+    parser.add_argument("--orders", action="store_true", help="Compare queued ordinary move commands from submission through completion")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
-    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan,args.follow)) > 1:
+    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan,args.follow,args.orders)) > 1:
         parser.error("choose a single comparison mode")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
@@ -514,7 +547,7 @@ def main():
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
               "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
               "path":args.path, "schedule":args.schedule, "unit_path":args.unit_path, "plan":args.plan,
-              "follow":args.follow, "references": {},
+              "follow":args.follow, "orders":args.orders, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

@@ -321,15 +321,27 @@ public final class ReferenceWorld {
                 switch (operation) {
                     case "path", "schedule" -> path(in,out,operation.equals("schedule"));
                     case "route", "plan" -> route(in,out,operation.equals("plan"));
-                    case "follow" -> {
+                    case "follow", "move" -> {
                         Object unit = reference(in.nextInt());
                         String queue=ref.apk ? "Q" : "g";
-                        set(unit,queue,Array.newInstance(ReferenceUnits.field(ref.orderable,queue).getType().getComponentType(),30));
+                        if (get(unit,queue)==null)
+                            set(unit,queue,Array.newInstance(ReferenceUnits.field(ref.orderable,queue).getType().getComponentType(),30));
+                        boolean move=operation.equals("move");
+                        float x=(float)get(unit,ref.apk ? "m" : "o"), y=(float)get(unit,ref.apk ? "n" : "p");
+                        if (move) {
+                            int[] target=ReferenceUnits.read(in,2);
+                            x=Float.intBitsToFloat(target[0]); y=Float.intBitsToFloat(target[1]);
+                            prepareSolver(true);
+                            set(get(ref.engine,ref.apk ? "bU":"bX"),ref.apk ? "C":"B",in.nextInt()!=0);
+                            String nodes=ref.apk ? "ax":"av";
+                            if (get(unit,nodes)==null)
+                                set(unit,nodes,Array.newInstance(ReferenceUnits.field(ref.orderable,nodes).getType().getComponentType(),120));
+                        }
                         ref.orderable.getMethod(ref.apk ? "b" : "d",float.class,float.class).invoke(unit,
-                            get(unit,ref.apk ? "m" : "o"),get(unit,ref.apk ? "n" : "p"));
+                            x,y);
                         if (!ref.apk) set(unit,"skipOrders",false);
                     }
-                    case "travel" -> {
+                    case "travel", "orders" -> {
                         float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
                         advance(delta,true);
                         pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
@@ -338,6 +350,21 @@ public final class ReferenceWorld {
                             for (Object value:new Object[]{get(unit,"cK"),get(unit,"W"),get(unit,ref.apk ? "ay":"aw"),
                                     get(unit,ref.apk ? "aW":"aU")!=null,id(get(unit,"Z")),get(unit,"aa")})
                                 ReferenceUnits.bits(out,raw(value));
+                            if (operation.equals("orders")) {
+                                int count=((Number)get(unit,ref.apk ? "O":"f")).intValue();
+                                Object command=count==0 ? null : Array.get(get(unit,ref.apk ? "Q":"g"),0);
+                                for (String coord:new String[]{"e","f"}) ReferenceUnits.bits(out,command==null ? 0f : get(command,coord));
+                                ReferenceUnits.bits(out,count);
+                                for (String field:(ref.apk ? "X aa q m n" : "V Y s o p").split(" "))
+                                    ReferenceUnits.bits(out,ReferenceUnits.get(unit,field));
+                                int n=(int)get(unit,ref.apk ? "ay":"aw");
+                                for (Object value:new Object[]{get(unit,ref.apk ? "aW":"aU")!=null,get(unit,ref.apk ? "s":"u"),
+                                        n,get(unit,ref.apk ? "o":"q")}) ReferenceUnits.bits(out,raw(value));
+                                for (int i=0;i<n;++i) {
+                                    Object node=Array.get(get(unit,ref.apk ? "ax":"av"),i);
+                                    ReferenceUnits.bits(out,get(node,"a")); ReferenceUnits.bits(out,get(node,"b"));
+                                }
+                            }
                         }
                         out.println();
                     }

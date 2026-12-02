@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
 from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig
-from rw_terrain import PATH_LOCKSTEP, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
+from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
 world = C.c_void_p()
@@ -51,5 +51,12 @@ try:
         checked(lib.rw_world_get(world,1,C.byref(unit),C.byref(collision)))
         checked(lib.rw_world_get_unit_path(world,1,C.byref(state),points,len(points)))
         print(f"{lib.rw_float_bits(unit.motion.x):08x} {lib.rw_float_bits(unit.motion.y):08x} {state.count:08x}")
+        for x,y in ((180,210),(120,200)):
+            checked(lib.rw_world_queue_move(world,1,C.byref(MoveOrder(Vec2(x,y),PATH_LOCKSTEP))))
+        for _ in range(240): checked(lib.rw_world_step(world,1))
+        order = MoveStatus()
+        checked(lib.rw_world_get_move(world,1,C.byref(order)))
+        checked(lib.rw_world_get(world,1,C.byref(unit),C.byref(collision)))
+        print(f"{lib.rw_float_bits(unit.motion.x):08x} {lib.rw_float_bits(unit.motion.y):08x} {order.count:08x}")
 finally:
     lib.rw_world_destroy(world)
