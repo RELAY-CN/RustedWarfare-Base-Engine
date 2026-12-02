@@ -83,7 +83,7 @@ public final class ReferenceUnits implements Opcodes {
     final boolean apk;
     final String prefix;
     final Class<?> unitBase, orderable, mobile, engineBase;
-    final Class<?> mobileFixture, staticFixture, baseFixture;
+    final Class<?> mobileFixture, staticFixture, baseFixture, driveFixture;
     final Object engine;
     final Method collision;
     final MethodHandle movement;
@@ -128,6 +128,12 @@ public final class ReferenceUnits implements Opcodes {
         overrides.put("Q()Z", "submerged");
         if (!apk) overrides.put("bk()Z", "skipOrders");
         mobileFixture = fixture(loader, mobile, "OracleMobile", overrides);
+        var driveOverrides = new HashMap<>(overrides);
+        driveOverrides.put((apk ? "aM" : "bc")+"()F","reverseSpeed");
+        driveOverrides.put((apk ? "aL" : "ba")+"()F","bearingScale");
+        driveOverrides.put((apk ? "D" : "E")+"()Z","aimStrafe");
+        if (!apk) driveOverrides.put("aY()Z","alignFirst");
+        driveFixture = fixture(loader,mobile,"OracleDriver",driveOverrides);
         staticFixture = fixture(loader, orderable, "OracleStatic", overrides);
         Map<String,String> baseOverrides = new HashMap<>();
         baseOverrides.put((apk ? "bu" : "bN") + "()F", "mass");
@@ -268,6 +274,42 @@ public final class ReferenceUnits implements Opcodes {
         }
     }
 
+    void drive(Scanner in, PrintWriter out) throws Exception {
+        Object unit = UNSAFE.allocateInstance(driveFixture);
+        int[] s=read(in,21), input=read(in,7);
+        for (int i=0;i<21;++i) set(unit,motionFields[i],i<17 ? (Object)Float.intBitsToFloat(s[i]) : s[i]!=0);
+        float x=Float.intBitsToFloat(input[0]), y=Float.intBitsToFloat(input[1]);
+        int flags=input[6], count=input[4];
+        set(unit,"reverseSpeed",Float.intBitsToFloat(input[2])); set(unit,"bearingScale",Float.intBitsToFloat(input[3]));
+        set(unit,apk ? "ay" : "aw",count);
+        String nodes=apk ? "ax" : "av";
+        set(unit,nodes,java.lang.reflect.Array.newInstance(field(orderable,nodes).getType().getComponentType(),120));
+        set(unit,apk ? "aj" : "ah",(short)input[5]);
+        set(unit,apk ? "ag" : "ae",(flags&2)!=0);
+        if ((flags&4)!=0) set(unit,apk ? "af" : "ad",unit);
+        if (!apk) { set(unit,"alignFirst",(flags&16)!=0); set(unit,"v",count); }
+        set(unit,"aimStrafe",(flags&32)!=0);
+        if ((flags&32)!=0) set(unit,apk ? "T" : "R",unit);
+        if ((flags&64)!=0) {
+            Object contact=UNSAFE.allocateInstance(mobileFixture);
+            set(contact,motionFields[0],x); set(contact,motionFields[1],y);
+            set(unit,apk ? "ab" : "Z",contact);
+            set(unit,apk ? "ac" : "aa",get(engine,apk ? "bu" : "bx"));
+        }
+        Object steering=UNSAFE.allocateInstance(Class.forName(prefix+"game.units."+(apk ? "bv" : "ad")));
+        set(steering,"e",x); set(steering,"f",y); set(steering,"c",(flags&8)!=0);
+        set(steering,"b",(flags&1)!=0); set(unit,apk ? "i" : "k",(flags&1)!=0);
+        String previousTime=apk ? "Z" : "X";
+        set(unit,previousTime,-1f);
+        var method=orderable.getDeclaredMethod("a",float.class,steering.getClass(),
+            Class.forName(prefix+"game.units."+(apk ? "en" : "au")),boolean.class);
+        method.setAccessible(true);
+        method.invoke(unit,Float.intBitsToFloat(read(in,1)[0]),steering,null,true);
+        for (String name:motionFields) bits(out,get(unit,name));
+        bits(out,(float)get(unit,previousTime)!=-1f);
+        out.println();
+    }
+
     void run(Path input, Path output) throws Throwable {
         try (var in = new Scanner(input); var out = new PrintWriter(output.toFile(), java.nio.charset.StandardCharsets.UTF_8)) {
             while (in.hasNext()) {
@@ -293,6 +335,8 @@ public final class ReferenceUnits implements Opcodes {
                         }
                         out.println();
                     }
+                } else if (operation.equals("drive")) {
+                    drive(in,out);
                 } else if (operation.equals("pair")) {
                     int[] a = read(in,20), b = read(in,20);
                     float delta = Float.intBitsToFloat(read(in,1)[0]); int tick = in.nextInt();

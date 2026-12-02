@@ -21,6 +21,8 @@ typedef struct rw_world_entry {
     rw_unit_footprint footprint;
     rw_unit_route *route, *incoming;
     rw_vec2 path_target;
+    rw_route_driver driver;
+    uint32_t driving, route_index, route_cleared;
     int32_t single_node_count;
     int32_t previous, next;
     uint32_t listed, marked;
@@ -743,6 +745,7 @@ static int32_t request_unit_path(rw_world *w, uint32_t id, rw_vec2 target,
         /* 新的直达路线立刻可见；尚未交付的逐格请求仍可在之后覆盖它。 */
         free_route(e->route);
         e->route = route;
+        e->route_index = e->route_cleared = 0;
         return RW_OK;
     }
     route->truncated = job->count >= RW_UNIT_PATH_CAPACITY;
@@ -766,6 +769,18 @@ int32_t rw_world_plan_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const 
     return request_unit_path(w,id,target,options,1);
 }
 
+int32_t rw_world_set_route_driver(rw_world *w, uint32_t id, const rw_route_driver *driver) {
+    if (!w || (driver && (!rw_finite_game_value(driver->reverse_speed) ||
+        !rw_finite_game_value(driver->bearing_y_scale) || driver->align_first > 1))) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    rw_world_entry *e = &w->current.entries[slot];
+    if (!(e->unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
+    e->driving = driver != NULL;
+    if (driver) e->driver = *driver;
+    return RW_OK;
+}
+
 int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_state *state,
                                rw_vec2 *points, uint32_t capacity) {
     size_t bytes = (size_t)capacity * sizeof(*points);
@@ -778,10 +793,10 @@ int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_stat
     *state = (rw_unit_path_state){.target=e->path_target,.pending=e->incoming != NULL,
                                   .single_node_count=e->single_node_count};
     if (route) {
-        state->count = route->count;
-        state->truncated = route->truncated;
-        if (capacity < route->count) return RW_CAPACITY;
-        if (route->count) memcpy(points,route->points,(size_t)route->count*sizeof(*points));
+        state->count = route->count - e->route_index;
+        state->truncated = !e->route_cleared && route->truncated;
+        if (capacity < state->count) return RW_CAPACITY;
+        if (state->count) memcpy(points,route->points+e->route_index,(size_t)state->count*sizeof(*points));
     }
     return RW_OK;
 }
@@ -924,6 +939,79 @@ int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t 
     return RW_OK;
 }
 
+/* 直到整帧成功才写入共享航点数组；本帧驾驶仍须读取刚接收的精确末点。 */
+static rw_vec2 route_point(const rw_world *w, const rw_world_entry *e, uint32_t index) {
+    const rw_unit_route *r = e->route;
+    if (r->job && !r->truncated && index+1 == r->count) {
+        rw_grid_point last = r->job->points[index];
+        rw_grid_point goal = rw_terrain_grid(&w->config,e->path_target,0);
+        if (last.x == goal.x && last.y == goal.y) return e->path_target;
+    }
+    return r->points[index];
+}
+
+static float node_distance(const rw_world *w, const rw_world_entry *e, uint32_t index) {
+    rw_vec2 p = route_point(w,e,index);
+    return rw_distance_sq(e->unit.motion.x,e->unit.motion.y,p.x,p.y);
+}
+
+static int32_t drive_route(const rw_world *w, rw_world_entry *e, int32_t tick, float delta) {
+    rw_unit_state *u = &e->unit;
+    rw_unit_route *route = e->route;
+    uint32_t count = route ? route->count-e->route_index : 0;
+    rw_drive_input input = {.reverse_speed=e->driver.reverse_speed,.bearing_y_scale=e->driver.bearing_y_scale};
+    if (count && (u->flags & RW_UNIT_CAN_MOVE)) {
+        if (u->motion.speed > 5.0f && count >= 2 &&
+            (node_distance(w,e,e->route_index) < 36.0f || node_distance(w,e,e->route_index+1) < 361.0f)) {
+            ++e->route_index;
+            --count;
+            u->formation_age = 0;
+        }
+        input.flags = RW_DRIVE_TARGET;
+        if (e->driver.align_first && !e->route_index) input.flags |= RW_DRIVE_ALIGN_FIRST;
+        input.target = route_point(w,e,e->route_index);
+        input.remaining_nodes = count;
+        if (u->last_contact && (u->last_contact_tick == tick || u->last_contact_tick == add_java_int(tick,-1))) {
+            int32_t slot = find_slot(w,u->last_contact);
+            if (slot >= 0) {
+                const rw_unit_state *other = &w->pending.entries[slot].unit;
+                float radius = other->radius + 2.0f;
+                if (rw_distance_sq(other->motion.x,other->motion.y,input.target.x,input.target.y) < radius*radius)
+                    input.flags |= RW_DRIVE_CONTACT_REACHED;
+            }
+        }
+    }
+    uint32_t reached, advancing;
+    int32_t result = rw_drive_stage(&u->motion,&input,delta,&reached,&advancing);
+    if (result != RW_OK) return result;
+    if (!(input.flags & RW_DRIVE_TARGET)) {
+        u->flags &= ~(uint32_t)RW_UNIT_MOVING;
+        return RW_OK;
+    }
+    u->flags |= RW_UNIT_MOVING;
+    if (advancing) {
+        float d = rw_distance_sq(u->motion.x,u->motion.y,input.target.x,input.target.y);
+        /* 原版用本帧目标油门累计 W，跳过次优航点时保留计时。 */
+        u->formation_age += delta;
+        if (u->formation_age > 200.0f && d < 3600.0f && route->count-e->route_index >= 2) ++e->route_index;
+        if ((u->formation_age > 600.0f && route->count-e->route_index >= 2) ||
+            (u->formation_age > 80.0f && e->terrain.blocked_time > 30.0f)) {
+            e->route_index = route->count;
+            e->route_cleared = 1;
+            e->single_node_count = 0;
+            u->formation_age = 0;
+        }
+        if (u->formation_age > 40.0f && route->count-e->route_index >= 2 &&
+            node_distance(w,e,e->route_index+1) < d) ++e->route_index;
+    }
+    if (e->route_index < route->count && reached) {
+        ++e->route_index;
+        u->formation_age = 0;
+        if (count == 1) u->moving_time = 0;
+    }
+    return RW_OK;
+}
+
 int32_t rw_world_step(rw_world *world, float delta) {
     if (!world || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -941,17 +1029,23 @@ int32_t rw_world_step(rw_world *world, float delta) {
         if ((u->flags & (RW_UNIT_DEAD | RW_UNIT_TRANSPORTED)) || !(u->flags & RW_UNIT_ACTIVE)) continue;
         if (entry->incoming && entry->incoming->job->timing.readable) {
             entry->route = entry->incoming;
+            entry->route_index = entry->route_cleared = 0;
             entry->incoming = NULL;
             if (entry->route->count == 1)
                 entry->single_node_count = entry->single_node_count == 127 ? -128 : entry->single_node_count+1;
             world->queue[received++] = world->order[i];
         }
         int32_t result;
+        if (entry->driving) {
+            if (u->motion.turn_lock > 0.0f) u->motion.turn_lock = rw_approach_zero(u->motion.turn_lock,delta);
+            result = drive_route(world,entry,tick,delta);
+            if (result != RW_OK) return result;
+        }
         if (u->flags & RW_UNIT_CAN_MOVE) {
             int attached = (u->flags & RW_UNIT_ATTACHED) != 0;
             rw_vec2 candidate = {u->motion.x, u->motion.y};
             result = rw_motion_integrate(&u->motion, delta,
-                                         attached || world->terrain_enabled ? &candidate : NULL);
+                                         attached || world->terrain_enabled ? &candidate : NULL, !entry->driving);
             if (result != RW_OK) return result;
             if (world->terrain_enabled && !attached && u->motion.moved) {
                 int32_t type = entry->terrain.movement_type;
@@ -961,7 +1055,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
                 if (result != RW_OK) return result;
             }
         } else {
-            if (u->motion.turn_lock > 0.0f)
+            if (!entry->driving && u->motion.turn_lock > 0.0f)
                 u->motion.turn_lock = rw_approach_zero(u->motion.turn_lock, delta);
             if (u->motion.push_x != 0.0f || u->motion.push_y != 0.0f) {
                 u->motion.push_x = u->motion.push_y = 0.0f;
@@ -978,11 +1072,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
         free_route(world->pending.entries[slot].route);
         rw_world_entry *entry = &world->current.entries[slot];
         rw_unit_route *route = entry->route;
-        if (route->count && !route->truncated) {
-            rw_grid_point last = route->job->points[route->count-1];
-            rw_grid_point goal = rw_terrain_grid(&world->config,entry->path_target,0);
-            if (last.x == goal.x && last.y == goal.y) route->points[route->count-1] = entry->path_target;
-        }
+        if (route->count) route->points[route->count-1] = route_point(world,entry,route->count-1);
         rw_path_job_destroy(route->job);
         route->job = NULL;
     }

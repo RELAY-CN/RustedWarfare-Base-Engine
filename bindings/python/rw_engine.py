@@ -29,6 +29,11 @@ class Vec2(C.Structure):
     _fields_ = [("x", C.c_float), ("y", C.c_float)]
 
 
+class DriveInput(C.Structure):
+    _fields_ = [("target", Vec2), ("reverse_speed", C.c_float), ("bearing_y_scale", C.c_float),
+                ("remaining_nodes", C.c_uint32), ("formation_size", C.c_uint32), ("flags", C.c_uint32)]
+
+
 def load(path):
     lib = C.CDLL(str(Path(path).resolve()))
     for name in ("rw_abi_version", "rw_motion_size", "rw_body_size"):
@@ -56,6 +61,8 @@ def load(path):
     lib.rw_motion_turn.argtypes = [C.POINTER(Motion), C.c_float, C.c_float, C.c_uint32,
                                  C.c_uint32, C.POINTER(C.c_float), C.POINTER(C.c_uint32)]
     lib.rw_motion_turn.restype = C.c_int32
+    lib.rw_motion_drive.argtypes = [C.POINTER(Motion), C.POINTER(DriveInput), C.c_float, C.POINTER(C.c_uint32)]
+    lib.rw_motion_drive.restype = C.c_int32
     lib.rw_collision_pair.argtypes = [C.POINTER(Body), C.POINTER(Body), C.c_float, C.c_int32]
     lib.rw_collision_pair.restype = C.c_int32
     lib.rw_collision_collect.argtypes = [C.POINTER(Neighbors), C.POINTER(Body),

@@ -67,7 +67,7 @@ Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，�
 
 同一脚本也运行三个 `world` 示例：创建 C 世界、加入两个单位、推进 120 步并读取位置、推开量、候选数及计时状态。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
 
-三个世界示例都支持 `--route`。碰撞模拟后，在同一世界添加一个阻挡格，给第一个单位提交锁步路径，并读取单位接收到的四个绕行航点。单独运行 Python 示例可用 `python examples/python/world.py build/rw_engine.dll --route`。这些航点供后续移动命令使用，当前运动仍由单位的朝向与油门驱动。
+三个世界示例都支持 `--route`。碰撞模拟后，在同一世界添加一个阻挡格，给第一个单位提交锁步路径，并读取单位接收到的四个绕行航点。随后开启 C 航点驾驶，再推进 120 帧，输出最终坐标的 binary32 位模式及剩余航点数。单独运行 Python 示例可用 `python examples/python/world.py build/rw_engine.dll --route`。
 
 ## C 调用
 

@@ -17,7 +17,7 @@ from reference_cases import math_boundaries, motion_boundaries, collision_bounda
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bindings/python"))
-from rw_engine import Body, Motion, Neighbors, Vec2, load
+from rw_engine import Body, DriveInput, Motion, Neighbors, Vec2, load
 from build import library_path
 
 
@@ -204,6 +204,27 @@ def unit_cases(lib, rng, samples, apk, trajectory_steps):
                 b.x, b.y, b.push_x, b.push_y = m.x, m.y, m.push_x, m.push_y
                 state += words(m) + words(neighbors)
             emit(state,"scene",step)
+    # 单独的随机流使新增驾驶用例不改变既有数学、碰撞或连续帧夹具。
+    drive_rng = random.Random(rng.getrandbits(64))
+    distances = (0,3,4,7,9,13,15,16,18,19,20,30,50,60,80,130,200,500)
+    for i in range(max(samples,512)):
+        s = random_motion(drive_rng)
+        dx = drive_rng.choice(distances) * drive_rng.choice((-1,1))
+        dy = drive_rng.choice((0.,0.,-0.03125,1.25))
+        flags = i % 128
+        if apk: flags &= ~16
+        s.heading = drive_rng.choice((0,90,180,s.heading))
+        s.speed = drive_rng.choice((0.9,1,1.1,5,6))
+        s.turn_speed = drive_rng.choice((1.1,1.4,2,3))
+        s.deceleration = drive_rng.choice((0.125,0.13,0.15,0.5))
+        drive = DriveInput(Vec2(s.x+dx,s.y+dy),drive_rng.choice((0.4,0.6,0.7,0.87,0.95,1)),
+                           drive_rng.choice((1,0.5,2)),drive_rng.choice((0,1,2,4,9,10)),
+                           drive_rng.choice((0,1,2)),flags)
+        delta = drive_rng.choice((0.,0.25,1.,2.))
+        lines.append("drive " + hexwords(words(s)+words(drive)+[bits(delta)]))
+        reached = C.c_uint32()
+        require(lib.rw_motion_drive(C.byref(s),C.byref(drive),delta,C.byref(reached)))
+        emit(words(s)+[reached.value],"drive")
     return lines, expected, groups, origins
 
 

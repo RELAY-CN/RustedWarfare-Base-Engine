@@ -89,6 +89,12 @@ RW_API int32_t rw_world_queue_unit_path(rw_world *world, uint32_t id, rw_vec2 ta
 /* 单位独立规划：飞行及建筑脱困、直线代价检查、必要时提交逐格请求。 */
 RW_API int32_t rw_world_plan_unit_path(rw_world *world, uint32_t id, rw_vec2 target,
                                        const rw_unit_path_options *options);
+/* 让单位自动跟随已经规划的航点。传 NULL 将运动控制交回宿主。 */
+typedef struct rw_route_driver {
+    float reverse_speed, bearing_y_scale;
+    uint32_t align_first;
+} rw_route_driver;
+RW_API int32_t rw_world_set_route_driver(rw_world *world, uint32_t id, const rw_route_driver *driver);
 /* 容量不足时只写 state，count 表示当前可用航点数。 */
 RW_API int32_t rw_world_get_unit_path(const rw_world *world, uint32_t id, rw_unit_path_state *state,
                                       rw_vec2 *points, uint32_t capacity);

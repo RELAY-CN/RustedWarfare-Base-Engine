@@ -209,6 +209,21 @@ static int unit_paths(void) {
     CHECK(rw_world_step(w,12) == RW_OK && rw_world_step(w,0) == RW_OK && rw_world_step(w,0) == RW_OK);
     CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && !state.pending && state.single_node_count == 1);
     CHECK(points[0].x == adjusted.x && points[0].y == adjusted.y && state.target.x == adjusted.x);
+    /* 接收的末点恰在当前位置。后一个单位更新失败时，消费、驾驶计时与精确末点一起回滚。 */
+    rw_route_driver driver = {.bearing_y_scale=1};
+    options.flags = 0;
+    target = (rw_vec2){1.25f,1.5f};
+    CHECK(rw_world_set_route_driver(w,1,&driver) == RW_OK);
+    CHECK(rw_world_queue_unit_path(w,1,target,&options) == RW_OK);
+    u.id = 3;
+    CHECK(rw_world_add(w,&u) == RW_OK && rw_world_set_terrain_state(w,3,&water) == RW_OK);
+    CHECK(rw_world_step(w,1) == RW_NOT_FOUND);
+    CHECK(rw_world_get_unit_path(w,1,&state,points,1) == RW_OK && state.pending && state.count == 1);
+    CHECK(points[0].x == adjusted.x && points[0].y == adjusted.y && state.single_node_count == 0);
+    CHECK(rw_world_remove(w,3) == RW_OK && rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,NULL,0) == RW_OK && !state.pending && !state.count);
+    CHECK(state.single_node_count == 1 && rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&state,NULL,0) == RW_OK && state.single_node_count == 1);
     CHECK(rw_world_remove(w,1) == RW_OK);
     rw_world_destroy(w);
     return 0;
