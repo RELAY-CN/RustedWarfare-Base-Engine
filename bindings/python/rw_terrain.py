@@ -46,6 +46,7 @@ class TerrainState(C.Structure):
                 ("blocked_time", C.c_float), ("clear_steps", C.c_int32)]
 
 PATH_LOCKSTEP, PATH_LOW_PRIORITY, PATH_URGENT_REFRESH = 1, 2, 4
+COMMAND_APPEND, COMMAND_MERGE_TAIL, COMMAND_LOOSE = 1, 2, 4
 
 
 class PathTiming(C.Structure):
@@ -73,6 +74,13 @@ class MoveStatus(C.Structure):
                 ("near_time",C.c_float),("replan_delay",C.c_float)]
 
 
+class FormationState(C.Structure):
+    _fields_ = [("group_id", C.c_uint32), ("preferred_leader", C.c_uint32), ("slot_pending", C.c_uint32),
+                ("size", C.c_int32), ("updated_ms", C.c_int32), ("offset", Vec2),
+                ("direction", C.c_float), ("distance_sq", C.c_float),
+                ("follow_lag", C.c_float), ("follow_idle", C.c_float), ("last_node_age", C.c_float)]
+
+
 def load(path):
     lib = load_world(path)
     for name, args in {
@@ -82,8 +90,12 @@ def load(path):
         "plan_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
         "set_route_driver": [C.c_uint32, C.POINTER(RouteDriver)],
         "queue_move": [C.c_uint32, C.POINTER(MoveOrder)],
+        "command_move": [C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(MoveOrder), C.c_uint32],
+        "get_queued_move": [C.c_uint32, C.c_uint32, C.POINTER(MoveOrder)],
         "clear_moves": [C.c_uint32],
         "get_move": [C.c_uint32, C.POINTER(MoveStatus)],
+        "form_moves": [C.POINTER(C.c_uint32), C.c_uint32, C.c_uint32],
+        "get_formation": [C.c_uint32, C.POINTER(FormationState)],
         "get_unit_path": [C.c_uint32, C.POINTER(UnitPathState), C.POINTER(Vec2), C.c_uint32],
         "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,

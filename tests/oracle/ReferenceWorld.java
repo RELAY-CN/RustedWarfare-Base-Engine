@@ -8,6 +8,7 @@ import java.util.*;
 /** 直接运行原版空间索引及全局碰撞调度；这里只装载、读取状态，不重写算法。 */
 public final class ReferenceWorld {
     final ReferenceUnits ref;
+    final Path referenceJar;
     final Map<Integer,Object> objects = new HashMap<>();
     final Map<Integer,Object> teams = new HashMap<>();
     final IdentityHashMap<Object,Integer> ids = new IdentityHashMap<>();
@@ -17,6 +18,7 @@ public final class ReferenceWorld {
     Object index;
     Object pathEngine;
     Object solver;
+    Object formations;
     Method trace;
     Object[] moveTypes;
     int time, tick;
@@ -39,6 +41,7 @@ public final class ReferenceWorld {
 
     @SuppressWarnings("unchecked")
     ReferenceWorld(boolean apk,Path jar) throws Exception {
+        referenceJar=jar;
         ref = new ReferenceUnits(apk, jar);
         units = (List<Object>)ReferenceUnits.field(ref.unitBase,apk ? "bG" : "bE").get(null);
         dispatch = ref.orderable.getDeclaredMethod("g",float.class);
@@ -63,6 +66,7 @@ public final class ReferenceWorld {
         set(ref.engine,"bx",tick);
         pathEngine=null;
         solver=null;
+        formations=null;
     }
 
     void layer(int type, int[] cells) throws Exception {
@@ -225,9 +229,9 @@ public final class ReferenceWorld {
         out.println();
     }
 
-    void allocate(int[] v) throws Exception {
+    void allocate(int[] v, boolean driver) throws Exception {
         int flags=v[34], id=v[25];
-        Class<?> type=(flags&1)!=0 ? ref.mobileFixture : (flags&2)!=0 ? ref.staticFixture : ref.baseFixture;
+        Class<?> type=driver ? ref.driveFixture : (flags&1)!=0 ? ref.mobileFixture : (flags&2)!=0 ? ref.staticFixture : ref.baseFixture;
         Object u=ReferenceUnits.UNSAFE.allocateInstance(type);
         if (objects.putIfAbsent(id,u)!=null) throw new IllegalArgumentException("Duplicate ID");
         ids.put(u,id); units.add(u);
@@ -314,13 +318,82 @@ public final class ReferenceWorld {
         out.println();
     }
 
+    void form(Scanner in,PrintWriter out) throws Exception {
+        boolean loose=in.nextInt()!=0;
+        int count=in.nextInt();
+        if (formations==null) {
+            formations=Class.forName(ref.prefix+"gameFramework."+(ref.apk ? "al":"aa")).getConstructor().newInstance();
+            set(formations,"a",1);
+        }
+        Object group=formations.getClass().getMethod(ref.apk ? "a":"b").invoke(formations);
+        set(group,"f",loose);
+        for (int i=0;i<count;++i) {
+            Object unit=reference(in.nextInt());
+            Object order=Array.get(get(unit,ref.apk ? "Q":"g"),0);
+            set(order,"i",group);
+        }
+        set(ref.engine,"by",time);
+        group.getClass().getMethod(ref.apk ? "b":"c").invoke(group);
+        for (Object unit:units) {
+            ReferenceUnits.bits(out,id(get(unit,"ad")));
+            ReferenceUnits.bits(out,raw(get(unit,"ae")));
+            String fields=ref.apk ? "ae ah al aj ap am an ao aq d e Z" : "ac af aj ah an ak al am ao d e X";
+            for (String name:fields.split(" ")) ReferenceUnits.bits(out,raw(ReferenceUnits.get(unit,name)));
+        }
+        out.println();
+    }
+
+    @SuppressWarnings("unchecked")
+    void command(Scanner in) throws Exception {
+        int flags=in.nextInt(), count=in.nextInt();
+        int[] target=ReferenceUnits.read(in,2);
+        int pathFlags=in.nextInt();
+        prepareSolver(true);
+        set(get(ref.engine,ref.apk ? "bU":"bX"),ref.apk ? "C":"B",pathFlags!=0);
+        if (formations==null) {
+            formations=Class.forName(ref.prefix+"gameFramework."+(ref.apk ? "al":"aa")).getConstructor().newInstance();
+            set(formations,"a",1);
+        }
+        set(ref.engine,ref.apk ? "bS":"bV",formations);
+        Class<?> commandClass=Class.forName(ref.prefix+"gameFramework.e");
+        ReferenceMath.verifySource(commandClass,referenceJar);
+        Object command=commandClass.getConstructors()[0].newInstance(new Object[]{null});
+        commandClass.getMethod("a",float.class,float.class).invoke(command,
+            Float.intBitsToFloat(target[0]),Float.intBitsToFloat(target[1]));
+        set(command,"e",(flags&1)!=0); set(command,"h",(flags&2)!=0);
+        set(get(command,"j"),"j",(flags&4)!=0);
+        List<Object> selected=(List<Object>)get(command,ref.apk ? "w":"v");
+        for (int i=0;i<count;++i) {
+            Object unit=reference(in.nextInt());
+            selected.add(unit);
+            for (String field:new String[]{ref.apk ? "Q":"g",ref.apk ? "ax":"av"})
+                if (get(unit,field)==null)
+                    set(unit,field,Array.newInstance(ReferenceUnits.field(ref.orderable,field).getType().getComponentType(),
+                        field.equals(ref.apk ? "Q":"g") ? 30 : 120));
+            if (!ref.apk) set(unit,"skipOrders",false);
+        }
+        set(ref.engine,"by",time);
+        commandClass.getMethod(ref.apk ? "h":"k").invoke(command);
+    }
+
     void run(Path input,Path output) throws Throwable {
         try (var in=new Scanner(input); var out=new PrintWriter(output.toFile(),StandardCharsets.UTF_8)) {
             while (in.hasNext()) {
                 String operation=in.next();
                 switch (operation) {
+                    case "command" -> command(in);
+                    case "form" -> form(in,out);
                     case "path", "schedule" -> path(in,out,operation.equals("schedule"));
                     case "route", "plan" -> route(in,out,operation.equals("plan"));
+                    case "clear" -> ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(reference(in.nextInt()));
+                    case "driver" -> {
+                        Object u=reference(in.nextInt());
+                        int[] v=ReferenceUnits.read(in,3);
+                        set(u,"reverseSpeed",Float.intBitsToFloat(v[0]));
+                        set(u,"bearingScale",Float.intBitsToFloat(v[1]));
+                        if (!ref.apk) set(u,"alignFirst",v[2]!=0);
+                        else if (v[2]!=0) throw new IllegalArgumentException("APK first-node alignment is inlined");
+                    }
                     case "follow", "move" -> {
                         Object unit = reference(in.nextInt());
                         String queue=ref.apk ? "Q" : "g";
@@ -341,16 +414,18 @@ public final class ReferenceWorld {
                             x,y);
                         if (!ref.apk) set(unit,"skipOrders",false);
                     }
-                    case "travel", "orders" -> {
-                        float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
-                        advance(delta,true);
-                        pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
+                    case "travel", "orders", "march", "inspect" -> {
+                        if (!operation.equals("inspect")) {
+                            float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+                            advance(delta,true);
+                            pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
+                        }
                         for (Object unit:units) {
                             for (String field:ref.motionFields) ReferenceUnits.bits(out,ReferenceUnits.get(unit,field));
                             for (Object value:new Object[]{get(unit,"cK"),get(unit,"W"),get(unit,ref.apk ? "ay":"aw"),
                                     get(unit,ref.apk ? "aW":"aU")!=null,id(get(unit,"Z")),get(unit,"aa")})
                                 ReferenceUnits.bits(out,raw(value));
-                            if (operation.equals("orders")) {
+                            if (!operation.equals("travel")) {
                                 int count=((Number)get(unit,ref.apk ? "O":"f")).intValue();
                                 Object command=count==0 ? null : Array.get(get(unit,ref.apk ? "Q":"g"),0);
                                 for (String coord:new String[]{"e","f"}) ReferenceUnits.bits(out,command==null ? 0f : get(command,coord));
@@ -364,14 +439,28 @@ public final class ReferenceWorld {
                                     Object node=Array.get(get(unit,ref.apk ? "ax":"av"),i);
                                     ReferenceUnits.bits(out,get(node,"a")); ReferenceUnits.bits(out,get(node,"b"));
                                 }
+                                if (operation.equals("march") || operation.equals("inspect")) {
+                                    ReferenceUnits.bits(out,id(get(unit,"ad")));
+                                    ReferenceUnits.bits(out,raw(get(unit,"ae")));
+                                    ReferenceUnits.bits(out,get(unit,"c"));
+                                    String fields=ref.apk ? "ae ah al aj ap am an ao aq d e Z" : "ac af aj ah an ak al am ao d e X";
+                                    for (String name:fields.split(" ")) ReferenceUnits.bits(out,raw(ReferenceUnits.get(unit,name)));
+                                }
+                                if (operation.equals("inspect")) {
+                                    for (int i=0;i<count;++i) {
+                                        Object queued=Array.get(get(unit,ref.apk ? "Q":"g"),i);
+                                        ReferenceUnits.bits(out,get(queued,"e"));
+                                        ReferenceUnits.bits(out,get(queued,"f"));
+                                    }
+                                }
                             }
                         }
                         out.println();
                     }
                     case "new" -> create(ReferenceUnits.read(in,7));
-                    case "add" -> {
+                    case "add", "add_drivers" -> {
                         int n=in.nextInt(); int[][] values=new int[n][];
-                        for (int j=0;j<n;++j) { values[j]=ReferenceUnits.read(in,38); allocate(values[j]); }
+                        for (int j=0;j<n;++j) { values[j]=ReferenceUnits.read(in,38); allocate(values[j],operation.equals("add_drivers")); }
                         for (int[] value:values) load(value);
                     }
                     case "set" -> load(ReferenceUnits.read(in,38));
@@ -402,8 +491,14 @@ public final class ReferenceWorld {
                         ReferenceUnits.bits(out,point == null ? 0 : get(point,"b"));
                         out.println();
                     }
-                    case "remove" -> {
+                    case "remove", "despawn" -> {
                         Object u=reference(ReferenceUnits.read(in,1)[0]);
+                        if (operation.equals("despawn")) {
+                            ref.orderable.getMethod(ref.apk ? "at":"az").invoke(u);
+                            Method release = ref.orderable.getDeclaredMethod(ref.apk ? "dg":"aI");
+                            release.setAccessible(true);
+                            release.invoke(u);
+                        }
                         set(u,"bV",true);
                         index.getClass().getMethod("a",ref.unitBase).invoke(index,u);
                         if (!units.remove(u)) throw new IllegalArgumentException("Unit already removed");

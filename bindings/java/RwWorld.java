@@ -12,6 +12,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
     public static final int MOVE_LAND=1, PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
+    public static final int COMMAND_APPEND=1, COMMAND_MERGE_TAIL=2, COMMAND_LOOSE=4;
     public static final MemoryLayout TILE_COST=MemoryLayout.sequenceLayout(4,JAVA_BYTE);
     public static final MemoryLayout VEC2=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT);
     public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
@@ -19,14 +20,16 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout ROUTE_DRIVER=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout MOVE_ORDER=MemoryLayout.structLayout(VEC2,JAVA_INT);
     public static final MemoryLayout MOVE_STATUS=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
+    public static final MemoryLayout FORMATION=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,VEC2,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
     public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
-        ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
+        ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,LEADER_ID=28,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
+    public static final int FORMATION_SIZE=3;
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
-    private final MethodHandle queueMove,clearMoves,getMove;
+    private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -66,8 +69,12 @@ public final class RwWorld implements AutoCloseable {
             getUnitPath=bind("rw_world_get_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             setRouteDriver=bind("rw_world_set_route_driver",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             queueMove=bind("rw_world_queue_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            commandMove=bind("rw_world_command_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getQueuedMove=bind("rw_world_get_queued_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
             clearMoves=bind("rw_world_clear_moves",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             getMove=bind("rw_world_get_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            formMoves=bind("rw_world_form_moves",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,JAVA_INT,JAVA_INT));
+            getFormation=bind("rw_world_get_formation",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -107,6 +114,20 @@ public final class RwWorld implements AutoCloseable {
         check((int)queueMove.invokeExact(handle(),id,sized(order,MOVE_ORDER.byteSize())));
     }
     public void clearMoves(int id) throws Throwable { check((int)clearMoves.invokeExact(handle(),id)); }
+    public void commandMove(MemorySegment ids,MemorySegment order,int flags) throws Throwable {
+        if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial unit ID");
+        check((int)commandMove.invokeExact(handle(),ids,Math.toIntExact(ids.byteSize()/4),sized(order,MOVE_ORDER.byteSize()),flags));
+    }
+    public void getQueuedMove(int id,int index,MemorySegment order) throws Throwable {
+        check((int)getQueuedMove.invokeExact(handle(),id,index,sized(order,MOVE_ORDER.byteSize())));
+    }
+    public void formMoves(MemorySegment ids,boolean loose) throws Throwable {
+        if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial unit ID");
+        check((int)formMoves.invokeExact(handle(),ids,Math.toIntExact(ids.byteSize()/4),loose ? 1 : 0));
+    }
+    public void getFormation(int id,MemorySegment state) throws Throwable {
+        check((int)getFormation.invokeExact(handle(),id,sized(state,FORMATION.byteSize())));
+    }
     public void getMove(int id,MemorySegment status) throws Throwable {
         check((int)getMove.invokeExact(handle(),id,sized(status,MOVE_STATUS.byteSize())));
     }

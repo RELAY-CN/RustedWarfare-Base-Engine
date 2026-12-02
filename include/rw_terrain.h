@@ -107,6 +107,23 @@ typedef struct rw_move_status {
 RW_API int32_t rw_world_queue_move(rw_world *world, uint32_t id, const rw_move_order *order);
 RW_API int32_t rw_world_get_move(const rw_world *world, uint32_t id, rw_move_status *status);
 RW_API int32_t rw_world_clear_moves(rw_world *world, uint32_t id);
+enum rw_move_command_flags { RW_COMMAND_APPEND=1, RW_COMMAND_MERGE_TAIL=2, RW_COMMAND_LOOSE=4 };
+/* 批量普通移动：默认替换；追加可合并每轴相差不超过 3 的队尾。按 ids 顺序发令，
+ * 按世界顺序编队；满队单位忽略新增订单。参数/分配错误时整批保持原状。 */
+RW_API int32_t rw_world_command_move(rw_world *world, const uint32_t *ids, uint32_t count,
+                                      const rw_move_order *order, uint32_t flags);
+/* index 从当前命令的 0 起计；超出有效队列返回 RW_NOT_FOUND，保留输出。 */
+RW_API int32_t rw_world_get_queued_move(const rw_world *world, uint32_t id, uint32_t index, rw_move_order *order);
+typedef struct rw_formation_state {
+    uint32_t group_id, preferred_leader, slot_pending;
+    int32_t size, updated_ms;
+    rw_vec2 offset;
+    float direction, distance_sq;
+    float follow_lag, follow_idle, last_node_age;
+} rw_formation_state;
+/* 将这些单位当前的移动订单编成一组。按世界创建顺序决定等距时的优先级。 */
+RW_API int32_t rw_world_form_moves(rw_world *world, const uint32_t *ids, uint32_t count, uint32_t loose);
+RW_API int32_t rw_world_get_formation(const rw_world *world, uint32_t id, rw_formation_state *state);
 /* 容量不足时只写 state，count 表示当前可用航点数。 */
 RW_API int32_t rw_world_get_unit_path(const rw_world *world, uint32_t id, rw_unit_path_state *state,
                                       rw_vec2 *points, uint32_t capacity);
