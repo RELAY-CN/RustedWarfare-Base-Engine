@@ -21,7 +21,9 @@ enum rw_unit_flags {
     RW_UNIT_DEAD = 1u << 7,
     RW_UNIT_MOVING = 1u << 8,
     RW_UNIT_ATTACHED = 1u << 9,
-    RW_UNIT_ACTIVE = 1u << 10
+    RW_UNIT_ACTIVE = 1u << 10,
+    /* 新建可下令单位首次有效更新时刷新所在格；载入旧单位按保存状态设置。 */
+    RW_UNIT_REFRESH_POSITION = 1u << 11
 };
 
 typedef struct rw_world_config {

@@ -59,6 +59,17 @@ public final class World {
                     world.get(1,unit,arena.allocate(RwWorld.COLLISION));
                     world.getUnitPath(1,state,points);
                     System.out.printf("%08x %08x %08x%n",RwWorld.word(unit,RwWorld.X),RwWorld.word(unit,RwWorld.Y),RwWorld.word(state,4));
+                    var move=arena.allocate(RwWorld.MOVE_ORDER);
+                    RwWorld.putInt(move,2,RwWorld.PATH_LOCKSTEP);
+                    for (float[] xy:new float[][]{{180,210},{120,200}}) {
+                        RwWorld.putFloat(move,0,xy[0]); RwWorld.putFloat(move,1,xy[1]);
+                        world.queueMove(1,move);
+                    }
+                    for (int i=0;i<240;++i) world.step(1f);
+                    var status=arena.allocate(RwWorld.MOVE_STATUS);
+                    world.getMove(1,status);
+                    world.get(1,unit,arena.allocate(RwWorld.COLLISION));
+                    System.out.printf("%08x %08x %08x%n",RwWorld.word(unit,RwWorld.X),RwWorld.word(unit,RwWorld.Y),RwWorld.word(status,2));
                 }
             }
         }

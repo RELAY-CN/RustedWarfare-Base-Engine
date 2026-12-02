@@ -229,6 +229,46 @@ static int unit_paths(void) {
     return 0;
 }
 
+static int move_orders(void) {
+    rw_world_config cfg = {.capacity=2,.map_width=10,.map_height=4,.tile_width=20,.tile_height=20};
+    rw_world *w = NULL;
+    rw_tile_cost layer[40] = {{0}}, snapshot[40];
+    layer[4*4].terrain = -1;
+    layer[5*4].object = 7;
+    rw_unit_state u = {.id=1,.mass=1,.flags=RW_UNIT_ORDERABLE|RW_UNIT_CAN_MOVE|RW_UNIT_ACTIVE|RW_UNIT_REFRESH_POSITION,
+                       .motion={.x=10,.y=10,.speed=2,.turn_speed=5,.acceleration=.1f,.deceleration=.2f,.y_scale=1}};
+    rw_move_order move = {.target={181,10},.path_flags=RW_PATH_LOCKSTEP};
+    rw_move_status status;
+    rw_unit_path_state path;
+    CHECK(rw_world_create(&cfg,&w) == RW_OK && rw_world_set_cost_layer(w,RW_MOVE_LAND,layer,40) == RW_OK);
+    CHECK(rw_world_add(w,&u) == RW_OK && rw_world_queue_move(w,1,&move) == RW_OK);
+    u.id=2; u.motion.push_x=1;
+    CHECK(rw_world_add(w,&u) == RW_OK);
+    rw_terrain_state water = {.movement_type=RW_MOVE_WATER};
+    CHECK(rw_world_set_terrain_state(w,2,&water) == RW_OK);
+    /* 第一单位已提交绕行并刷新占位，第二单位失败。两个操作和已消费的首次更新标记应同时还原。 */
+    for (int i=0;i<2;++i) {
+        CHECK(rw_world_step(w,1) == RW_NOT_FOUND);
+        CHECK(rw_world_get_move(w,1,&status) == RW_OK && status.count == 1 && status.elapsed == 0 && status.replan_delay == 0);
+        CHECK(rw_world_get_unit_path(w,1,&path,NULL,0) == RW_OK && !path.pending && !path.count);
+        CHECK(rw_world_get_cost_layer(w,RW_MOVE_LAND,snapshot,40) == RW_OK && !memcmp(layer,snapshot,sizeof(layer)));
+    }
+    CHECK(rw_world_remove(w,2) == RW_OK && rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_get_unit_path(w,1,&path,NULL,0) == RW_OK && path.pending);
+    rw_collision_state collision;
+    CHECK(rw_world_get(w,1,&u,&collision) == RW_OK && u.motion.moved && !(u.flags & RW_UNIT_REFRESH_POSITION));
+    CHECK(rw_world_get_cost_layer(w,RW_MOVE_LAND,snapshot,40) == RW_OK && snapshot[5*4].object == 0);
+    for (unsigned i=1;i<RW_MOVE_QUEUE_CAPACITY;++i) CHECK(rw_world_queue_move(w,1,&move) == RW_OK);
+    CHECK(rw_world_queue_move(w,1,&move) == RW_CAPACITY);
+    CHECK(rw_world_get_move(w,1,&status) == RW_OK && status.count == RW_MOVE_QUEUE_CAPACITY && status.elapsed == 1);
+    CHECK(rw_world_clear_moves(w,1) == RW_OK);
+    CHECK(rw_world_get_move(w,1,&status) == RW_OK && !status.count && !status.elapsed && !status.replan_delay);
+    for (int i=0;i<60;++i) CHECK(rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_get(w,1,&u,&collision) == RW_OK && u.motion.x == 10 && u.motion.y == 10);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int terrain_groups(void) {
     /* 棋盘上相邻对角不能连通，最后一个可用 short 编号之后保留原版的零尾部。 */
     enum { side=256, count=side*side };
@@ -262,6 +302,7 @@ int main(void) {
     CHECK(synchronous_path() == 0);
     CHECK(scheduled_paths() == 0);
     CHECK(unit_paths() == 0);
+    CHECK(move_orders() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

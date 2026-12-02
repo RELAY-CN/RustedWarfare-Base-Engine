@@ -95,6 +95,18 @@ typedef struct rw_route_driver {
     uint32_t align_first;
 } rw_route_driver;
 RW_API int32_t rw_world_set_route_driver(rw_world *world, uint32_t id, const rw_route_driver *driver);
+
+#define RW_MOVE_QUEUE_CAPACITY 29u
+typedef struct rw_move_order { rw_vec2 target; uint32_t path_flags; } rw_move_order;
+typedef struct rw_move_status {
+    rw_vec2 target;
+    uint32_t count;
+    float elapsed, near_time, replan_delay;
+} rw_move_status;
+/* 追加普通移动命令，在单位的有效更新阶段处理；path_flags 可选 RW_PATH_LOCKSTEP。 */
+RW_API int32_t rw_world_queue_move(rw_world *world, uint32_t id, const rw_move_order *order);
+RW_API int32_t rw_world_get_move(const rw_world *world, uint32_t id, rw_move_status *status);
+RW_API int32_t rw_world_clear_moves(rw_world *world, uint32_t id);
 /* 容量不足时只写 state，count 表示当前可用航点数。 */
 RW_API int32_t rw_world_get_unit_path(const rw_world *world, uint32_t id, rw_unit_path_state *state,
                                       rw_vec2 *points, uint32_t capacity);

@@ -17,6 +17,7 @@ class UnitFlags(IntFlag):
     MOVING = 1 << 8
     ATTACHED = 1 << 9
     ACTIVE = 1 << 10
+    REFRESH_POSITION = 1 << 11
 
 
 class WorldConfig(C.Structure):
