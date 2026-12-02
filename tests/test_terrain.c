@@ -295,6 +295,101 @@ static int terrain_groups(void) {
     return 0;
 }
 
+static int formation_rollback(void) {
+    rw_world_config cfg = {.capacity=3,.map_width=12,.map_height=8,.tile_width=20,.tile_height=20};
+    rw_tile_cost land[96] = {{0}};
+    for (unsigned i=0; i<96; ++i) land[i].clearance = 4;
+    rw_world *w = NULL;
+    CHECK(rw_world_create(&cfg,&w) == RW_OK);
+    CHECK(rw_world_set_cost_layer(w,RW_MOVE_LAND,land,96) == RW_OK);
+    rw_unit_state unit = {.mass=100,.radius=7,.flags=RW_UNIT_MOBILE|RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE|RW_UNIT_CAN_MOVE,
+        .motion={.x=50,.y=70,.speed=1,.y_scale=1,.turn_speed=4,.acceleration=.12f}};
+    rw_move_order order = {{210,90},RW_PATH_LOCKSTEP};
+    uint32_t ids[] = {1,2};
+    for (uint32_t id=1; id<=3; ++id) {
+        unit.id = id;
+        unit.motion.x += 22;
+        unit.motion.push_x = id == 3 ? 1.0f : 0.0f;
+        CHECK(rw_world_add(w,&unit) == RW_OK);
+        if (id <= 2) CHECK(rw_world_queue_move(w,id,&order) == RW_OK);
+    }
+    CHECK(rw_world_form_moves(w,(uint32_t[]){1,1},2,0) == RW_INVALID);
+    CHECK(rw_world_form_moves(w,ids,2,0) == RW_OK);
+    rw_terrain_state water = {.movement_type=RW_MOVE_WATER};
+    CHECK(rw_world_set_terrain_state(w,3,&water) == RW_OK);
+    rw_formation_state formation[2], after;
+    rw_unit_state units[2], actual;
+    rw_collision_state collision;
+    for (unsigned i=0; i<2; ++i) {
+        CHECK(rw_world_get_formation(w,ids[i],&formation[i]) == RW_OK && formation[i].group_id == 1);
+        CHECK(rw_world_get(w,ids[i],&units[i],&collision) == RW_OK);
+    }
+    for (int attempt=0; attempt<2; ++attempt) {
+        CHECK(rw_world_step(w,1) == RW_NOT_FOUND);
+        for (unsigned i=0; i<2; ++i) {
+            rw_move_status move;
+            CHECK(rw_world_get_formation(w,ids[i],&after) == RW_OK && !memcmp(&after,&formation[i],sizeof(after)));
+            CHECK(rw_world_get(w,ids[i],&actual,&collision) == RW_OK && !memcmp(&actual,&units[i],sizeof(actual)));
+            CHECK(rw_world_get_move(w,ids[i],&move) == RW_OK && move.count == 1 && move.elapsed == 0);
+        }
+    }
+    CHECK(rw_world_remove(w,3) == RW_OK && rw_world_step(w,1) == RW_OK);
+    CHECK(rw_world_remove(w,2) == RW_OK);
+    CHECK(rw_world_get(w,1,&actual,&collision) == RW_OK && actual.leader_id == 0 && actual.leader_priority);
+    CHECK(rw_world_get_formation(w,1,&after) == RW_OK && after.size == 1);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int move_commands(void) {
+    rw_world_config cfg = {.capacity=3,.map_width=32,.map_height=32,.tile_width=20,.tile_height=20};
+    rw_world *w = NULL;
+    CHECK(rw_world_create(&cfg,&w) == RW_OK);
+    rw_tile_cost land[1024] = {{0}};
+    for (unsigned i=0; i<1024; ++i) land[i].clearance = 4;
+    CHECK(RW_OK == rw_world_set_cost_layer(w,RW_MOVE_LAND,land,1024));
+    rw_unit_state unit = {.mass=100,.radius=7,.flags=RW_UNIT_MOBILE|RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE|RW_UNIT_CAN_MOVE,
+        .motion={.x=50,.y=70,.speed=1,.y_scale=1,.turn_speed=4}};
+    uint32_t ids[] = {1,2,3};
+    for (uint32_t id=1; id<=3; ++id) {
+        unit.id = id;
+        unit.motion.x += 22;
+        CHECK(RW_OK == rw_world_add(w,&unit));
+    }
+    rw_move_order order = {{410,390},0};
+    CHECK(RW_NOT_FOUND == rw_world_command_move(w,(uint32_t[]){1,9},2,&order,0));
+    CHECK(RW_INVALID == rw_world_command_move(w,(uint32_t[]){1,1},2,&order,0));
+    CHECK(RW_INVALID == rw_world_command_move(w,ids,3,&order,8));
+    CHECK(RW_OK == rw_world_command_move(w,ids,3,&order,0));
+    rw_formation_state group;
+    CHECK(RW_OK == rw_world_get_formation(w,1,&group) && group.group_id == 1 && group.size == 3);
+    CHECK(RW_OK == rw_world_step(w,1));
+    rw_move_status before, after;
+    CHECK(RW_OK == rw_world_get_move(w,1,&before) && before.elapsed == 1);
+    order.target.x += 3;
+    CHECK(RW_OK == rw_world_command_move(w,ids,3,&order,RW_COMMAND_APPEND|RW_COMMAND_MERGE_TAIL));
+    CHECK(RW_OK == rw_world_get_move(w,1,&after) && after.count == 1 && after.target.x == 413 && after.elapsed == 0);
+    order.target.x += 3.01f;
+    CHECK(RW_OK == rw_world_command_move(w,ids,3,&order,RW_COMMAND_APPEND|RW_COMMAND_MERGE_TAIL));
+    CHECK(RW_OK == rw_world_get_move(w,1,&after) && after.count == 2 && after.target.x == 413);
+    rw_move_order queued = {{-1,-2},0};
+    CHECK(RW_OK == rw_world_get_queued_move(w,1,1,&queued) && queued.target.x == order.target.x);
+    CHECK(RW_NOT_FOUND == rw_world_get_queued_move(w,1,2,&queued) && queued.target.x == order.target.x);
+    for (unsigned i=2;i<RW_MOVE_QUEUE_CAPACITY;++i)
+        CHECK(RW_OK == rw_world_queue_move(w,1,&order));
+    /* 一个单位已满时仍向同批其他单位下令，原版不会清空满队的队首。 */
+    CHECK(RW_OK == rw_world_command_move(w,ids,3,&order,RW_COMMAND_APPEND));
+    CHECK(RW_OK == rw_world_get_move(w,1,&after) && after.count == RW_MOVE_QUEUE_CAPACITY && after.target.x == 413);
+    CHECK(RW_OK == rw_world_get_move(w,2,&after) && after.count == 3);
+    CHECK(RW_OK == rw_world_get_move(w,1,&before));
+    CHECK(RW_NOT_FOUND == rw_world_command_move(w,(uint32_t[]){1,9},2,&order,0));
+    CHECK(RW_OK == rw_world_get_move(w,1,&after) && !memcmp(&before,&after,sizeof(after)));
+    CHECK(RW_OK == rw_world_command_move(w,ids,3,&order,0));
+    CHECK(RW_OK == rw_world_get_move(w,1,&after) && after.count == 1 && after.target.x == order.target.x);
+    rw_world_destroy(w);
+    return 0;
+}
+
 int main(void) {
     CHECK(occupancy() == 0);
     CHECK(building_events() == 0);
@@ -303,6 +398,8 @@ int main(void) {
     CHECK(scheduled_paths() == 0);
     CHECK(unit_paths() == 0);
     CHECK(move_orders() == 0);
+    CHECK(formation_rollback() == 0);
+    CHECK(move_commands() == 0);
     rw_world_config cfg = {.capacity=2, .map_width=4, .map_height=3, .tile_width=20, .tile_height=20};
     rw_world *w = NULL;
     CHECK(rw_world_create(&cfg, &w) == RW_OK);

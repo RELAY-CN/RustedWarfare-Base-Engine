@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import (GridPoint, MoveOrder, MoveStatus, PathRequest, PathTiming, RouteDriver, TerrainState, TileCost, UnitPathOptions,
+from rw_terrain import (FormationState, GridPoint, MoveOrder, MoveStatus, PathRequest, PathTiming, RouteDriver, TerrainState, TileCost, UnitPathOptions,
                         UnitPathState, Vec2, load as load_terrain)
 
 
@@ -138,7 +138,7 @@ def run_c(lib, lines):
                 lib.rw_world_destroy(world); world = C.c_void_p()
                 config = state_words([int(t, 16) for t in tokens], WorldConfig)
                 checked(lib.rw_world_create(C.byref(config), C.byref(world)))
-            elif operation == "add":
+            elif operation in ("add", "add_drivers"):
                 count = int(tokens[0]); values = [int(t, 16) for t in tokens[1:]]
                 if len(values) != count * 38: raise ValueError("Invalid add command")
                 for i in range(count):
@@ -181,13 +181,37 @@ def run_c(lib, lines):
                     for p in points[:state.count]: values.extend(words(p))
                 expected.append(hexwords(values))
                 origins.append({"input_line":line_number,"step":len(expected)})
+            elif operation == "form":
+                loose, count, *ids = map(int,tokens)
+                checked(lib.rw_world_form_moves(world,(C.c_uint32*count)(*ids),count,loose))
+                values = []
+                for ordinal in range(lib.rw_world_count(world)):
+                    identity = C.c_uint32()
+                    u, collision, formation = UnitState(), CollisionState(), FormationState()
+                    checked(lib.rw_world_id_at(world,ordinal,C.byref(identity)))
+                    checked(lib.rw_world_get(world,identity,C.byref(u),C.byref(collision)))
+                    checked(lib.rw_world_get_formation(world,identity,C.byref(formation)))
+                    values.extend([u.leader_id,u.leader_priority,*words(formation)])
+                expected.append(hexwords(values))
+                origins.append({"input_line":line_number,"step":len(expected)})
             elif operation == "follow":
                 checked(lib.rw_world_set_route_driver(world,int(tokens[0]),C.byref(RouteDriver(0.6,1,0))))
+            elif operation == "driver":
+                driver = state_words([int(v,16) for v in tokens[1:]],RouteDriver)
+                checked(lib.rw_world_set_route_driver(world,int(tokens[0]),C.byref(driver)))
+            elif operation == "clear":
+                checked(lib.rw_world_clear_moves(world,int(tokens[0])))
             elif operation == "move":
                 target = state_words([int(v,16) for v in tokens[1:3]],Vec2)
                 checked(lib.rw_world_queue_move(world,int(tokens[0]),C.byref(MoveOrder(target,int(tokens[3])))))
-            elif operation in ("travel","orders"):
-                checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(tokens[0]))[0]))
+            elif operation == "command":
+                flags,count = map(int,tokens[:2])
+                target = state_words([int(v,16) for v in tokens[2:4]],Vec2)
+                ids = (C.c_uint32*count)(*map(int,tokens[5:]))
+                checked(lib.rw_world_command_move(world,ids,count,C.byref(MoveOrder(target,int(tokens[4]))),flags))
+            elif operation in ("travel","orders","march","inspect"):
+                if operation != "inspect":
+                    checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(tokens[0]))[0]))
                 u,c,path,points = UnitState(),CollisionState(),UnitPathState(),(Vec2*120)()
                 values = []
                 for ordinal in range(lib.rw_world_count(world)):
@@ -197,12 +221,21 @@ def run_c(lib, lines):
                     checked(lib.rw_world_get_unit_path(world,identity,C.byref(path),points,len(points)))
                     values.extend(words(u.motion)+[int(bool(u.flags & F.MOVING)),bits(u.formation_age),
                                                    path.count,path.pending,u.last_contact,u.last_contact_tick])
-                    if operation == "orders":
+                    if operation != "travel":
                         order = MoveStatus()
                         checked(lib.rw_world_get_move(world,identity,C.byref(order)))
                         values.extend(words(order))
                         values.extend(words(path))
                         for p in points[:path.count]: values.extend(words(p))
+                    if operation in ("march","inspect"):
+                        formation = FormationState()
+                        checked(lib.rw_world_get_formation(world,identity,C.byref(formation)))
+                        values.extend([u.leader_id,u.leader_priority,bits(u.moving_time),*words(formation)])
+                    if operation == "inspect":
+                        queued = MoveOrder()
+                        for index in range(order.count):
+                            checked(lib.rw_world_get_queued_move(world,identity,index,C.byref(queued)))
+                            values.extend(words(queued.target))
                 expected.append(hexwords(values))
                 origins.append({"input_line":line_number,"step":len(expected)})
             elif operation in ("path", "schedule"):
@@ -244,7 +277,7 @@ def run_c(lib, lines):
                 if result < 0: checked(result)
                 expected.append(hexwords([result,hit.x,hit.y]))
                 origins.append({"input_line":line_number,"step":len(expected)})
-            elif operation == "remove":
+            elif operation in ("remove", "despawn"):
                 checked(lib.rw_world_remove(world, int(tokens[0], 16)))
             elif operation in ("step", "collide"):
                 values = [int(t, 16) for t in tokens]
@@ -439,6 +472,159 @@ def follow_scenarios():
     return lines,groups
 
 
+def formation_scenarios(seed, scenes, steps):
+    rng = random.Random(seed)
+    lines, groups = [], []
+    for scene in range(scenes):
+        n = (1,2,7,8,26,27,48,64)[scene%8]
+        lines.append("new "+hexwords(words(WorldConfig(n,32,32,20,20,250,15))))
+        for kind in range(8):
+            lines.append(f"layer {kind} 1024 "+" ".join(["04000000"]*1024))
+        units = []
+        for i in range(n):
+            x,y = rng.uniform(90,300),rng.uniform(90,300)
+            if scene%3 == 0: x,y = 120+(i%3)*60,120+(i%2)*120
+            if scene%3 == 1 and i < 6: x,y = 100+(0,60,120,200,399.99,400)[i],100
+            speed = (1,1.39,1.4,1.401)[i%4] if scene%2 else 1.5
+            flags = F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE
+            units.append(UnitState(id=i+1,flags=flags,radius=rng.choice([3,7,10]),mass=100,
+                motion=Motion(x=x,y=y,speed=speed,y_scale=1,acceleration=.12,deceleration=.1,turn_speed=4)))
+        lines.append(f"add {n} "+hexwords([word for u in units for word in words(u)]))
+        for u in units:
+            kind = 5 if u.id%11 == 0 else 1
+            lines.extend(["terrain "+hexwords([u.id,*words(TerrainState(kind))]),
+                          f"move {u.id} "+hexwords([bits(555),bits(382)])+" 1"])
+        for loose in (0,1,0):
+            ids = list(range(1,n+1))
+            rng.shuffle(ids)
+            lines.append(f"form {loose} {n} "+" ".join(map(str,ids)))
+            groups.append("formation")
+        if scene < 4:
+            for step in range(steps):
+                lines.append("march "+hexwords([bits((0.5,1.0,1.25)[step%3])]))
+                groups.append("formation_motion")
+    # 取消、队列切换和短路径必须推进到停稳；仅分配槽位不能验证跟随副作用。
+    for mode in ("cancel_leader", "cancel_follower", "queue", "split_queue", "wall", "short", "reverse", "regroup", "detach_all", "remove_leader"):
+        n = 6
+        lines.append("new "+hexwords(words(WorldConfig(n,32,32,20,20))))
+        for kind in range(8):
+            cells = [0x04000000]*1024
+            if mode == "wall":
+                for y in range(20): cells[15*32+y] |= 0xff
+            lines.append(f"layer {kind} 1024 "+hexwords(cells))
+        units = [UnitState(id=i+1,mass=100,radius=7,
+            flags=F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE,
+            motion=Motion(x=100+22*i,y=120,speed=.1 if mode=="detach_all" else 1.5,y_scale=1,turn_speed=4,turn_acceleration=.5,
+                          reversing=int(mode=="reverse"),heading=180 if mode=="reverse" else 0)) for i in range(n)]
+        lines.append(f"add {n} "+hexwords([v for u in units for v in words(u)]))
+        target = (238,120) if mode == "short" else (555,382)
+        for u in units:
+            lines.extend(["terrain "+hexwords([u.id,*words(TerrainState(1))]),
+                          f"move {u.id} "+hexwords([bits(v) for v in target])+" 1"])
+        lines.append("form 0 6 1 2 3 4 5 6"); groups.append(mode)
+        for step in range(steps):
+            if step == 10 and mode in ("queue", "split_queue"):
+                for u in units:
+                    x = 90 if mode == "queue" or u.id%2 == 0 else 500
+                    lines.append(f"move {u.id} "+hexwords([bits(x),bits(500)])+" 1")
+            if step == 40 and mode.startswith("cancel_"):
+                lines.append("clear "+("6" if mode == "cancel_leader" else "1"))
+            if step == 40 and mode == "detach_all":
+                lines.extend(f"clear {identity}" for identity in range(1,6))
+            if step == 40 and mode == "remove_leader":
+                lines.append("despawn 00000006")
+            if step == 140 and mode == "regroup":
+                lines.append("form 1 4 1 2 3 4"); groups.append(mode)
+            lines.append("march "+hexwords([bits((.5,1,1.25)[step%3])]))
+            groups.append(mode)
+    # 领队先到达，两个倒车的跟随者恰好位于自己的槽位，触发停队转向。
+    for reverse in (0.95, struct.unpack(">f", bytes.fromhex("3f733334"))[0], 1.0):
+        lines.append("new "+hexwords(words(WorldConfig(3,32,32,20,20))))
+        for kind in range(8):
+            lines.append(f"layer {kind} 1024 "+" ".join(["04000000"]*1024))
+        units = [UnitState(id=i, mass=100, radius=7, flags=F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE,
+                    motion=Motion(x=200,y=y,speed=1,y_scale=1,turn_speed=4,heading=180,reversing=1))
+                 for i,y in enumerate((120,97,143),1)]
+        lines.append("add_drivers 3 "+hexwords([v for u in units for v in words(u)]))
+        for u in units:
+            lines.extend(["terrain "+hexwords([u.id,*words(TerrainState(1))]),
+                          f"driver {u.id} "+hexwords(words(RouteDriver(reverse,1,0))),
+                          f"move {u.id} "+hexwords([bits(201),bits(120)])+" 1"])
+        lines.append("form 0 3 1 2 3")
+        lines.extend(["march 3f800000"]*60)
+        groups.extend(["idle_reverse"]*61)
+    # 三语言示例的期望值取自同一场景的原版第 60、150 帧。
+    lines.append("new "+hexwords(words(WorldConfig(3,32,32,20,20))))
+    for kind in range(8):
+        lines.append(f"layer {kind} 1024 "+" ".join(["04000000"]*1024))
+    units = [UnitState(id=i, mass=100, radius=8, flags=F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE,
+                motion=Motion(x=100+14*i,y=120,speed=1.5,y_scale=1,turn_speed=4,acceleration=.12,deceleration=.1))
+             for i in (1,2,3)]
+    lines.append("add 3 "+hexwords([v for u in units for v in words(u)]))
+    for u in units:
+        lines.extend(["terrain "+hexwords([u.id,*words(TerrainState(1))]),
+                      f"move {u.id} "+hexwords([bits(475),bits(325)])+" 1"])
+    lines.append("form 0 3 1 2 3")
+    groups.append("ffi_formation")
+    for tick in range(150):
+        if tick == 60: lines.append("clear 3")
+        lines.append("march 3f800000")
+        groups.append("ffi_formation")
+    return lines,groups
+
+
+def command_scenarios(seed, steps):
+    rng = random.Random(seed)
+    lines, groups = [], []
+    modes = ("replace", "subset", "append", "merge", "capacity", "loose", "wall", "inactive", "dead", "mixed_queues")
+    for mode in modes:
+        n = 8 if mode == "loose" else 6
+        lines.append("new "+hexwords(words(WorldConfig(n,32,32,20,20))))
+        for kind in range(8):
+            cells = [0x04000000]*1024
+            if mode == "wall":
+                for y in range(20): cells[15*32+y] |= 0xff
+            lines.append(f"layer {kind} 1024 "+hexwords(cells))
+        units = []
+        for i in range(n):
+            flags = F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE
+            if mode == "inactive" and i == 1: flags &= ~F.ACTIVE
+            if mode == "dead" and i == 2: flags |= F.DEAD
+            units.append(UnitState(id=i+1,mass=100,radius=7,flags=flags,
+                motion=Motion(x=100+22*i,y=120,speed=1.5 if mode!="loose" else 1.0+i*.15,
+                              y_scale=1,turn_speed=4,turn_acceleration=.5)))
+        lines.append(f"add {n} "+hexwords([v for u in units for v in words(u)]))
+        for u in units: lines.append("terrain "+hexwords([u.id,*words(TerrainState(1))]))
+        ids = list(range(1,n+1))
+        rng.shuffle(ids)
+
+        def issue(selected, x, y, flags):
+            lines.append(f"command {flags} {len(selected)} "+hexwords([bits(x),bits(y)])+" 1 "+" ".join(map(str,selected)))
+            lines.append("inspect"); groups.append("command_"+mode)
+
+        if mode == "capacity":
+            for i in range(29):
+                lines.append("move 1 "+hexwords([bits(400+i*5),bits(382)])+" 1")
+        if mode == "mixed_queues":
+            for i in (1,3,5): lines.append(f"move {i} "+hexwords([bits(111+i*22),bits(120)])+" 1")
+        issue(ids,555,382,5 if mode=="loose" else 1 if mode in ("capacity","mixed_queues") else 0)
+        for step in range(steps):
+            if step == 10:
+                if mode == "merge": issue(ids,558,379,3)
+                elif mode == "capacity": issue(ids,540,382,3)
+                elif mode == "mixed_queues": issue(ids,75,420,1)
+            if step == 20 and mode == "merge": issue(ids,561.0000610351562,379,3)
+            if step == 30:
+                if mode == "subset": issue([6,5,1],90,500,0)
+                elif mode in ("append","merge","capacity","mixed_queues"): issue(ids,75,420,1)
+                else: issue(list(reversed(ids)),75,420,4 if mode=="loose" else 0)
+            if step == 60 and mode == "subset": issue([5,3,4],550,100,0)
+            if step == 90 and mode == "capacity": issue([1],250,200,0)
+            lines.append("march "+hexwords([bits((.5,1,1.25)[step%3])]))
+            groups.append("command_"+mode)
+    return lines,groups
+
+
 def order_scenarios():
     lines, groups = [], []
     for wall in (False, True):
@@ -470,12 +656,16 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan or args.follow or args.orders else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan or args.follow or args.orders or args.formation or args.commands else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.orders:
+        if args.commands:
+            lines, groups = command_scenarios(args.seed,args.steps)
+        elif args.formation:
+            lines, groups = formation_scenarios(args.seed,args.scenes,args.steps)
+        elif args.orders:
             lines, groups = order_scenarios()
         elif args.follow:
             lines, groups = follow_scenarios()
@@ -533,9 +723,11 @@ def main():
     parser.add_argument("--plan", action="store_true", help="Compare independent route selection, replanning and waypoint reception")
     parser.add_argument("--follow", action="store_true", help="Compare per-tick driving along preplanned move routes")
     parser.add_argument("--orders", action="store_true", help="Compare queued ordinary move commands from submission through completion")
+    parser.add_argument("--formation", action="store_true", help="Compare multi-unit formation assignments and regrouping")
+    parser.add_argument("--commands", action="store_true", help="Compare original batch move dispatch, queue merging and formation transitions")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
-    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan,args.follow,args.orders)) > 1:
+    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan,args.follow,args.orders,args.formation,args.commands)) > 1:
         parser.error("choose a single comparison mode")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
@@ -547,7 +739,7 @@ def main():
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
               "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
               "path":args.path, "schedule":args.schedule, "unit_path":args.unit_path, "plan":args.plan,
-              "follow":args.follow, "orders":args.orders, "references": {},
+              "follow":args.follow, "orders":args.orders, "formation":args.formation, "commands":args.commands, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

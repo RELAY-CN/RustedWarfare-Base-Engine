@@ -189,8 +189,8 @@ int32_t rw_drive_stage(rw_motion *state, const rw_drive_input *in, float delta, 
                        uint32_t *advancing) {
     if (!rw_valid_motion(state) || !in || !reached || in->flags > 127u ||
         !rw_finite_game_value(delta) || delta < 0.0f || !rw_finite_game_value(in->reverse_speed) ||
-        !rw_finite_game_value(in->bearing_y_scale) || !rw_finite_game_value(in->target.x) ||
-        !rw_finite_game_value(in->target.y) || rw_ranges_overlap(state,sizeof(*state),in,sizeof(*in)) ||
+        !rw_finite_game_value(in->bearing_y_scale) || !isfinite(in->target.x) ||
+        !isfinite(in->target.y) || rw_ranges_overlap(state,sizeof(*state),in,sizeof(*in)) ||
         rw_ranges_overlap(state,sizeof(*state),reached,sizeof(*reached)) ||
         rw_ranges_overlap(in,sizeof(*in),reached,sizeof(*reached))) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -226,6 +226,8 @@ int32_t rw_drive_stage(rw_motion *state, const rw_drive_input *in, float delta, 
 }
 
 int32_t rw_motion_drive(rw_motion *state, const rw_drive_input *in, float delta, uint32_t *reached) {
+    /* 宿主给定的坐标遵循公共输入域。世界计算的槽位可跨过地图边界。 */
+    if (!in || !rw_finite_game_value(in->target.x) || !rw_finite_game_value(in->target.y)) return RW_INVALID;
     uint32_t advancing;
     return rw_drive_stage(state,in,delta,reached,&advancing);
 }

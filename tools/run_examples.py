@@ -14,6 +14,8 @@ WORLD_EXPECTED = ("00000780 00000078 4325a3d5 4329c4e0 00000000 00000000 0000000
 ROUTE_EXPECTED = ("00000000 00000000 00000004 432a0000 433e0000 433e0000 433e0000 "
                   "43520000 433e0000 43624000 4328c000\n4361b4e2 43294222 00000000\n"
                   "42f59c38 4348539c 00000000")
+FORMATION_EXPECTED = ("1 3 3 433613a7 432a7958\n2 3 3 43524775 430f6b19\n3 0 3 435661b1 43247989\n"
+                      "1 0 2 4352bd67 4339897b\n2 0 2 436d31ff 432159c4\n3 0 3 435bf64a 43282db7")
 
 
 def required_tool(name, explicit=None):
@@ -47,10 +49,8 @@ def main():
     classes.mkdir(exist_ok=True)
     subprocess.run([javac, "-encoding", "UTF-8", "-d", str(classes),
                     str(ROOT / "examples/java/Collision.java"), str(ROOT / "bindings/java/RwWorld.java"),
-                    str(ROOT / "examples/java/World.java")], check=True)
-    executable = build / ("rust_collision.exe" if os.name == "nt" else "rust_collision")
-    command = [rustc, "--edition=2024", str(ROOT / "examples/rust/collision.rs"),
-               "-L", "native=" + str(build), "-C", "panic=abort", "-o", str(executable)]
+                    str(ROOT / "examples/java/World.java"), str(ROOT / "examples/java/Formation.java")], check=True)
+    command = [rustc, "--edition=2024", "-L", "native=" + str(build), "-C", "panic=abort"]
     if args.rust_linker:
         command += ["-C", "linker=" + str(Path(args.rust_linker).resolve())]
     elif os.name == "nt":
@@ -59,21 +59,24 @@ def main():
             "lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe")
         if bundled.is_file():
             command += ["-C", "linker=" + str(bundled), "-C", "link-self-contained=yes"]
-    subprocess.run(command, check=True)
-    world_executable = build / ("rust_world.exe" if os.name == "nt" else "rust_world")
-    world_command = [str(ROOT / "examples/rust/world.rs") if item == str(ROOT / "examples/rust/collision.rs")
-                     else str(world_executable) if item == str(executable) else item for item in command]
-    subprocess.run(world_command, check=True)
+    executables = {}
+    for name in ("collision", "world", "formation"):
+        exe = build / ("rust_" + name + (".exe" if os.name == "nt" else ""))
+        subprocess.run([*command, str(ROOT / "examples/rust" / (name + ".rs")), "-o", str(exe)], check=True)
+        executables[name] = str(exe)
     env = dict(os.environ)
     search = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
     env[search] = str(build) + os.pathsep + env.get(search, "")
     commands = {
         "Python": ([sys.executable, str(ROOT / "examples/python/collision.py"), str(library)], EXPECTED),
         "Java": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Collision", str(library)], EXPECTED),
-        "Rust": ([str(executable)], EXPECTED),
+        "Rust": ([executables["collision"]], EXPECTED),
         "Python world": ([sys.executable, str(ROOT / "examples/python/world.py"), str(library), "--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
         "Java world": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "World", str(library), "--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
-        "Rust world": ([str(world_executable),"--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
+        "Rust world": ([executables["world"],"--route"], WORLD_EXPECTED+"\n"+ROUTE_EXPECTED),
+        "Python formation": ([sys.executable, str(ROOT / "examples/python/formation.py"), str(library)], FORMATION_EXPECTED),
+        "Java formation": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Formation", str(library)], FORMATION_EXPECTED),
+        "Rust formation": ([executables["formation"]], FORMATION_EXPECTED),
     }
     for language, (command, expected) in commands.items():
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)

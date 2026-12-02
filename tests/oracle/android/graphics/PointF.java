@@ -7,4 +7,5 @@ public class PointF {
     public PointF(float x, float y) { this.x = x; this.y = y; }
     public void set(float x, float y) { this.x = x; this.y = y; }
     public void set(PointF other) { x = other.x; y = other.y; }
+    public void offset(float dx, float dy) { x += dx; y += dy; }
 }

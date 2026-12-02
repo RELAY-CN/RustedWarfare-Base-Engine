@@ -17,6 +17,9 @@ pub const ACTIVE: u32 = 1 << 10;
 pub const REFRESH_POSITION: u32 = 1 << 11;
 pub const MOVE_LAND: i32 = 1;
 pub const PATH_LOCKSTEP: u32 = 1;
+pub const COMMAND_APPEND: u32 = 1;
+pub const COMMAND_MERGE_TAIL: u32 = 2;
+pub const COMMAND_LOOSE: u32 = 4;
 pub const UNIT_PATH_CAPACITY: usize = 120;
 
 #[repr(C)]
@@ -32,6 +35,14 @@ pub struct RouteDriver {
 #[repr(C)]
 #[derive(Default)]
 pub struct MoveOrder { pub target: Vec2, pub path_flags: u32 }
+
+#[repr(C)]
+#[derive(Default)]
+pub struct FormationState {
+    pub group_id: u32, pub preferred_leader: u32, pub slot_pending: u32,
+    pub size: i32, pub updated_ms: i32, pub offset: Vec2, pub direction: f32, pub distance_sq: f32,
+    pub follow_lag: f32, pub follow_idle: f32, pub last_node_age: f32,
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -101,7 +112,11 @@ unsafe extern "C" {
     pub fn rw_world_plan_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_set_route_driver(world: *mut c_void, id: u32, driver: *const RouteDriver) -> i32;
     pub fn rw_world_queue_move(world: *mut c_void, id: u32, order: *const MoveOrder) -> i32;
+    pub fn rw_world_command_move(world: *mut c_void, ids: *const u32, count: u32, order: *const MoveOrder, flags: u32) -> i32;
+    pub fn rw_world_get_queued_move(world: *const c_void, id: u32, index: u32, order: *mut MoveOrder) -> i32;
     pub fn rw_world_clear_moves(world: *mut c_void, id: u32) -> i32;
     pub fn rw_world_get_move(world: *const c_void, id: u32, status: *mut MoveStatus) -> i32;
+    pub fn rw_world_form_moves(world: *mut c_void, ids: *const u32, count: u32, loose: u32) -> i32;
+    pub fn rw_world_get_formation(world: *const c_void, id: u32, state: *mut FormationState) -> i32;
     pub fn rw_world_get_unit_path(world: *const c_void, id: u32, state: *mut UnitPathState, points: *mut Vec2, capacity: u32) -> i32;
 }
