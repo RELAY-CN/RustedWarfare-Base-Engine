@@ -20,13 +20,13 @@ static void damp_velocity(rw_motion *s, float delta) {
     s->vy = (float)((double)s->vy - (double)s->vy * 0.05 * (double)delta);
 }
 
-int32_t rw_motion_integrate(rw_motion *state, float delta, rw_vec2 *candidate) {
+int32_t rw_motion_integrate(rw_motion *state, float delta, rw_vec2 *candidate, int advance_lock) {
     if (!rw_valid_motion(state) || !rw_finite_game_value(delta) || delta < 0.0f)
         return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     rw_motion s = *state;
     s.moved = 0;
-    if (s.turn_lock > 0.0f) s.turn_lock = rw_approach_zero(s.turn_lock, delta);
+    if (advance_lock && s.turn_lock > 0.0f) s.turn_lock = rw_approach_zero(s.turn_lock, delta);
     int drifting = s.vx != 0.0f || s.vy != 0.0f;
     if (s.throttle != 0.0f || drifting) {
         float angle = s.strafe ? s.target_heading : s.heading;
@@ -85,7 +85,7 @@ int32_t rw_motion_integrate(rw_motion *state, float delta, rw_vec2 *candidate) {
 }
 
 int32_t rw_motion_step(rw_motion *state, float delta) {
-    return rw_motion_integrate(state, delta, NULL);
+    return rw_motion_integrate(state, delta, NULL, 1);
 }
 
 int32_t rw_motion_turn(rw_motion *state, float target, float delta,
@@ -142,4 +142,90 @@ int32_t rw_motion_turn(rw_motion *state, float target, float delta,
     *remaining_angle = angle;
     *reverse_changed = previous_reverse != s.reversing;
     return RW_OK;
+}
+
+static int drive_reverse(const rw_drive_input *in, float distance_sq) {
+    if (in->reverse_speed > 0.95f) return 1;
+    if (!(in->flags & RW_DRIVE_FORMATION_LEADER) || in->formation_size > 1 || !in->remaining_nodes) return 0;
+    /* 这里的三个分界在 Java 中按 double 比较。 */
+    if ((double)in->reverse_speed > 0.87) return in->remaining_nodes <= 9 && distance_sq < 250000.0f;
+    if ((double)in->reverse_speed > 0.7) return in->remaining_nodes <= 4 && distance_sq < 40000.0f;
+    return (double)in->reverse_speed > 0.4 && in->remaining_nodes <= 2 && distance_sq < 10000.0f;
+}
+
+static float drive_angle_limit(const rw_motion *s, float distance_sq, uint32_t flags) {
+    if (s->strafe) return 181.0f;
+    if (flags & RW_DRIVE_ALIGN_FIRST) return 1.0f;
+    if ((double)s->throttle > 0.4 && distance_sq > 16900.0f) return 180.0f;
+    float limit = distance_sq > 3600.0f ? 89.0f : distance_sq > 361.0f ? 46.0f : 20.0f;
+    if ((double)s->turn_speed < 1.4) limit = distance_sq > 6400.0f ? limit * 0.5f : 17.0f;
+    if (s->speed > 5.0f && (double)s->throttle < 0.01 && (double)s->throttle > -0.01) limit = 1.0f;
+    if ((double)s->turn_speed < 1.1) limit *= 0.7f;
+    return limit;
+}
+
+static float drive_throttle(const rw_motion *s, const rw_drive_input *in, float d, float error) {
+    int last = in->remaining_nodes == 1;
+    if (d < 9.0f || (last && d < 16.0f) || rw_abs(error) > drive_angle_limit(s,d,in->flags)) return 0.0f;
+    float target = 1.0f;
+    if (in->flags & RW_DRIVE_CLOSE_FORMATION) {
+        if (d < 2500.0f) target -= 0.15f;
+        if (d < 900.0f) target -= 0.15f;
+        if (d < 225.0f) target -= 0.3f;
+    } else if (in->flags & RW_DRIVE_HAS_LEADER) {
+        if (d > 400.0f) target += 0.2f;
+        if (d < 49.0f) target -= 0.15f;
+    }
+    if (last) {
+        if (d < 324.0f && s->deceleration < 0.13f && s->speed > 1.0f) target *= 0.5f;
+        if (d < 169.0f && s->deceleration < 0.15f && s->speed > 0.9f) target *= 0.5f;
+        if (s->speed > 5.0f && d < 324.0f && target > 0.5f) target = 0.5f;
+        if (s->speed > 5.0f && d < 81.0f && target > 0.25f) target = 0.25f;
+    }
+    return target;
+}
+
+int32_t rw_drive_stage(rw_motion *state, const rw_drive_input *in, float delta, uint32_t *reached,
+                       uint32_t *advancing) {
+    if (!rw_valid_motion(state) || !in || !reached || in->flags > 127u ||
+        !rw_finite_game_value(delta) || delta < 0.0f || !rw_finite_game_value(in->reverse_speed) ||
+        !rw_finite_game_value(in->bearing_y_scale) || !rw_finite_game_value(in->target.x) ||
+        !rw_finite_game_value(in->target.y) || rw_ranges_overlap(state,sizeof(*state),in,sizeof(*in)) ||
+        rw_ranges_overlap(state,sizeof(*state),reached,sizeof(*reached)) ||
+        rw_ranges_overlap(in,sizeof(*in),reached,sizeof(*reached))) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    rw_motion s = *state;
+    float target = 0.0f;
+    uint32_t arrived = 0;
+    if (in->flags & RW_DRIVE_TARGET) {
+        float d = rw_distance_sq(s.x,s.y,in->target.x,in->target.y);
+        float angle = rw_bearing(s.x,s.y,in->target.x,(in->target.y-s.y)*in->bearing_y_scale+s.y);
+        float error = 179.0f;
+        if (s.strafe && (in->flags & RW_DRIVE_AIM_STRAFE)) s.target_heading = angle;
+        else if (s.turn_lock <= 0.0f) {
+            uint32_t changed;
+            int32_t result = rw_motion_turn(&s,angle,delta,1,drive_reverse(in,d),&error,&changed);
+            if (result != RW_OK) return result;
+        }
+        target = drive_throttle(&s,in,d,error);
+        arrived = d < (in->remaining_nodes == 1 ? 16.0f : 256.0f) || (in->flags & RW_DRIVE_CONTACT_REACHED);
+    }
+    uint32_t positive = target > 0.0f;
+    if (s.reversing && !s.strafe) target = -target * in->reverse_speed;
+    if (s.turn_lock > 0.0f) target = 0.0f;
+    if (s.inertia) s.throttle = target;
+    else {
+        if (s.throttle < target) s.throttle = rw_approach(s.throttle,target,s.acceleration*delta);
+        if (s.throttle > target) s.throttle = rw_approach(s.throttle,target,s.deceleration*delta);
+    }
+    if (!rw_valid_motion(&s)) return RW_INVALID;
+    *state = s;
+    *reached = arrived;
+    *advancing = positive;
+    return RW_OK;
+}
+
+int32_t rw_motion_drive(rw_motion *state, const rw_drive_input *in, float delta, uint32_t *reached) {
+    uint32_t advancing;
+    return rw_drive_stage(state,in,delta,reached,&advancing);
 }

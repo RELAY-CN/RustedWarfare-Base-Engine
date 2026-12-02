@@ -17,6 +17,9 @@ public final class World {
                     RwWorld.putFloat(unit,RwWorld.RADIUS,10); RwWorld.putFloat(unit,RwWorld.MASS,3000);
                     RwWorld.putFloat(unit,RwWorld.SPEED,2); RwWorld.putFloat(unit,RwWorld.Y_SCALE,1);
                     RwWorld.putFloat(unit,RwWorld.THROTTLE,1); RwWorld.putFloat(unit,RwWorld.HEADING,45);
+                    RwWorld.putFloat(unit,RwWorld.ACCELERATION,0.1f);
+                    RwWorld.putFloat(unit,RwWorld.DECELERATION,0.25f);
+                    RwWorld.putFloat(unit,RwWorld.TURN_SPEED,6);
                     world.add(unit);
                 }
                 for (int i=0;i<120;++i) world.step(1f);
@@ -48,6 +51,14 @@ public final class World {
                     System.out.printf("%08x %08x %08x",RwWorld.word(state,2),RwWorld.word(state,3),count);
                     for (int i=0;i<2*count;++i) System.out.printf(" %08x",RwWorld.word(points,i));
                     System.out.println();
+                    var driver=arena.allocate(RwWorld.ROUTE_DRIVER);
+                    RwWorld.putFloat(driver,1,1f);
+                    world.setRouteDriver(1,driver);
+                    for (int i=0;i<120;++i) world.step(1f);
+                    var unit=arena.allocate(RwWorld.UNIT);
+                    world.get(1,unit,arena.allocate(RwWorld.COLLISION));
+                    world.getUnitPath(1,state,points);
+                    System.out.printf("%08x %08x %08x%n",RwWorld.word(unit,RwWorld.X),RwWorld.word(unit,RwWorld.Y),RwWorld.word(state,4));
                 }
             }
         }

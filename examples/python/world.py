@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
 from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig
-from rw_terrain import PATH_LOCKSTEP, TileCost, UnitPathOptions, UnitPathState, Vec2, load
+from rw_terrain import PATH_LOCKSTEP, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
 world = C.c_void_p()
@@ -19,7 +19,8 @@ try:
     for identity in (1, 2):
         unit = UnitState(id=identity, radius=10, mass=3000,
             flags=F.MOBILE | F.ORDERABLE | F.CAN_MOVE | F.COLLIDABLE | F.ACTIVE,
-            motion=Motion(x=(identity - 1) * 12, speed=2, y_scale=1, throttle=1, heading=45))
+            motion=Motion(x=(identity - 1) * 12, speed=2, y_scale=1, throttle=1, heading=45,
+                          turn_speed=6, acceleration=0.1, deceleration=0.25))
         checked(lib.rw_world_add(world, C.byref(unit)))
     for _ in range(120): checked(lib.rw_world_step(world, 1))
     time, tick = C.c_int32(), C.c_int32()
@@ -44,5 +45,11 @@ try:
         route = [state.pending,state.truncated,state.count]
         route.extend(lib.rw_float_bits(v) for p in points[:state.count] for v in (p.x,p.y))
         print(" ".join(f"{word:08x}" for word in route))
+        driver = RouteDriver(bearing_y_scale=1)
+        checked(lib.rw_world_set_route_driver(world,1,C.byref(driver)))
+        for _ in range(120): checked(lib.rw_world_step(world,1))
+        checked(lib.rw_world_get(world,1,C.byref(unit),C.byref(collision)))
+        checked(lib.rw_world_get_unit_path(world,1,C.byref(state),points,len(points)))
+        print(f"{lib.rw_float_bits(unit.motion.x):08x} {lib.rw_float_bits(unit.motion.y):08x} {state.count:08x}")
 finally:
     lib.rw_world_destroy(world)

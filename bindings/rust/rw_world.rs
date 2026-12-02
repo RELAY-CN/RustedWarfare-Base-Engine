@@ -23,6 +23,12 @@ pub const UNIT_PATH_CAPACITY: usize = 120;
 pub struct Vec2 { pub x: f32, pub y: f32 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct RouteDriver {
+    pub reverse_speed: f32, pub bearing_y_scale: f32, pub align_first: u32,
+}
+
+#[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct TileCost { pub terrain: i8, pub building: i8, pub object: i8, pub clearance: i8 }
 
@@ -82,5 +88,6 @@ unsafe extern "C" {
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
     pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_plan_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
+    pub fn rw_world_set_route_driver(world: *mut c_void, id: u32, driver: *const RouteDriver) -> i32;
     pub fn rw_world_get_unit_path(world: *const c_void, id: u32, state: *mut UnitPathState, points: *mut Vec2, capacity: u32) -> i32;
 }

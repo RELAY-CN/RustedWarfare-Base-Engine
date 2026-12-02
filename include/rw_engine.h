@@ -49,6 +49,18 @@ typedef struct rw_neighbors {
 
 typedef struct rw_vec2 { float x, y; } rw_vec2;
 
+/* 航点跟随阶段的输入。目标可以是当前航点或编队临时指定的世界坐标。 */
+enum rw_drive_flags {
+    RW_DRIVE_TARGET = 1u, RW_DRIVE_FORMATION_LEADER = 2u, RW_DRIVE_HAS_LEADER = 4u,
+    RW_DRIVE_CLOSE_FORMATION = 8u, RW_DRIVE_ALIGN_FIRST = 16u,
+    RW_DRIVE_AIM_STRAFE = 32u, RW_DRIVE_CONTACT_REACHED = 64u
+};
+typedef struct rw_drive_input {
+    rw_vec2 target;
+    float reverse_speed, bearing_y_scale;
+    uint32_t remaining_nodes, formation_size, flags;
+} rw_drive_input;
+
 RW_API uint32_t rw_abi_version(void);
 RW_API uint32_t rw_motion_size(void);
 RW_API uint32_t rw_body_size(void);
@@ -81,6 +93,9 @@ RW_API int32_t rw_motion_step(rw_motion *state, float delta);
 RW_API int32_t rw_motion_turn(rw_motion *state, float target, float delta,
                             uint32_t allow_reverse, uint32_t reverse_if_large,
                             float *remaining_angle, uint32_t *reverse_changed);
+/* 在转向锁计时之后、位置积分之前调用。reached 指示本帧的到点条件。 */
+RW_API int32_t rw_motion_drive(rw_motion *state, const rw_drive_input *input, float delta,
+                              uint32_t *reached);
 
 /* 成功返回是否发生推开/入表（0 或 1）；错误返回负值且不修改状态。 */
 RW_API int32_t rw_collision_pair(rw_body *a, rw_body *b, float delta, int32_t tick);

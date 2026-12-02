@@ -15,6 +15,15 @@
 
 int main(void) {
     CHECK(rw_check_float_environment() == RW_OK);
+    rw_motion driving = {.inertia=1,.reversing=1,.y_scale=1};
+    rw_drive_input steering = {.reverse_speed=0.6f,.bearing_y_scale=1};
+    uint32_t arrived = 9;
+    CHECK(rw_motion_drive(&driving,&steering,1,&arrived) == RW_OK);
+    CHECK(rw_float_bits(driving.throttle) == 0x80000000u && !arrived);
+    rw_motion saved_driver = driving;
+    steering.flags = 128;
+    CHECK(rw_motion_drive(&driving,&steering,1,&arrived) == RW_INVALID);
+    CHECK(memcmp(&saved_driver,&driving,sizeof(driving)) == 0 && !arrived);
     CHECK(rw_abi_version() == 1 && rw_motion_size() == sizeof(rw_motion));
     CHECK(rw_body_size() == sizeof(rw_body));
     CHECK(rw_float_bits(rw_abs(-0.0f)) == 0x80000000u);

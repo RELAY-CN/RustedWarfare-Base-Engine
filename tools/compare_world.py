@@ -14,7 +14,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, random_motion, sha, words, write_report
 from build import library_path
 from rw_world import CollisionState, Motion, UnitFlags as F, UnitState, WorldConfig, load
-from rw_terrain import (GridPoint, PathRequest, PathTiming, TerrainState, TileCost, UnitPathOptions,
+from rw_terrain import (GridPoint, PathRequest, PathTiming, RouteDriver, TerrainState, TileCost, UnitPathOptions,
                         UnitPathState, Vec2, load as load_terrain)
 
 
@@ -179,6 +179,21 @@ def run_c(lib, lines):
                         checked(lib.rw_world_get(world,identity,C.byref(unit),C.byref(collision)))
                         values.append(int(bool(unit.flags & F.MOVING)))
                     for p in points[:state.count]: values.extend(words(p))
+                expected.append(hexwords(values))
+                origins.append({"input_line":line_number,"step":len(expected)})
+            elif operation == "follow":
+                checked(lib.rw_world_set_route_driver(world,int(tokens[0]),C.byref(RouteDriver(0.6,1,0))))
+            elif operation == "travel":
+                checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(tokens[0]))[0]))
+                u,c,path,points = UnitState(),CollisionState(),UnitPathState(),(Vec2*120)()
+                values = []
+                for ordinal in range(lib.rw_world_count(world)):
+                    identity = C.c_uint32()
+                    checked(lib.rw_world_id_at(world,ordinal,C.byref(identity)))
+                    checked(lib.rw_world_get(world,identity,C.byref(u),C.byref(c)))
+                    checked(lib.rw_world_get_unit_path(world,identity,C.byref(path),points,len(points)))
+                    values.extend(words(u.motion)+[int(bool(u.flags & F.MOVING)),bits(u.formation_age),
+                                                   path.count,path.pending,u.last_contact,u.last_contact_tick])
                 expected.append(hexwords(values))
                 origins.append({"input_line":line_number,"step":len(expected)})
             elif operation in ("path", "schedule"):
@@ -382,6 +397,39 @@ def plan_scenarios():
     return lines, groups
 
 
+def follow_scenarios():
+    lines, groups = [], []
+    w,h = 140,8
+    for wall in (False,True):
+        for speed in (1.5,6):
+            for inertia in (0,1):
+                lines.append("new " + hexwords(words(WorldConfig(2,w,h,20,20))))
+                for layer in range(8):
+                    cells = [0x04000000]*(w*h)
+                    if wall: cells[5*h+2] |= 0xff
+                    lines.append(f"layer {layer} {w*h} " + hexwords(cells))
+                u = UnitState(id=1,mass=1,radius=7,flags=F.ORDERABLE|F.ACTIVE|F.CAN_MOVE|F.MOBILE|F.COLLIDABLE,
+                              motion=Motion(x=11,y=41,speed=speed,turn_speed=3,turn_acceleration=0.5,
+                                            y_scale=1,heading=130,push_x=0.375,push_y=-0.5,
+                                            acceleration=0.12,deceleration=0.15,inertia=inertia))
+                pair = wall and speed == 1.5
+                units = words(u)
+                if pair:
+                    u.id = 2
+                    u.motion.x += 10
+                    units += words(u)
+                lines.append(f"add {1+pair} "+hexwords(units))
+                for identity in range(1,2+pair):
+                    lines += ["terrain "+hexwords([identity,*words(TerrainState(1))]),
+                              f"plan {identity} "+hexwords([bits(2001.25),bits(49.5)])+" 1 0 0 0",
+                              f"follow {identity}"]
+                    groups.append("initial_route")
+                for i in range(240):
+                    lines.append("travel "+hexwords([bits((0.5,1,1.25)[i%3])]))
+                    groups.append("follow")
+    return lines,groups
+
+
 def run(args, output, report):
     desktop = args.desktop.resolve() / "game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -392,12 +440,14 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
         "-d", str(classes), *[str(ROOT / "tests/oracle" / name) for name in
                              ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java")]], check=True)
-    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan else load)(args.library)
+    lib = (load_terrain if args.terrain or args.trace or args.path or args.schedule or args.unit_path or args.plan or args.follow else load)(args.library)
     report["library_sha256"] = sha(args.library)
     java = ["java"] + (["-Xint"] if args.java_mode == "interpreted" else [])
     refs = [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else [])
     for name, jar in refs:
-        if args.plan:
+        if args.follow:
+            lines, groups = follow_scenarios()
+        elif args.plan:
             lines, groups = plan_scenarios()
         elif args.unit_path:
             lines, groups = unit_path_scenarios()
@@ -449,9 +499,10 @@ def main():
     parser.add_argument("--schedule", action="store_true", help="Compare path visibility and countdown bits at distance boundaries")
     parser.add_argument("--unit-path", action="store_true", help="Compare the unit's grid path request and waypoint reception")
     parser.add_argument("--plan", action="store_true", help="Compare independent route selection, replanning and waypoint reception")
+    parser.add_argument("--follow", action="store_true", help="Compare per-tick driving along preplanned move routes")
     parser.add_argument("--java-mode", choices=["mixed", "interpreted"], default="mixed")
     args = parser.parse_args()
-    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan)) > 1:
+    if sum((args.path,args.trace,args.terrain,args.schedule,args.unit_path,args.plan,args.follow)) > 1:
         parser.error("choose a single comparison mode")
     if args.trace and (args.apk_jar or args.terrain):
         parser.error("--trace uses the desktop/HPS integer-coordinate method; omit --apk-jar and --terrain")
@@ -462,7 +513,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
               "steps": args.steps, "java_mode": args.java_mode, "terrain": args.terrain, "trace": args.trace,
-              "path":args.path, "schedule":args.schedule, "unit_path":args.unit_path, "plan":args.plan, "references": {},
+              "path":args.path, "schedule":args.schedule, "unit_path":args.unit_path, "plan":args.plan,
+              "follow":args.follow, "references": {},
               "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

@@ -25,7 +25,8 @@ fn main() {
             let unit=UnitState { id, radius: 10.0, mass: 3000.0,
                 flags: MOBILE | ORDERABLE | CAN_MOVE | COLLIDABLE | ACTIVE,
                 motion: Motion { x: (id - 1) as f32 * 12.0, speed: 2.0, y_scale: 1.0,
-                    throttle: 1.0, heading: 45.0, ..Default::default() }, ..Default::default() };
+                    throttle: 1.0, heading: 45.0, turn_speed: 6.0, acceleration: 0.1,
+                    deceleration: 0.25, ..Default::default() }, ..Default::default() };
             assert_eq!(0,rw_world_add(world.0,&unit));
         }
         for _ in 0..120 { assert_eq!(0,rw_world_step(world.0,1.0)); }
@@ -55,6 +56,14 @@ fn main() {
             print!("{:08x} {:08x} {:08x}",state.pending,state.truncated,state.count);
             for p in &points[..state.count as usize] { print!(" {:08x} {:08x}",p.x.to_bits(),p.y.to_bits()); }
             println!();
+            let driver = RouteDriver { bearing_y_scale: 1.0, ..Default::default() };
+            assert_eq!(0,rw_world_set_route_driver(world.0,1,&driver));
+            for _ in 0..120 { assert_eq!(0,rw_world_step(world.0,1.0)); }
+            let mut unit = UnitState::default();
+            let mut collision = CollisionState::default();
+            assert_eq!(0,rw_world_get(world.0,1,&mut unit,&mut collision));
+            assert_eq!(0,rw_world_get_unit_path(world.0,1,&mut state,points.as_mut_ptr(),points.len() as u32));
+            println!("{:08x} {:08x} {:08x}",unit.motion.x.to_bits(),unit.motion.y.to_bits(),state.count);
         }
     }
 }

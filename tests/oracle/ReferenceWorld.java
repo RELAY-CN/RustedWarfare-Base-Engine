@@ -321,6 +321,26 @@ public final class ReferenceWorld {
                 switch (operation) {
                     case "path", "schedule" -> path(in,out,operation.equals("schedule"));
                     case "route", "plan" -> route(in,out,operation.equals("plan"));
+                    case "follow" -> {
+                        Object unit = reference(in.nextInt());
+                        String queue=ref.apk ? "Q" : "g";
+                        set(unit,queue,Array.newInstance(ReferenceUnits.field(ref.orderable,queue).getType().getComponentType(),30));
+                        ref.orderable.getMethod(ref.apk ? "b" : "d",float.class,float.class).invoke(unit,
+                            get(unit,ref.apk ? "m" : "o"),get(unit,ref.apk ? "n" : "p"));
+                        if (!ref.apk) set(unit,"skipOrders",false);
+                    }
+                    case "travel" -> {
+                        float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+                        advance(delta,true);
+                        pathEngine.getClass().getMethod(ref.apk ? "a" : "b",float.class).invoke(pathEngine,delta);
+                        for (Object unit:units) {
+                            for (String field:ref.motionFields) ReferenceUnits.bits(out,ReferenceUnits.get(unit,field));
+                            for (Object value:new Object[]{get(unit,"cK"),get(unit,"W"),get(unit,ref.apk ? "ay":"aw"),
+                                    get(unit,ref.apk ? "aW":"aU")!=null,id(get(unit,"Z")),get(unit,"aa")})
+                                ReferenceUnits.bits(out,raw(value));
+                        }
+                        out.println();
+                    }
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> {
                         int n=in.nextInt(); int[][] values=new int[n][];

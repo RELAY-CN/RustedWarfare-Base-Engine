@@ -62,6 +62,10 @@ class UnitPathState(C.Structure):
                 ("count", C.c_uint32), ("single_node_count", C.c_int32)]
 
 
+class RouteDriver(C.Structure):
+    _fields_ = [("reverse_speed",C.c_float),("bearing_y_scale",C.c_float),("align_first",C.c_uint32)]
+
+
 def load(path):
     lib = load_world(path)
     for name, args in {
@@ -69,6 +73,7 @@ def load(path):
         "queue_path": [C.POINTER(PathRequest), C.c_uint32, C.POINTER(C.c_void_p)],
         "queue_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
         "plan_unit_path": [C.c_uint32, Vec2, C.POINTER(UnitPathOptions)],
+        "set_route_driver": [C.c_uint32, C.POINTER(RouteDriver)],
         "get_unit_path": [C.c_uint32, C.POINTER(UnitPathState), C.POINTER(Vec2), C.c_uint32],
         "find_path": [C.POINTER(PathRequest), C.POINTER(GridPoint), C.c_uint32, C.POINTER(C.c_uint32)],
         "trace_tiles": [C.c_int32, GridPoint, GridPoint, C.c_int32, C.c_int32, C.c_int32,
