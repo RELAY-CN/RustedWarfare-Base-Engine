@@ -10,6 +10,14 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def shared_tools_dir():
+    """Locate opt-in portable tools; never download into the project tree."""
+    configured = os.environ.get("RW_TOOLS_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return Path("C:/LIbs") if os.name == "nt" else None
+
+
 def compiler(explicit=None):
     selected = explicit or os.environ.get("CC")
     if selected:
@@ -21,7 +29,8 @@ def compiler(explicit=None):
     for name in ("clang", "gcc", "cc"):
         if path := shutil.which(name):
             return [path]
-    local = list((ROOT / ".local/tools").glob("zig-*/zig.exe"))
+    shared = shared_tools_dir()
+    local = sorted(shared.glob("zig-*/zig.exe")) if shared else []
     if local:
         return [str(local[0]), "cc"]
     raise SystemExit("No C compiler: install Clang/GCC or set CC. No automatic downloads.")

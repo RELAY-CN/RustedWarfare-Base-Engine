@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from build import ROOT, library_path
+from build import ROOT, library_path, shared_tools_dir
 
 EXPECTED = "3fb4f32d 3fb516b8 c0262c85 3eb0eb52 40262c85 beb0eb52"
 WORLD_EXPECTED = ("00000780 00000078 4325a3d5 4329c4e0 00000000 00000000 00000002 0000080a "
@@ -24,7 +24,7 @@ def required_tool(name, explicit=None):
     if found := shutil.which(name):
         return found
     if name == "rustc" and os.name == "nt":
-        found = sorted((ROOT / ".local/tools").glob("rustc-*/rustc/bin/rustc.exe"))
+        found = sorted(shared_tools_dir().glob("rustc-*/rustc/bin/rustc.exe"))
         if found:
             return str(found[-1])
     raise SystemExit(f"Missing {name}: install it or supply its explicit path. Nothing was skipped.")
