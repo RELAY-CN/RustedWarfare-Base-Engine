@@ -21,6 +21,7 @@ HEALTH_EXPECTED = (
     "42c80000 42c80000 41200000 41200000 41200000 00000000 c0400000 3f800000 0000002a 00000007 00000000\n"
     "00000000 42c80000 00000000 41200000 41a00000 00000000 c0400000 3f800000 0000002b 00000000 00000000 42200000 00000001")
 HEALTH_EXPECTED = HEALTH_EXPECTED + "\n" + HEALTH_EXPECTED
+LIFECYCLE_EXPECTED = "0 1 1 -1 1 1 0 0 0 1\n0 0 1"
 
 
 def required_tool(name, explicit=None):
@@ -55,7 +56,8 @@ def main():
     subprocess.run([javac, "-encoding", "UTF-8", "-d", str(classes),
                     str(ROOT / "examples/java/Collision.java"), str(ROOT / "bindings/java/RwWorld.java"),
                     str(ROOT / "examples/java/World.java"), str(ROOT / "examples/java/Formation.java"),
-                    str(ROOT / "bindings/java/RwCombat.java"), str(ROOT / "examples/java/Health.java")], check=True)
+                    str(ROOT / "bindings/java/RwCombat.java"), str(ROOT / "examples/java/Health.java"),
+                    str(ROOT / "examples/java/Lifecycle.java")], check=True)
     command = [rustc, "--edition=2024", "-L", "native=" + str(build), "-C", "panic=abort"]
     if args.rust_linker:
         command += ["-C", "linker=" + str(Path(args.rust_linker).resolve())]
@@ -66,7 +68,7 @@ def main():
         if bundled.is_file():
             command += ["-C", "linker=" + str(bundled), "-C", "link-self-contained=yes"]
     executables = {}
-    for name in ("collision", "world", "formation", "health"):
+    for name in ("collision", "world", "formation", "health", "lifecycle"):
         exe = build / ("rust_" + name + (".exe" if os.name == "nt" else ""))
         subprocess.run([*command, str(ROOT / "examples/rust" / (name + ".rs")), "-o", str(exe)], check=True)
         executables[name] = str(exe)
@@ -86,6 +88,9 @@ def main():
         "Python health": ([sys.executable, str(ROOT / "examples/python/health.py"), str(library)], HEALTH_EXPECTED),
         "Java health": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Health", str(library)], HEALTH_EXPECTED),
         "Rust health": ([executables["health"]], HEALTH_EXPECTED),
+        "Python lifecycle": ([sys.executable, str(ROOT / "examples/python/lifecycle.py"), str(library)], LIFECYCLE_EXPECTED),
+        "Java lifecycle": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Lifecycle", str(library)], LIFECYCLE_EXPECTED),
+        "Rust lifecycle": ([executables["lifecycle"]], LIFECYCLE_EXPECTED),
     }
     for language, (command, expected) in commands.items():
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)

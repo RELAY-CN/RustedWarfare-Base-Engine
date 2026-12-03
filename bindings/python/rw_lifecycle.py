@@ -1,0 +1,47 @@
+"""基础世界死亡生命周期的 C ABI；状态由 C 世界持有。"""
+import ctypes as C
+
+from rw_combat import DamageFactors, DamageResult, HealthState, load as load_combat
+from rw_world import CollisionState, UnitState
+from rw_terrain import FormationState, MoveStatus, UnitPathState
+
+KEEP_WRECK, CLEAR_COLLIDABLE = 1, 2
+
+
+class LifecycleState(C.Structure):
+    _fields_ = [("death_ms", C.c_int64)] + [(name, C.c_uint32) for name in
+                 ("listed", "present", "removed", "team_registered")]
+
+
+class ObjectState(C.Structure):
+    _fields_ = [("unit", UnitState), ("collision", CollisionState), ("health", HealthState),
+                ("lifecycle", LifecycleState), ("formation", FormationState),
+                ("move", MoveStatus), ("path", UnitPathState)]
+
+
+class TeamUnitCounts(C.Structure):
+    _fields_ = [(name, C.c_int32) for name in ("total", "completed", "incomplete")]
+
+
+def load(path):
+    lib = load_combat(path)
+    for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState)):
+        function = getattr(lib, name)
+        function.argtypes, function.restype = [], C.c_uint32
+        if function() != C.sizeof(layout):
+            raise RuntimeError(f"Incompatible lifecycle ABI: {name}")
+    for name, parameters in {
+        "enable_lifecycle": [C.c_uint32, C.c_uint32, C.c_uint32],
+        "get_object": [C.c_uint32, C.POINTER(ObjectState)],
+        "object_count": [],
+        "object_id_at": [C.c_uint32, C.POINTER(C.c_uint32)],
+        "team_unit_counts": [C.c_int32, C.POINTER(TeamUnitCounts)],
+        "kill": [C.c_uint32],
+        "check_death": [C.c_uint32],
+        "damage": [C.c_uint32, C.c_float, C.POINTER(DamageFactors), C.c_uint32, C.POINTER(DamageResult)],
+        "remove_wreck": [C.c_uint32],
+    }.items():
+        function = getattr(lib, "rw_world_" + name)
+        function.argtypes = [C.c_void_p, *parameters]
+        function.restype = C.c_uint32 if name == "object_count" else C.c_int32
+    return lib

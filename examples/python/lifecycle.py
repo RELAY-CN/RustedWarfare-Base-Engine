@@ -1,0 +1,35 @@
+"""致死受击、残骸枚举、队伍注销及残骸移除。"""
+import ctypes as C
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
+from rw_lifecycle import ObjectState, TeamUnitCounts, load, KEEP_WRECK, CLEAR_COLLIDABLE
+from rw_combat import HealthState, DamageResult
+from rw_world import WorldConfig, UnitState
+
+
+lib = load(Path(sys.argv[1]).resolve())
+world = C.c_void_p()
+config = WorldConfig(2, 64, 64, 20, 20, -1, 0)
+assert lib.rw_world_create(C.byref(config), C.byref(world)) == 0
+try:
+    unit = UnitState(id=1, radius=1, mass=1, flags=1034)
+    unit.motion.y_scale = 1
+    health = HealthState(health=100, max_health=100, build_progress=1)
+    assert lib.rw_world_add(world, C.byref(unit)) == 0
+    assert lib.rw_world_set_health(world, 1, C.byref(health)) == 0
+    assert lib.rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1) == 0
+    result, state, counts, identity = DamageResult(), ObjectState(), TeamUnitCounts(), C.c_uint32()
+    assert lib.rw_world_damage(world, 1, 101, None, 0, C.byref(result)) == 0
+    assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
+    assert lib.rw_world_object_id_at(world, 0, C.byref(identity)) == 0
+    assert lib.rw_world_team_unit_counts(world, 0, C.byref(counts)) == 0
+    print(lib.rw_world_count(world), lib.rw_world_object_count(world), identity.value,
+          state.lifecycle.death_ms, state.health.dead, state.lifecycle.present,
+          state.lifecycle.removed, state.lifecycle.team_registered, counts.total, result.death_requested)
+    assert lib.rw_world_remove_wreck(world, 1) == 0
+    assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
+    print(lib.rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed)
+finally:
+    lib.rw_world_destroy(world)

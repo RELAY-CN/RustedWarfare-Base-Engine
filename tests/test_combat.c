@@ -1,4 +1,4 @@
-#include "rw_combat.h"
+#include "rw_lifecycle.h"
 #include <fenv.h>
 #include <math.h>
 #include <stdio.h>
@@ -129,10 +129,104 @@ static int world_health(void) {
     return 0;
 }
 
+static int lifecycle(void) {
+    rw_world_config config={2,64,64,20,20,INT32_MIN,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    rw_unit_state a=world_unit(1),b=world_unit(2);
+    a.flags|=RW_UNIT_COLLIDABLE; b.team=1;
+    CHECK(RW_OK == rw_world_add(w,&a) && RW_OK == rw_world_add(w,&b));
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_set_health(w,1,&health));
+    health.build_progress=.5f;
+    CHECK(RW_OK == rw_world_set_health(w,2,&health));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,1));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,2,0,1));
+    CHECK(RW_INVALID == rw_world_enable_lifecycle(w,1,0,1));
+    health.dead=1;
+    CHECK(RW_INVALID == rw_world_set_health(w,2,&health));
+    rw_team_unit_counts counts;
+    CHECK(RW_OK == rw_world_team_unit_counts(w,0,&counts));
+    CHECK(counts.total==1 && counts.completed==1 && counts.incomplete==0);
+    CHECK(RW_OK == rw_world_team_unit_counts(w,1,&counts));
+    CHECK(counts.total==1 && counts.completed==0 && counts.incomplete==1);
+    rw_object_state object,before;
+    CHECK(RW_OK == rw_world_get_object(w,1,&before));
+    CHECK(RW_OK == rw_world_check_death(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object));
+    CHECK(!memcmp(&before,&object,sizeof(object)));
+    rw_damage_result result={99,7},old=result;
+    rw_damage_factors factors={1,1,1};
+    CHECK(RW_INVALID == rw_world_damage(w,1,1,&factors,2,(rw_damage_result *)&factors));
+    CHECK(RW_NOT_FOUND == rw_world_damage(w,1,200,NULL,99,&result));
+    CHECK(!memcmp(&old,&result,sizeof(result)));
+    CHECK(0 == fesetround(FE_DOWNWARD));
+    CHECK(RW_FLOAT_ENV == rw_world_kill(w,1));
+    CHECK(0 == fesetround(FE_TONEAREST));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object));
+    CHECK(!memcmp(&before,&object,sizeof(object)));
+    CHECK(RW_OK == rw_world_collide(w,0,INT32_MIN,0));
+    CHECK(RW_OK == rw_world_damage(w,1,101,NULL,2,&result));
+    CHECK(result.remaining==1 && result.death_requested==1);
+    CHECK(1 == rw_world_count(w) && 2 == rw_world_object_count(w));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object));
+    CHECK(object.health.dead && object.health.health==0 && object.health.last_attacker_id==2);
+    CHECK(object.lifecycle.death_ms==INT32_MIN && !object.lifecycle.listed && object.lifecycle.present);
+    CHECK(!object.lifecycle.removed && !object.lifecycle.team_registered);
+    CHECK(object.collision.cell_x==-1 && object.collision.cell_y==-1);
+    CHECK(!(object.unit.flags & RW_UNIT_COLLIDABLE) && (object.unit.flags & RW_UNIT_DEAD));
+    CHECK(RW_NOT_FOUND == rw_world_get_health(w,1,&health));
+    CHECK(RW_OK == rw_world_team_unit_counts(w,0,&counts) && counts.total==0);
+    CHECK(RW_OK == rw_world_collide(w,0,-1,0));
+    CHECK(RW_OK == rw_world_check_death(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.death_ms==INT32_MIN);
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.death_ms==-1);
+    CHECK(RW_OK == rw_world_kill(w,2));
+    CHECK(0 == rw_world_count(w) && 1 == rw_world_object_count(w));
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(object.lifecycle.removed && !object.lifecycle.present && object.health.dead);
+    CHECK(RW_OK == rw_world_team_unit_counts(w,1,&counts) && counts.total==0);
+    uint32_t id=0;
+    CHECK(RW_OK == rw_world_object_id_at(w,0,&id) && id==1);
+    /* 残骸是根，受击来源也是引用；回收不能覆盖它们或改变全对象顺序。 */
+    for (uint32_t next=3;next<30;++next) {
+        rw_unit_state temp=world_unit(next);
+        CHECK(RW_OK == rw_world_add(w,&temp));
+        CHECK(RW_OK == rw_world_object_id_at(w,1,&id) && id==next);
+        CHECK(RW_OK == rw_world_remove(w,next));
+    }
+    CHECK(RW_OK == rw_world_get_object(w,1,&object));
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(RW_INVALID == rw_world_add(w,&b));
+    CHECK(RW_OK == rw_world_remove_wreck(w,1));
+    CHECK(0 == rw_world_object_count(w));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.removed);
+    for (uint32_t next=30;next<60;++next) {
+        rw_unit_state temp=world_unit(next);
+        CHECK(RW_OK == rw_world_add(w,&temp) && RW_OK == rw_world_remove(w,next));
+    }
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,1,&object));
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,2,&object));
+    CHECK(RW_OK == rw_world_add(w,&b));
+    health=(rw_health_state){.health=-2,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_set_health(w,2,&health));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,2,RW_DEATH_KEEP_WRECK,0));
+    CHECK(RW_OK == rw_world_check_death(w,2));
+    CHECK(RW_OK == rw_world_get_object(w,2,&object) && object.health.health==-2);
+    rw_world_destroy(w);
+    CHECK(RW_INVALID == rw_world_kill(NULL,1));
+    CHECK(RW_INVALID == rw_world_check_death(NULL,1));
+    CHECK(RW_INVALID == rw_world_get_object(NULL,1,&object));
+    return 0;
+}
+
 int main(void) {
     CHECK(sizeof(rw_health_state)==44 && sizeof(rw_damage_factors)==12 && sizeof(rw_damage_result)==8);
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
-    CHECK(!damage() && !repair() && !world_health());
+    CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
+    CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
+    CHECK(!damage() && !repair() && !world_health() && !lifecycle());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

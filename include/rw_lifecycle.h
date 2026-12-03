@@ -1,0 +1,59 @@
+#ifndef RW_LIFECYCLE_H
+#define RW_LIFECYCLE_H
+#include "rw_combat.h"
+#include "rw_terrain.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 单位定义的死亡回调策略；基础生命周期不猜测具体单位的残骸行为。 */
+enum rw_death_policy {
+    RW_DEATH_KEEP_WRECK = 1u << 0,
+    RW_DEATH_CLEAR_COLLIDABLE = 1u << 1
+};
+
+typedef struct rw_lifecycle_state {
+    int64_t death_ms; /* 原版将世界 int 毫秒符号扩展到 long。 */
+    uint32_t listed, present, removed, team_registered;
+} rw_lifecycle_state;
+
+/* 只读快照也可查看残骸和仍被引用的移除对象，不将其重新加入活动列表。 */
+typedef struct rw_object_state {
+    rw_unit_state unit;
+    rw_collision_state collision;
+    rw_health_state health;
+    rw_lifecycle_state lifecycle;
+    rw_formation_state formation;
+    rw_move_status move;
+    rw_unit_path_state path;
+} rw_object_state;
+
+typedef struct rw_team_unit_counts {
+    int32_t total, completed, incomplete;
+} rw_team_unit_counts;
+
+RW_API uint32_t rw_lifecycle_state_size(void);
+RW_API uint32_t rw_object_state_size(void);
+/* 为存活且已有生命值的单位装入类型死亡策略及初始队伍登记状态。 */
+RW_API int32_t rw_world_enable_lifecycle(rw_world *world, uint32_t id, uint32_t policy,
+                                       uint32_t team_registered);
+RW_API int32_t rw_world_get_object(const rw_world *world, uint32_t id, rw_object_state *state);
+RW_API uint32_t rw_world_object_count(const rw_world *world);
+RW_API int32_t rw_world_object_id_at(const rw_world *world, uint32_t ordinal, uint32_t *id);
+RW_API int32_t rw_world_team_unit_counts(const rw_world *world, int32_t team, rw_team_unit_counts *counts);
+/* 执行强制死亡；直接重复调用仍按原版更新死亡时间。 */
+RW_API int32_t rw_world_kill(rw_world *world, uint32_t id);
+/* 仅在尚未死亡且生命值不大于零时执行死亡入口。 */
+RW_API int32_t rw_world_check_death(rw_world *world, uint32_t id);
+/* 受击与致死清理在一个事务中提交；保留基础方法对已死亡对象的语义。 */
+RW_API int32_t rw_world_damage(rw_world *world, uint32_t id, float amount,
+                             const rw_damage_factors *factors, uint32_t attacker_id,
+                             rw_damage_result *result);
+/* 将已死亡残骸从全对象列表移除；其他对象的引用继续有效。 */
+RW_API int32_t rw_world_remove_wreck(rw_world *world, uint32_t id);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

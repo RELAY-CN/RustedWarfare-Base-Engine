@@ -63,9 +63,11 @@ def main():
     subprocess.run(command, check=True, cwd=ROOT)
     print("Built", library_path(build), flush=True)
     if args.test:
-        for name in ("test_engine", "test_world", "test_terrain", "test_combat"):
+        for name in ("test_engine", "test_world", "test_terrain", "test_combat", "test_lifecycle_alloc"):
             executable = build / (name + (".exe" if os.name == "nt" else ""))
-            subprocess.run(cc + flags + sources + [str(ROOT / "tests" / (name + ".c")),
+            test_sources = ([s for s in sources if Path(s).name not in ("rw_world.c", "rw_formation.c")]
+                            if name == "test_lifecycle_alloc" else sources)
+            subprocess.run(cc + flags + test_sources + [str(ROOT / "tests" / (name + ".c")),
                            "-o", str(executable), "-lm"], check=True, cwd=ROOT)
             subprocess.run([str(executable)], check=True)
 
