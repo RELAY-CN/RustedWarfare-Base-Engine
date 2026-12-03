@@ -1,0 +1,32 @@
+//! 基础受击/修复 ABI；状态由调用方持有，死亡请求由世界生命周期处理。
+use std::ffi::c_int;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct HealthState {
+    pub health: f32, pub max_health: f32, pub shield: f32, pub max_shield: f32,
+    pub shield_hit: f32, pub shield_disabled: f32, pub health_delta: f32, pub build_progress: f32,
+    pub last_damage_ms: i32, pub last_attacker_id: u32, pub dead: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct DamageFactors {
+    pub shield: f32, pub shield_absorption: f32, pub health: f32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct DamageResult {
+    pub remaining: f32, pub death_requested: u32,
+}
+
+#[link(name = "rw_engine")]
+unsafe extern "C" {
+    pub fn rw_health_state_size() -> u32;
+    pub fn rw_damage_factors_size() -> u32;
+    pub fn rw_damage_result_size() -> u32;
+    pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
+                            attacker_id: u32, time_ms: i32, result: *mut DamageResult) -> c_int;
+    pub fn rw_health_repair(state: *mut HealthState, amount: f32, factors: *const DamageFactors) -> c_int;
+}

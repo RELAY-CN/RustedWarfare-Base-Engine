@@ -16,6 +16,10 @@ ROUTE_EXPECTED = ("00000000 00000000 00000004 432a0000 433e0000 433e0000 433e000
                   "42f59c38 4348539c 00000000")
 FORMATION_EXPECTED = ("1 3 3 433613a7 432a7958\n2 3 3 43524775 430f6b19\n3 0 3 435661b1 43247989\n"
                       "1 0 2 4352bd67 4339897b\n2 0 2 436d31ff 432159c4\n3 0 3 435bf64a 43282db7")
+HEALTH_EXPECTED = (
+    "42c20000 42c80000 00000000 41200000 41200000 00000000 c0400000 3f800000 0000002a 00000007 00000000 c0000000 00000000\n"
+    "42c80000 42c80000 41200000 41200000 41200000 00000000 c0400000 3f800000 0000002a 00000007 00000000\n"
+    "00000000 42c80000 00000000 41200000 41a00000 00000000 c0400000 3f800000 0000002b 00000000 00000000 42200000 00000001")
 
 
 def required_tool(name, explicit=None):
@@ -49,7 +53,8 @@ def main():
     classes.mkdir(exist_ok=True)
     subprocess.run([javac, "-encoding", "UTF-8", "-d", str(classes),
                     str(ROOT / "examples/java/Collision.java"), str(ROOT / "bindings/java/RwWorld.java"),
-                    str(ROOT / "examples/java/World.java"), str(ROOT / "examples/java/Formation.java")], check=True)
+                    str(ROOT / "examples/java/World.java"), str(ROOT / "examples/java/Formation.java"),
+                    str(ROOT / "bindings/java/RwCombat.java"), str(ROOT / "examples/java/Health.java")], check=True)
     command = [rustc, "--edition=2024", "-L", "native=" + str(build), "-C", "panic=abort"]
     if args.rust_linker:
         command += ["-C", "linker=" + str(Path(args.rust_linker).resolve())]
@@ -60,7 +65,7 @@ def main():
         if bundled.is_file():
             command += ["-C", "linker=" + str(bundled), "-C", "link-self-contained=yes"]
     executables = {}
-    for name in ("collision", "world", "formation"):
+    for name in ("collision", "world", "formation", "health"):
         exe = build / ("rust_" + name + (".exe" if os.name == "nt" else ""))
         subprocess.run([*command, str(ROOT / "examples/rust" / (name + ".rs")), "-o", str(exe)], check=True)
         executables[name] = str(exe)
@@ -77,6 +82,9 @@ def main():
         "Python formation": ([sys.executable, str(ROOT / "examples/python/formation.py"), str(library)], FORMATION_EXPECTED),
         "Java formation": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Formation", str(library)], FORMATION_EXPECTED),
         "Rust formation": ([executables["formation"]], FORMATION_EXPECTED),
+        "Python health": ([sys.executable, str(ROOT / "examples/python/health.py"), str(library)], HEALTH_EXPECTED),
+        "Java health": ([java, "--enable-native-access=ALL-UNNAMED", "-cp", str(classes), "Health", str(library)], HEALTH_EXPECTED),
+        "Rust health": ([executables["health"]], HEALTH_EXPECTED),
     }
     for language, (command, expected) in commands.items():
         result = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
