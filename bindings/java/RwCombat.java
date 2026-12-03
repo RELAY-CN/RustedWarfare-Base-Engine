@@ -17,14 +17,19 @@ public final class RwCombat implements AutoCloseable {
         return Linker.nativeLinker().downcallHandle(library.find(name).orElseThrow(), descriptor);
     }
 
+    static void verifyLayout(SymbolLookup library) throws Throwable {
+        String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size"};
+        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT};
+        for (int i=0; i<names.length; ++i) {
+            var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+            if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");
+        }
+    }
+
     public RwCombat(Path path) throws Throwable {
         try {
             library = SymbolLookup.libraryLookup(path.toAbsolutePath(), arena);
-            if ((int)bind("rw_health_state_size", FunctionDescriptor.of(JAVA_INT)).invokeExact() != HEALTH.byteSize() ||
-                (int)bind("rw_damage_factors_size", FunctionDescriptor.of(JAVA_INT)).invokeExact() != FACTORS.byteSize() ||
-                (int)bind("rw_damage_result_size", FunctionDescriptor.of(JAVA_INT)).invokeExact() != RESULT.byteSize()) {
-                throw new IllegalStateException("Incompatible health ABI");
-            }
+            verifyLayout(library);
             damage = bind("rw_health_damage", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_FLOAT,
                 ADDRESS, JAVA_INT, JAVA_INT, ADDRESS));
             repair = bind("rw_health_repair", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_FLOAT, ADDRESS));
@@ -34,7 +39,7 @@ public final class RwCombat implements AutoCloseable {
         }
     }
 
-    private static MemorySegment sized(MemorySegment data, MemoryLayout layout, boolean writable) {
+    static MemorySegment sized(MemorySegment data, MemoryLayout layout, boolean writable) {
         if (data.byteSize() < layout.byteSize() || !data.isNative() || data.address() % 4 != 0 ||
             (writable && data.isReadOnly())) {
             throw new IllegalArgumentException("Invalid native buffer for " + layout);
@@ -42,7 +47,7 @@ public final class RwCombat implements AutoCloseable {
         return data;
     }
 
-    private static MemorySegment factors(MemorySegment data) {
+    static MemorySegment factors(MemorySegment data) {
         return data.equals(MemorySegment.NULL) ? data : sized(data, FACTORS, false);
     }
 

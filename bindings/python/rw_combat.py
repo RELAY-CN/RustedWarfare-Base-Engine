@@ -1,6 +1,6 @@
 """基础受击/修复 C ABI；不在绑定中实现伤害计算。"""
 import ctypes as C
-from rw_engine import load as load_engine
+from rw_world import load as load_world
 
 
 class HealthState(C.Structure):
@@ -19,7 +19,7 @@ class DamageResult(C.Structure):
 
 
 def load(path):
-    lib = load_engine(path)
+    lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
                          ("rw_damage_factors_size", DamageFactors),
                          ("rw_damage_result_size", DamageResult)):
@@ -33,4 +33,13 @@ def load(path):
     lib.rw_health_damage.restype = C.c_int32
     lib.rw_health_repair.argtypes = [C.POINTER(HealthState), C.c_float, C.POINTER(DamageFactors)]
     lib.rw_health_repair.restype = C.c_int32
+    for name, parameters in {
+        "set_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],
+        "get_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],
+        "health_damage": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors),
+                          C.c_uint32, C.POINTER(DamageResult)],
+        "health_repair": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors)],
+    }.items():
+        function = getattr(lib, "rw_world_" + name)
+        function.argtypes, function.restype = parameters, C.c_int32
     return lib

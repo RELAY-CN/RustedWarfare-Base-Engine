@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_combat import DamageFactors, DamageResult, HealthState, load
+from rw_world import UnitState, WorldConfig
 
 
 def dump(*values):
@@ -27,3 +28,29 @@ dump(state)
 status=lib.rw_health_damage(C.byref(state),150,None,0,43,C.byref(result))
 if status: raise RuntimeError(status)
 dump(state,result)
+
+# 世界拥有状态；读取到的副本不参与下一次计算。
+world=C.c_void_p()
+config=WorldConfig(2,64,64,20,20,42,0)
+if lib.rw_world_create(C.byref(config),C.byref(world)): raise RuntimeError("create")
+try:
+    for identity in (1,7):
+        unit=UnitState(id=identity,radius=1,mass=1)
+        unit.motion.y_scale=1
+        if lib.rw_world_add(world,C.byref(unit)): raise RuntimeError("add")
+    state=HealthState(health=100,max_health=100,shield=10,max_shield=10,build_progress=1)
+    factors=DamageFactors(2,.5,3)
+    if lib.rw_world_set_health(world,1,C.byref(state)): raise RuntimeError("set health")
+    if lib.rw_world_health_damage(world,1,6,C.byref(factors),7,C.byref(result)): raise RuntimeError("damage")
+    if lib.rw_world_get_health(world,1,C.byref(state)): raise RuntimeError("get health")
+    dump(state,result)
+    factors.shield_absorption=.25
+    if lib.rw_world_health_repair(world,1,10,C.byref(factors)): raise RuntimeError("repair")
+    if lib.rw_world_get_health(world,1,C.byref(state)): raise RuntimeError("get health")
+    dump(state)
+    if lib.rw_world_collide(world,0,43,1): raise RuntimeError("clock")
+    if lib.rw_world_health_damage(world,1,150,None,0,C.byref(result)): raise RuntimeError("damage")
+    if lib.rw_world_get_health(world,1,C.byref(state)): raise RuntimeError("get health")
+    dump(state,result)
+finally:
+    lib.rw_world_destroy(world)

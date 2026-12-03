@@ -291,3 +291,20 @@ a3b600dc8abafe217a92a5302e71e5b7aadab77414aacd6ac1488536d60694f9
 Clang 与 MSVC 的 4 项 C 契约、4 项 UBSan trap 检查，以及三语言的 12 个调用示例均已实际通过。契约覆盖 ABI 尺寸、错误回滚、越域结果、空指针、输出别名和非法舍入环境。审查覆盖基础算法顺序、状态/输出提交、原版来源校验、Java 缓冲布局、绑定 ABI 和私有文件隔离。差异步数元数据修正另通过连续/重置序列检查。
 
 报告在本机 `.local/health-chain/`、`.local/health-chain-msvc/`、`.local/health-interpreted/`、`.local/hps-health-build.json` 和 `.local/hps-health-build-msvc.json`；宿主探针及原始输出始终仅留 `.local`。完整死亡清理、世界战斗状态、武器弹道、队伍事件和序列化仍待后续验收。
+
+### 世界生命值整合
+
+同日加 `--world` 使用世界持有的状态、世界时钟和每步双缓冲切换，重跑默认输入。Clang / MSVC 各对桌面、HPS 随包运行库比较 18,403 个快照、223,719 个状态字，对 APK 比较 18,387 个快照、223,543 个状态字，均为零差异。另将已采集的真实 HPS 非致死原始输入重放到两种 C 世界，各 18,403 个快照、223,719 个状态字零差异；这次复用宿主采样，不计作新一次宿主运行。
+
+Clang / MSVC 各 4 项契约、Clang 的 4 项 UBSan trap 通过。先加入世界测试时，链接因四个尚未实现的世界生命值符号失败；实现后通过。新增契约检查仅由攻击者引用保留的已移除对象、后续帧失败回滚、缺失状态/未知来源 ID、零来源重置、世界时钟与 DEAD/ACTIVE 投影一致性。12 个三语言示例通过，其中每个 health 示例分别执行独立状态和世界状态，两组输出一致。Rust health 示例引入完整 ABI 声明后有七项未使用声明告警，未影响编译与实际调用。
+
+世界差分首次使用错误的归档路径，以 `FileNotFoundError` 失败；改用现有本地归档后重新执行成功。最终报告在 `.local/health-world-clang/`、`.local/health-world-msvc/`、`.local/hps-health-world-build.json` 和 `.local/hps-health-world-build-msvc.json`。本阶段库哈希：
+
+```text
+Clang -O2
+209f7d4c3b0eafa13f5d6b594e41dddb62831ece2c032730871445949a322b8c
+MSVC Release
+338945c54ed00fe9cdc183c7f3143446ecc83b8475138afaff7315b7904b4794
+```
+
+本阶段审查检查了状态银行复制、回收可达性、错误提交边界、公开 ABI 兼容及三语言布局。未把基础死亡请求等同于真实死亡清理；后续仍须对全对象列表、尸体、队伍、建筑、编队、事件和存档逐项验证。

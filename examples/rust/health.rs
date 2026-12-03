@@ -1,6 +1,11 @@
 #[path = "../../bindings/rust/rw_combat.rs"]
 mod rw_combat;
+#[path = "../../bindings/rust/rw_engine.rs"]
+mod rw_engine;
+#[path = "../../bindings/rust/rw_world.rs"]
+mod rw_world;
 use rw_combat::*;
+use rw_world::*;
 
 fn dump(s: &HealthState, result: Option<&DamageResult>) {
     let mut words = vec![s.health.to_bits(), s.max_health.to_bits(), s.shield.to_bits(),
@@ -27,5 +32,30 @@ fn main() {
         dump(&state, None);
         assert_eq!(0, rw_health_damage(&mut state, 150., std::ptr::null(), 0, 43, &mut result));
         dump(&state, Some(&result));
+        let config = WorldConfig { capacity: 2, map_width: 64, map_height: 64,
+            tile_width: 20, tile_height: 20, time_ms: 42, tick: 0 };
+        let mut world = std::ptr::null_mut();
+        assert_eq!(0, rw_world_create(&config, &mut world));
+        for id in [1,7] {
+            let mut unit = UnitState { id, radius: 1., mass: 1., ..Default::default() };
+            unit.motion.y_scale = 1.;
+            assert_eq!(0, rw_world_add(world, &unit));
+        }
+        state = HealthState { health: 100., max_health: 100., shield: 10., max_shield: 10.,
+            build_progress: 1., ..Default::default() };
+        factors.shield_absorption = 0.5;
+        assert_eq!(0, rw_world_set_health(world, 1, &state));
+        assert_eq!(0, rw_world_health_damage(world, 1, 6., &factors, 7, &mut result));
+        assert_eq!(0, rw_world_get_health(world, 1, &mut state));
+        dump(&state, Some(&result));
+        factors.shield_absorption = 0.25;
+        assert_eq!(0, rw_world_health_repair(world, 1, 10., &factors));
+        assert_eq!(0, rw_world_get_health(world, 1, &mut state));
+        dump(&state, None);
+        assert_eq!(0, rw_world_collide(world, 0., 43, 1));
+        assert_eq!(0, rw_world_health_damage(world, 1, 150., std::ptr::null(), 0, &mut result));
+        assert_eq!(0, rw_world_get_health(world, 1, &mut state));
+        dump(&state, Some(&result));
+        rw_world_destroy(world);
     }
 }

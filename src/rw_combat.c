@@ -9,7 +9,7 @@ uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); 
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
 uint32_t rw_damage_result_size(void) { return (uint32_t)sizeof(rw_damage_result); }
 
-static int valid_health(const rw_health_state *s) {
+int rw_valid_health(const rw_health_state *s) {
     return s && s->dead<=1 && rw_finite_game_value(s->health) && rw_finite_game_value(s->max_health) &&
         rw_finite_game_value(s->shield) && rw_finite_game_value(s->max_shield) &&
         rw_finite_game_value(s->shield_hit) && rw_finite_game_value(s->shield_disabled) &&
@@ -23,7 +23,7 @@ static int valid_factors(const rw_damage_factors *f) {
 
 int32_t rw_health_damage(rw_health_state *state, float amount, const rw_damage_factors *factors,
                           uint32_t attacker_id, int32_t time_ms, rw_damage_result *result) {
-    if (!valid_health(state) || !result || !rw_finite_game_value(amount) || !valid_factors(factors) ||
+    if (!rw_valid_health(state) || !result || !rw_finite_game_value(amount) || !valid_factors(factors) ||
         rw_ranges_overlap(state,sizeof(*state),result,sizeof(*result)) ||
         (factors && (rw_ranges_overlap(state,sizeof(*state),factors,sizeof(*factors)) ||
                      rw_ranges_overlap(result,sizeof(*result),factors,sizeof(*factors))))) return RW_INVALID;
@@ -58,14 +58,14 @@ int32_t rw_health_damage(rw_health_state *state, float amount, const rw_damage_f
     }
     s.last_damage_ms=time_ms;
     s.last_attacker_id=attacker_id;
-    if (!valid_health(&s) || !isfinite(amount)) return RW_INVALID;
+    if (!rw_valid_health(&s) || !isfinite(amount)) return RW_INVALID;
     *result=(rw_damage_result){amount,!s.dead && s.health<=0};
     *state=s;
     return RW_OK;
 }
 
 int32_t rw_health_repair(rw_health_state *state, float amount, const rw_damage_factors *factors) {
-    if (!valid_health(state) || !rw_finite_game_value(amount) || amount<0 || !valid_factors(factors) ||
+    if (!rw_valid_health(state) || !rw_finite_game_value(amount) || amount<0 || !valid_factors(factors) ||
         (factors && rw_ranges_overlap(state,sizeof(*state),factors,sizeof(*factors)))) return RW_INVALID;
     if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
     rw_health_state s=*state;
@@ -82,7 +82,7 @@ int32_t rw_health_repair(rw_health_state *state, float amount, const rw_damage_f
         if (missing>health_repair) s.health+=health_repair;
         else s.health=s.max_health;
     }
-    if (!valid_health(&s)) return RW_INVALID;
+    if (!rw_valid_health(&s)) return RW_INVALID;
     *state=s;
     return RW_OK;
 }

@@ -30,6 +30,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
+    private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -50,6 +51,7 @@ public final class RwWorld implements AutoCloseable {
         try {
             sized(config,CONFIG.byteSize());
             library=SymbolLookup.libraryLookup(path.toAbsolutePath(),arena);
+            RwCombat.verifyLayout(library);
             if ((int)bind("rw_unit_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNIT.byteSize() ||
                 (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
                 throw new IllegalStateException("Incompatible world ABI");
@@ -75,6 +77,10 @@ public final class RwWorld implements AutoCloseable {
             getMove=bind("rw_world_get_move",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             formMoves=bind("rw_world_form_moves",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,JAVA_INT,JAVA_INT));
             getFormation=bind("rw_world_get_formation",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setHealth=bind("rw_world_set_health",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getHealth=bind("rw_world_get_health",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            healthDamage=bind("rw_world_health_damage",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS,JAVA_INT,ADDRESS));
+            healthRepair=bind("rw_world_health_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -130,6 +136,19 @@ public final class RwWorld implements AutoCloseable {
     }
     public void getMove(int id,MemorySegment status) throws Throwable {
         check((int)getMove.invokeExact(handle(),id,sized(status,MOVE_STATUS.byteSize())));
+    }
+    public void setHealth(int id,MemorySegment health) throws Throwable {
+        check((int)setHealth.invokeExact(handle(),id,RwCombat.sized(health,RwCombat.HEALTH,false)));
+    }
+    public void getHealth(int id,MemorySegment health) throws Throwable {
+        check((int)getHealth.invokeExact(handle(),id,RwCombat.sized(health,RwCombat.HEALTH,true)));
+    }
+    public void healthDamage(int id,float amount,MemorySegment factors,int attackerId,MemorySegment result) throws Throwable {
+        check((int)healthDamage.invokeExact(handle(),id,amount,RwCombat.factors(factors),attackerId,
+            RwCombat.sized(result,RwCombat.RESULT,true)));
+    }
+    public void healthRepair(int id,float amount,MemorySegment factors) throws Throwable {
+        check((int)healthRepair.invokeExact(handle(),id,amount,RwCombat.factors(factors)));
     }
     public void collide(float delta,int time,int tick) throws Throwable {
         check((int)collide.invokeExact(handle(),delta,time,tick));

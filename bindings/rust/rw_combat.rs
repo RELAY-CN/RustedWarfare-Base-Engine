@@ -1,5 +1,6 @@
 //! 基础受击/修复 ABI；状态由调用方持有，死亡请求由世界生命周期处理。
-use std::ffi::c_int;
+#![allow(dead_code)]
+use std::ffi::{c_int, c_void};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -29,4 +30,11 @@ unsafe extern "C" {
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
                             attacker_id: u32, time_ms: i32, result: *mut DamageResult) -> c_int;
     pub fn rw_health_repair(state: *mut HealthState, amount: f32, factors: *const DamageFactors) -> c_int;
+    pub fn rw_world_set_health(world: *mut c_void, id: u32, state: *const HealthState) -> c_int;
+    pub fn rw_world_get_health(world: *const c_void, id: u32, state: *mut HealthState) -> c_int;
+    pub fn rw_world_health_damage(world: *mut c_void, id: u32, amount: f32,
+                                   factors: *const DamageFactors, attacker_id: u32,
+                                   result: *mut DamageResult) -> c_int;
+    pub fn rw_world_health_repair(world: *mut c_void, id: u32, amount: f32,
+                                   factors: *const DamageFactors) -> c_int;
 }
