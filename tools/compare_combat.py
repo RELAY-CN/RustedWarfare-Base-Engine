@@ -1,0 +1,163 @@
+"""Compare base health and shield transitions against local original bytecode."""
+import argparse
+import ctypes as C
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import random
+import struct
+import subprocess
+import zipfile
+
+from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
+from build import library_path
+from rw_combat import DamageFactors, DamageResult, HealthState, load
+
+
+def cases(seed, samples, apk, steps=600):
+    rng = random.Random(seed)
+    lines, groups = [], []
+
+    def emit(mode, state, factors, amount, index):
+        values = words(state) + words(factors) + [bits(amount), index % 4, (index*17-9999)&0xffffffff, index % 5 != 0]
+        lines.append(mode + " " + hexwords(values))
+        groups.append(mode)
+
+    for mode in ("damage", "repair"):
+        for i in range(samples):
+            s = HealthState(health=rng.uniform(-1,300), max_health=300, shield=rng.uniform(-1,100), max_shield=100,
+                            shield_hit=rng.uniform(-20,20), shield_disabled=rng.choice([0,-0.0,1]),
+                            health_delta=rng.uniform(-20,20), build_progress=rng.choice([0,.5,.99999994,1,1.1]),
+                            last_damage_ms=-9999, last_attacker_id=7, dead=0 if mode == "repair" else i%2)
+            f = DamageFactors(*(rng.choice([-1,0,.5,1,1.75,3]) for _ in range(3)))
+            amount = rng.uniform(.0001,400)
+            if i<128:
+                amount=(0,1,10,10.000000953674316,50,100,100.00000762939453,1000)[i%8]
+                s.health=(0,10,100,1000)[i//8%4]
+                s.shield=(0,10,100,1000)[i//32%4]
+                s.max_health=s.max_shield=1000
+                s.shield_disabled=0
+                s.build_progress=1
+                f=DamageFactors(1,1,1)
+            if mode=="repair" and apk and amount==0: continue
+            emit(mode,s,f,amount,i)
+    # 每条轨迹只初始化一次；后续输入不回写状态，以检查累计误差和引用变化。
+    for scene in range(24):
+        state=HealthState(health=300, max_health=300, shield=50, max_shield=100,
+                          build_progress=(.5,1,1.1)[scene%3], shield_disabled=scene%2)
+        for step in range(steps):
+            mode="damage" if step%5<3 else "repair"
+            factors=DamageFactors(*(rng.choice([-.25,0,.5,1,1.75]) for _ in range(3)))
+            amount=rng.uniform(.0001,35)
+            emit(mode if step==0 else "next_"+mode,state,factors,amount,step+scene*steps)
+    # 显式覆盖 C 允许的有符号基础受击输入；不经过上层负伤修复分派。
+    for i,amount in enumerate((-0.0,-1.0,-10.0)):
+        emit("damage",HealthState(health=100,max_health=100,shield=10,max_shield=10,build_progress=1),
+             DamageFactors(1,1,1),amount,i)
+    return lines,groups
+
+
+def run_c(lib, lines):
+    expected=[]
+    state=None
+    for index,line in enumerate(lines):
+        mode,*tokens=line.split()
+        following=mode.startswith("next_")
+        mode=mode.removeprefix("next_")
+        if mode not in ("damage","repair") or (following and state is None):
+            raise ValueError(f"Invalid health operation at input {index+1}: {line}")
+        v=[int(t,16) for t in tokens]
+        raw=struct.pack("<18I",*v)
+        if not following: state=HealthState.from_buffer_copy(raw[:44])
+        factors=DamageFactors.from_buffer_copy(raw[44:56])
+        amount=struct.unpack("<f",raw[56:60])[0]
+        fp=C.byref(factors) if v[17] else None
+        result=DamageResult()
+        status=(lib.rw_health_damage(C.byref(state),amount,fp,v[15],C.c_int32(v[16]),C.byref(result))
+                if mode=="damage" else lib.rw_health_repair(C.byref(state),amount,fp))
+        if status!=0: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
+        expected.append(hexwords(words(state)+(words(result) if mode=="damage" else [])))
+    return expected
+
+
+def origins(lines):
+    result=[]
+    step=0
+    for index,line in enumerate(lines):
+        step=step+1 if line.startswith("next_") else 0
+        result.append({"input_line":index+1,"step":step})
+    return result
+
+
+def run(args, output, report):
+    desktop=args.desktop.resolve()/"game-lib.jar"
+    with zipfile.ZipFile(args.hps_zip) as archive:
+        names=[n for n in archive.namelist() if n.endswith("/Server-Core/libs/game-lib.jar")]
+        if len(names)!=1: raise ValueError("Exactly one HPS game-lib.jar required")
+        hps=output/"hps-game-lib.jar"
+        hps.write_bytes(archive.read(names[0]))
+    classes=output/"classes"; classes.mkdir(exist_ok=True)
+    subprocess.run(["javac","-J-Duser.language=en","-encoding","UTF-8","-cp",str(args.asm_jar.resolve()),"-d",str(classes),
+                    *[str(ROOT/"tests/oracle"/n) for n in ("ReferenceMath.java","ReferenceUnits.java","ReferenceHealth.java")]],check=True)
+    report["library_sha256"]=sha(args.library)
+    lib=load(args.library)
+    references=[("desktop",desktop),("hps",hps)]+([("apk",args.apk_jar.resolve())] if args.apk_jar else [])
+    for name,jar in references:
+        report["stage"]=name; write_report(output,report)
+        lines,groups=cases(args.seed,args.samples,name=="apk",args.steps)
+        inputs=output/f"{name}-health.txt"; inputs.write_text("\n".join(lines)+"\n",encoding="utf-8")
+        expected=run_c(lib,lines)
+        (output/f"{name}-expected.out").write_text("\n".join(expected)+"\n",encoding="utf-8")
+        entries=list(map(str,[classes,args.asm_jar.resolve(),jar,desktop,args.desktop.resolve()/"libs/*"]))
+        if name=="apk":
+            android=output/"android"; android.mkdir(exist_ok=True)
+            subprocess.run(["javac","-encoding","UTF-8","-cp",os.pathsep.join(entries),"-d",str(android),
+                            *[str(p) for p in (ROOT/"tests/oracle/android/graphics").glob("*.java")]],check=True)
+            entries.insert(0,str(android))
+        actual=output/f"{name}.out"
+        subprocess.run(["java",*(["-Xint"] if args.java_mode=="interpreted" else []),"-cp",os.pathsep.join(entries),
+                        "ReferenceHealth",str(inputs),str(actual),str(jar),name],check=True)
+        result=compare(actual,expected,groups,lines,origins(lines))
+        report["references"][name]={"sha256":sha(jar),**result,"compared_state_words":sum(len(s.split()) for s in expected)}
+        write_report(output,report)
+        print(name,"health snapshots",result["comparisons"],"mismatches",result["mismatches"],flush=True)
+    return all(r["mismatches"]==0 for r in report["references"].values())
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop",type=Path,required=True)
+    parser.add_argument("--hps-zip",type=Path,required=True)
+    parser.add_argument("--asm-jar",type=Path,required=True)
+    parser.add_argument("--apk-jar",type=Path)
+    parser.add_argument("--library",type=Path,default=library_path(ROOT/"build"))
+    parser.add_argument("--output",type=Path,default=ROOT/".local/health-comparison")
+    parser.add_argument("--seed",type=int,default=115)
+    parser.add_argument("--samples",type=int,default=2000)
+    parser.add_argument("--steps",type=int,default=600)
+    parser.add_argument("--java-mode",choices=("mixed","interpreted"),default="mixed")
+    args=parser.parse_args()
+    if args.samples<128: parser.error("--samples must be at least 128 to include boundary inputs")
+    if args.steps<1: parser.error("--steps must be positive")
+    output=args.output.resolve()
+    if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT/".local"):
+        parser.error("Within the repository, --output must be under .local/")
+    output.mkdir(parents=True,exist_ok=True)
+    report={"status":"running","stage":"prepare","seed":args.seed,"samples":args.samples,"steps":args.steps,
+            "java_mode":args.java_mode,"references":{},
+            "started_at":datetime.now(timezone.utc).isoformat()}
+    write_report(output,report)
+    try:
+        passed=run(args,output,report)
+        report["status"]="passed" if passed else "failed"; report["stage"]="complete"
+    except BaseException as error:
+        report["status"]="failed"; report["error"]=f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        report["finished_at"]=datetime.now(timezone.utc).isoformat(); write_report(output,report)
+    print("Health raw-bit comparison",report["status"],"Report:",output/"report.json")
+    if not passed: raise SystemExit(1)
+
+
+if __name__=="__main__":
+    main()
