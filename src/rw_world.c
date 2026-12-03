@@ -1,4 +1,5 @@
 #include "rw_world.h"
+#include "rw_lifecycle.h"
 #include "rw_internal.h"
 #include "rw_terrain_internal.h"
 #include "rw_formation_internal.h"
@@ -34,11 +35,16 @@ typedef struct rw_world_entry {
     int32_t single_node_count;
     int32_t previous, next;
     uint32_t listed, marked;
+    int64_t death_ms;
+    uint32_t lifecycle_enabled, death_policy, present, removed, team_registered;
+    int32_t object_previous, object_next;
 } rw_world_entry;
 
 typedef struct rw_world_bank {
     rw_world_entry *entries;
     int32_t heads[RW_GRID_CELLS], tails[RW_GRID_CELLS];
+    int32_t object_head, object_tail;
+    uint32_t object_count;
 } rw_world_bank;
 
 struct rw_path_job {
@@ -101,11 +107,42 @@ static void free_route(rw_unit_route *route) {
     }
 }
 
+static void free_entry_resources(rw_world_entry *entry) {
+    free_route(entry->route);
+    free_route(entry->incoming);
+    free(entry->orders);
+    entry->route = entry->incoming = NULL;
+    entry->orders = NULL;
+}
+
+static void unlink_object(rw_world_bank *bank, uint32_t slot) {
+    rw_world_entry *e = &bank->entries[slot];
+    if (!e->present) return;
+    if (e->object_previous < 0) bank->object_head = e->object_next;
+    else bank->entries[e->object_previous].object_next = e->object_next;
+    if (e->object_next < 0) bank->object_tail = e->object_previous;
+    else bank->entries[e->object_next].object_previous = e->object_previous;
+    e->object_previous = e->object_next = -1;
+    e->present = 0;
+    --bank->object_count;
+}
+
+static void compact_active_order(rw_world *w) {
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < w->count; ++i)
+        if (w->current.entries[w->order[i]].listed) w->order[count++] = w->order[i];
+    w->count = count;
+}
+
 _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
+_Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
+_Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
 
 uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
 uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
+uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
+uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 
 static int32_t add_java_int(int32_t a, int32_t b) {
     uint32_t raw = (uint32_t)a + (uint32_t)b;
@@ -175,8 +212,9 @@ static void mark_unit_references(rw_world *w, const rw_unit_state *unit, uint32_
 static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     for (uint32_t i = 0; i < w->used; ++i) w->current.entries[i].marked = 0;
     uint32_t length = 0;
-    for (uint32_t i = 0; i < w->count; ++i)
-        mark_reference(w, w->current.entries[w->order[i]].unit.id, &length);
+    /* 全对象列表中的残骸也拥有生命周期，不能因已离开活列表而被回收。 */
+    for (int32_t i = w->current.object_head; i >= 0; i = w->current.entries[i].object_next)
+        mark_reference(w, w->current.entries[i].unit.id, &length);
     /* 添加中的单位也是根；它可能引用刚从世界移除、尚未回收的对象。 */
     mark_unit_references(w, incoming, &length);
     for (uint32_t i = 0; i < length; ++i) {
@@ -189,7 +227,10 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     }
     memset(w->table, 0, w->table_size * sizeof(*w->table));
     for (uint32_t i = 0; i < w->used; ++i) {
-        if (!w->current.entries[i].marked) w->current.entries[i].unit.id = 0;
+        if (!w->current.entries[i].marked) {
+            free_entry_resources(&w->current.entries[i]);
+            w->current.entries[i].unit.id = 0;
+        }
         else index_slot(w, i);
     }
 }
@@ -282,18 +323,14 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
         return RW_ALLOCATION;
     }
     for (uint32_t i = 0; i < RW_GRID_CELLS; ++i) w->current.heads[i] = w->current.tails[i] = -1;
+    w->current.object_head = w->current.object_tail = -1;
     *result = w;
     return RW_OK;
 }
 
 void rw_world_destroy(rw_world *world) {
     if (!world) return;
-    for (uint32_t i=0; i<world->count; ++i) {
-        rw_world_entry *entry = &world->current.entries[world->order[i]];
-        free_route(entry->route);
-        free_route(entry->incoming);
-        free(entry->orders);
-    }
+    for (uint32_t i=0; i<world->used; ++i) free_entry_resources(&world->current.entries[i]);
     while (world->waiting) rw_path_job_destroy(world->waiting);
     while (world->delivered) rw_path_job_destroy(world->delivered);
     for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
@@ -314,7 +351,12 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     rw_world_entry *e = &world->current.entries[slot];
     *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
                           .terrain={.movement_type=RW_MOVE_LAND},
-                          .previous=-1, .next=-1, .listed=1};
+                          .previous=-1, .next=-1, .listed=1, .present=1,
+                          .object_previous=world->current.object_tail, .object_next=-1};
+    if (world->current.object_tail < 0) world->current.object_head = (int32_t)slot;
+    else world->current.entries[world->current.object_tail].object_next = (int32_t)slot;
+    world->current.object_tail = (int32_t)slot;
+    ++world->current.object_count;
     index_slot(world, slot);
     world->order[world->count++] = slot;
     /* 新单位先进入世界列表；空间索引在原版对应帧阶段统一更新。 */
@@ -331,6 +373,7 @@ int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
     if (world->current.entries[slot].has_health &&
         ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_DEAD | RW_UNIT_ACTIVE)))
         return RW_INVALID;
+    if (world->current.entries[slot].lifecycle_enabled && (unit->flags & RW_UNIT_ATTACHED)) return RW_INVALID;
     world->current.entries[slot].unit = *unit;
     return RW_OK;
 }
@@ -360,19 +403,13 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
     }
     e->unit.flags |= RW_UNIT_DEAD;
     if (e->has_health) e->health.dead = 1;
-    free_route(e->route);
-    free_route(e->incoming);
-    free(e->orders);
-    e->orders = NULL;
-    e->route = e->incoming = NULL;
+    free_entry_resources(e);
     e->listed = 0;
+    e->team_registered = 0;
+    e->removed = 1;
+    unlink_object(&world->current,(uint32_t)slot);
     unlink_cell(&world->current, (uint32_t)slot);
-    for (uint32_t i = 0; i < world->count; ++i) {
-        if (world->order[i] != (uint32_t)slot) continue;
-        memmove(&world->order[i], &world->order[i + 1u], (world->count - i - 1u) * sizeof(*world->order));
-        --world->count;
-        break;
-    }
+    compact_active_order(world);
     /* 原版候选/接触记录持有对象引用；删除世界成员不能提前销毁被引用状态。 */
     return RW_OK;
 }
@@ -386,6 +423,7 @@ int32_t rw_world_set_health(rw_world *w, uint32_t id, const rw_health_state *sta
     if (state->last_attacker_id && find_slot(w,state->last_attacker_id) < 0) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     rw_world_entry *e = &w->current.entries[slot];
+    if (e->lifecycle_enabled && state->dead != e->health.dead) return RW_INVALID;
     e->health = *state;
     e->has_health = 1;
     e->unit.flags &= ~(uint32_t)(RW_UNIT_DEAD | RW_UNIT_ACTIVE);
@@ -422,6 +460,47 @@ int32_t rw_world_health_repair(rw_world *w, uint32_t id, float amount, const rw_
     return rw_health_repair(&w->current.entries[slot].health,amount,factors);
 }
 
+int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
+    const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE;
+    if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health) return RW_NOT_FOUND;
+    rw_world_entry *e = &w->current.entries[slot];
+    /* 建筑/挂载死亡还有专属回调，未接入前不能按普通移动单位静默处理。 */
+    if (e->lifecycle_enabled || e->health.dead || e->footprint.kind == RW_FOOTPRINT_BUILDING ||
+        (e->unit.flags & RW_UNIT_ATTACHED)) return RW_INVALID;
+    e->lifecycle_enabled = 1;
+    e->death_policy = policy;
+    e->team_registered = registered;
+    return RW_OK;
+}
+
+uint32_t rw_world_object_count(const rw_world *w) { return w ? w->current.object_count : 0; }
+
+int32_t rw_world_object_id_at(const rw_world *w, uint32_t ordinal, uint32_t *id) {
+    if (!w || !id) return RW_INVALID;
+    if (ordinal >= w->current.object_count) return RW_NOT_FOUND;
+    int32_t slot = w->current.object_head;
+    while (ordinal--) slot = w->current.entries[slot].object_next;
+    *id = w->current.entries[slot].unit.id;
+    return RW_OK;
+}
+
+int32_t rw_world_team_unit_counts(const rw_world *w, int32_t team, rw_team_unit_counts *counts) {
+    if (!w || !counts) return RW_INVALID;
+    rw_team_unit_counts result = {0};
+    /* 三种基础计数从已登记对象投影，避免载入生命值/换队后出现第二份过时计数。 */
+    for (uint32_t i = 0; i < w->count; ++i) {
+        const rw_world_entry *e = &w->current.entries[w->order[i]];
+        if (!e->team_registered || e->unit.team != team) continue;
+        ++result.total;
+        if (e->health.build_progress < 1) ++result.incomplete;
+        else ++result.completed;
+    }
+    *counts = result;
+    return RW_OK;
+}
+
 static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
 
 int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint *fp) {
@@ -429,6 +508,7 @@ int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint
         !rw_finite_game_value(fp->anchor_x) || !rw_finite_game_value(fp->anchor_y)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    if (w->current.entries[slot].lifecycle_enabled && fp->kind == RW_FOOTPRINT_BUILDING) return RW_INVALID;
     w->current.entries[slot].footprint = *fp;
     return RW_OK;
 }
@@ -920,14 +1000,18 @@ int32_t rw_world_queue_move(rw_world *w, uint32_t id, const rw_move_order *order
     return RW_OK;
 }
 
+static rw_move_status move_view(const rw_world_entry *e) {
+    rw_move_status status = {.count=e->order_count,.elapsed=e->order_elapsed,
+                             .near_time=e->near_time,.replan_delay=e->replan_delay};
+    if (e->order_count) status.target = e->orders[e->order_head].target;
+    return status;
+}
+
 int32_t rw_world_get_move(const rw_world *w, uint32_t id, rw_move_status *status) {
     if (!w || !status) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
-    const rw_world_entry *e = &w->current.entries[slot];
-    *status = (rw_move_status){.count=e->order_count,.elapsed=e->order_elapsed,
-                               .near_time=e->near_time,.replan_delay=e->replan_delay};
-    if (e->order_count) status->target = e->orders[e->order_head].target;
+    *status = move_view(&w->current.entries[slot]);
     return RW_OK;
 }
 
@@ -956,7 +1040,8 @@ static int32_t form_group(rw_world *w, uint64_t group, uint32_t loose, uint64_t 
     rw_vec2 target = {0};
     for (uint32_t i = 0; i < w->count; ++i) {
         rw_world_entry *e = &w->pending.entries[w->order[i]];
-        if (!e->order_count || e->order_groups[e->order_head].serial != group || !(e->unit.flags & RW_UNIT_CAN_MOVE)) continue;
+        if (!e->listed || !e->order_count || e->order_groups[e->order_head].serial != group ||
+            !(e->unit.flags & RW_UNIT_CAN_MOVE)) continue;
         target = e->orders[e->order_head].target;
         members[n++] = (rw_group_member){&e->unit,&e->formation,e->terrain.movement_type,&e->order_groups[e->order_head]};
     }
@@ -997,7 +1082,7 @@ static int32_t clear_moves_pending(rw_world *w, rw_world_entry *e, uint64_t *las
     rw_order_group regroup = {0};
     for (uint32_t i = 0; i < w->count; ++i) {
         rw_world_entry *other = &w->pending.entries[w->order[i]];
-        if (other->unit.leader_id != e->unit.id) continue;
+        if (!other->listed || other->unit.leader_id != e->unit.id) continue;
         other->unit.leader_id = 0;
         regroup = other->order_count ? other->order_groups[other->order_head] : (rw_order_group){0};
     }
@@ -1007,6 +1092,112 @@ static int32_t clear_moves_pending(rw_world *w, rw_world_entry *e, uint64_t *las
     }
     e->unit.leader_id = 0;
     return RW_OK;
+}
+
+static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t *last_group) {
+    if (!(e->unit.flags & RW_UNIT_ORDERABLE)) return RW_OK;
+    int32_t result = clear_moves_pending(w,e,last_group);
+    if (result != RW_OK) return result;
+    /* 原版清除已交付航点和候选引用，但待交付寻路请求仍由对象持有。 */
+    e->route = NULL;
+    e->route_index = 0;
+    e->collision.neighbors = (rw_neighbors){0};
+    return RW_OK;
+}
+
+static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
+    rw_world_entry *e = &w->pending.entries[slot];
+    e->team_registered = 0;
+    e->listed = 0;
+    e->health.dead = 1;
+    e->unit.flags |= RW_UNIT_DEAD;
+    e->death_ms = (int64_t)w->config.time_ms;
+    if (e->health.health > 0) e->health.health = 0;
+    unlink_cell(&w->pending,slot);
+    if (e->death_policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+    if (!(e->death_policy & RW_DEATH_KEEP_WRECK)) {
+        int32_t result = clear_lifecycle_pending(w,e,last_group);
+        if (result != RW_OK) return result;
+        unlink_object(&w->pending,slot);
+        e->removed = 1;
+    }
+    e->unit.leader_id = 0;
+    return clear_lifecycle_pending(w,e,last_group);
+}
+
+static void commit_lifecycle(rw_world *w, uint32_t slot, uint64_t last_group) {
+    rw_unit_route *old_route = w->current.entries[slot].route;
+    rw_unit_route *new_route = w->pending.entries[slot].route;
+    w->last_group = last_group;
+    commit_step(w,w->config.time_ms,w->config.tick);
+    compact_active_order(w);
+    if (old_route != new_route) free_route(old_route);
+}
+
+static int32_t lifecycle_slot(const rw_world *w, uint32_t id) {
+    if (!w) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    return slot;
+}
+
+int32_t rw_world_kill(rw_world *w, uint32_t id) {
+    int32_t slot = lifecycle_slot(w,id);
+    if (slot < 0) return slot;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(w);
+    uint64_t last_group = w->last_group;
+    int32_t result = kill_pending(w,(uint32_t)slot,&last_group);
+    if (result == RW_OK) commit_lifecycle(w,(uint32_t)slot,last_group);
+    return result;
+}
+
+int32_t rw_world_check_death(rw_world *w, uint32_t id) {
+    int32_t slot = lifecycle_slot(w,id);
+    if (slot < 0) return slot;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    const rw_health_state *health = &w->current.entries[slot].health;
+    return !health->dead && health->health <= 0 ? rw_world_kill(w,id) : RW_OK;
+}
+
+int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors,
+                        uint32_t attacker_id, rw_damage_result *result) {
+    if (!result || (factors && rw_ranges_overlap(factors,sizeof(*factors),result,sizeof(*result)))) return RW_INVALID;
+    int32_t slot = lifecycle_slot(w,id);
+    if (slot < 0) return slot;
+    if (attacker_id && find_slot(w,attacker_id) < 0) return RW_NOT_FOUND;
+    rw_health_state health = w->current.entries[slot].health;
+    rw_damage_result damage;
+    int32_t status = rw_health_damage(&health,amount,factors,attacker_id,w->config.time_ms,&damage);
+    if (status != RW_OK) return status;
+    begin_step(w);
+    w->pending.entries[slot].health = health;
+    uint64_t last_group = w->last_group;
+    if (damage.death_requested) status = kill_pending(w,(uint32_t)slot,&last_group);
+    if (status != RW_OK) return status;
+    commit_lifecycle(w,(uint32_t)slot,last_group);
+    *result = damage;
+    return RW_OK;
+}
+
+static int32_t remove_lifecycle_object(rw_world *w, uint32_t slot) {
+    if (!w->current.entries[slot].health.dead) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(w);
+    rw_world_entry *e = &w->pending.entries[slot];
+    uint64_t last_group = w->last_group;
+    int32_t status = clear_lifecycle_pending(w,e,&last_group);
+    if (status != RW_OK) return status;
+    e->team_registered = e->listed = 0;
+    e->removed = 1;
+    unlink_object(&w->pending,slot);
+    commit_lifecycle(w,slot,last_group);
+    return RW_OK;
+}
+
+int32_t rw_world_remove_wreck(rw_world *w, uint32_t id) {
+    int32_t slot = lifecycle_slot(w,id);
+    return slot < 0 ? slot : remove_lifecycle_object(w,(uint32_t)slot);
 }
 
 int32_t rw_world_clear_moves(rw_world *w, uint32_t id) {
@@ -1090,6 +1281,16 @@ int32_t rw_world_command_move(rw_world *w, const uint32_t *ids, uint32_t count,
     return result;
 }
 
+static rw_unit_path_state path_view(const rw_world_entry *e) {
+    rw_unit_path_state state = {.target=e->path_target,.pending=e->incoming != NULL,
+                               .single_node_count=e->single_node_count};
+    if (e->route) {
+        state.count = e->route->count-e->route_index;
+        state.truncated = !e->route_cleared && e->route->truncated;
+    }
+    return state;
+}
+
 int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_state *state,
                                rw_vec2 *points, uint32_t capacity) {
     size_t bytes = (size_t)capacity * sizeof(*points);
@@ -1099,14 +1300,27 @@ int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_stat
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     const rw_world_entry *e = &w->current.entries[slot];
     const rw_unit_route *route = e->route;
-    *state = (rw_unit_path_state){.target=e->path_target,.pending=e->incoming != NULL,
-                                  .single_node_count=e->single_node_count};
+    *state = path_view(e);
     if (route) {
-        state->count = route->count - e->route_index;
-        state->truncated = !e->route_cleared && route->truncated;
         if (capacity < state->count) return RW_CAPACITY;
         if (state->count) memcpy(points,route->points+e->route_index,(size_t)state->count*sizeof(*points));
     }
+    return RW_OK;
+}
+
+int32_t rw_world_get_object(const rw_world *w, uint32_t id, rw_object_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    memset(state,0,sizeof(*state));
+    state->unit = e->unit;
+    state->collision = e->collision;
+    state->health = e->health;
+    state->lifecycle = (rw_lifecycle_state){e->death_ms,e->listed,e->present,e->removed,e->team_registered};
+    state->formation = e->formation;
+    state->move = move_view(e);
+    state->path = path_view(e);
     return RW_OK;
 }
 
@@ -1147,6 +1361,9 @@ static void begin_step(rw_world *w) {
     memcpy(w->pending.entries, w->current.entries, w->used * sizeof(*w->current.entries));
     memcpy(w->pending.heads, w->current.heads, sizeof(w->current.heads));
     memcpy(w->pending.tails, w->current.tails, sizeof(w->current.tails));
+    w->pending.object_head = w->current.object_head;
+    w->pending.object_tail = w->current.object_tail;
+    w->pending.object_count = w->current.object_count;
 }
 
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick) {

@@ -21,6 +21,13 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout MOVE_ORDER=MemoryLayout.structLayout(VEC2,JAVA_INT);
     public static final MemoryLayout MOVE_STATUS=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     public static final MemoryLayout FORMATION=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,VEC2,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
+    public static final int KEEP_WRECK=1, CLEAR_COLLIDABLE=2;
+    public static final MemoryLayout LIFECYCLE=MemoryLayout.structLayout(JAVA_LONG,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
+    public static final MemoryLayout OBJECT=MemoryLayout.structLayout(UNIT,COLLISION,RwCombat.HEALTH,
+        LIFECYCLE,FORMATION,MOVE_STATUS,PATH_STATE);
+    public static final MemoryLayout TEAM_UNIT_COUNTS=MemoryLayout.sequenceLayout(3,JAVA_INT);
+    public static final long OBJECT_HEALTH=UNIT.byteSize()+COLLISION.byteSize(),
+        OBJECT_LIFECYCLE=OBJECT_HEALTH+RwCombat.HEALTH.byteSize();
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
     public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
         ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,LEADER_ID=28,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
@@ -31,6 +38,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
+    private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -81,6 +89,18 @@ public final class RwWorld implements AutoCloseable {
             getHealth=bind("rw_world_get_health",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             healthDamage=bind("rw_world_health_damage",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS,JAVA_INT,ADDRESS));
             healthRepair=bind("rw_world_health_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS));
+            if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
+                (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize())
+                throw new IllegalStateException("Incompatible lifecycle ABI");
+            enableLifecycle=bind("rw_world_enable_lifecycle",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
+            getObject=bind("rw_world_get_object",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            objectCount=bind("rw_world_object_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
+            objectIdAt=bind("rw_world_object_id_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            teamUnitCounts=bind("rw_world_team_unit_counts",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            kill=bind("rw_world_kill",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            checkDeath=bind("rw_world_check_death",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            damage=bind("rw_world_damage",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS,JAVA_INT,ADDRESS));
+            removeWreck=bind("rw_world_remove_wreck",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -149,6 +169,27 @@ public final class RwWorld implements AutoCloseable {
     }
     public void healthRepair(int id,float amount,MemorySegment factors) throws Throwable {
         check((int)healthRepair.invokeExact(handle(),id,amount,RwCombat.factors(factors)));
+    }
+    public void enableLifecycle(int id,int policy,boolean registered) throws Throwable {
+        check((int)enableLifecycle.invokeExact(handle(),id,policy,registered ? 1 : 0));
+    }
+    public void getObject(int id,MemorySegment state) throws Throwable {
+        if (state.address()%OBJECT.byteAlignment()!=0) throw new IllegalArgumentException("Unaligned object buffer");
+        check((int)getObject.invokeExact(handle(),id,RwCombat.sized(state,OBJECT,true)));
+    }
+    public int objectCount() throws Throwable { return (int)objectCount.invokeExact(handle()); }
+    public void objectIdAt(int ordinal,MemorySegment id) throws Throwable {
+        check((int)objectIdAt.invokeExact(handle(),ordinal,RwCombat.sized(id,JAVA_INT,true)));
+    }
+    public void teamUnitCounts(int team,MemorySegment counts) throws Throwable {
+        check((int)teamUnitCounts.invokeExact(handle(),team,RwCombat.sized(counts,TEAM_UNIT_COUNTS,true)));
+    }
+    public void kill(int id) throws Throwable { check((int)kill.invokeExact(handle(),id)); }
+    public void checkDeath(int id) throws Throwable { check((int)checkDeath.invokeExact(handle(),id)); }
+    public void removeWreck(int id) throws Throwable { check((int)removeWreck.invokeExact(handle(),id)); }
+    public void damage(int id,float amount,MemorySegment factors,int attackerId,MemorySegment result) throws Throwable {
+        check((int)damage.invokeExact(handle(),id,amount,RwCombat.factors(factors),attackerId,
+            RwCombat.sized(result,RwCombat.RESULT,true)));
     }
     public void collide(float delta,int time,int tick) throws Throwable {
         check((int)collide.invokeExact(handle(),delta,time,tick));
