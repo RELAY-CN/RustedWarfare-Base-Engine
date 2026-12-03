@@ -1,6 +1,7 @@
 #ifndef RW_COMBAT_H
 #define RW_COMBAT_H
 #include "rw_engine.h"
+#include "rw_world.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,17 @@ RW_API int32_t rw_health_damage(rw_health_state *state, float amount, const rw_d
                                 uint32_t attacker_id, int32_t time_ms, rw_damage_result *result);
 /* 执行基础修复计算；amount 非负，倍率可有符号；不触发受击计时或死亡回调。 */
 RW_API int32_t rw_health_repair(rw_health_state *state, float amount, const rw_damage_factors *factors);
+
+/* 装入/读取世界持有的生命值。装入时同步 DEAD/ACTIVE 视图，不执行死亡或建造事件。
+ * 非零攻击者 ID 必须对应世界保留的对象；未装入生命值的单位返回 RW_NOT_FOUND。 */
+RW_API int32_t rw_world_set_health(rw_world *world, uint32_t id, const rw_health_state *state);
+RW_API int32_t rw_world_get_health(const rw_world *world, uint32_t id, rw_health_state *state);
+/* 使用世界时钟执行基础方法，仍只报告死亡请求；完整命中/生命周期入口另行处理。 */
+RW_API int32_t rw_world_health_damage(rw_world *world, uint32_t id, float amount,
+                                     const rw_damage_factors *factors, uint32_t attacker_id,
+                                     rw_damage_result *result);
+RW_API int32_t rw_world_health_repair(rw_world *world, uint32_t id, float amount,
+                                     const rw_damage_factors *factors);
 
 #ifdef __cplusplus
 }

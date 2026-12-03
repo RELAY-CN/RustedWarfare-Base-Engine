@@ -17,6 +17,8 @@ typedef struct rw_unit_route {
 
 typedef struct rw_world_entry {
     rw_unit_state unit;
+    rw_health_state health;
+    uint32_t has_health;
     rw_collision_state collision;
     rw_terrain_state terrain;
     rw_unit_footprint footprint;
@@ -180,6 +182,7 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     for (uint32_t i = 0; i < length; ++i) {
         rw_world_entry *e = &w->current.entries[w->queue[i]];
         mark_unit_references(w, &e->unit, &length);
+        if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
         /* 候选数组未使用的旧槽位也仍是 Java 对象引用，不能提前释放。 */
         for (uint32_t j = 0; j < RW_NEIGHBOR_CAPACITY; ++j)
             mark_reference(w, e->collision.neighbors.ids[j], &length);
@@ -324,6 +327,10 @@ int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
     if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
     if ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_MOBILE | RW_UNIT_ORDERABLE))
         return RW_INVALID;
+    /* 生命值装入后 DEAD/ACTIVE 是其投影，禁止另一入口建立矛盾事实源。 */
+    if (world->current.entries[slot].has_health &&
+        ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_DEAD | RW_UNIT_ACTIVE)))
+        return RW_INVALID;
     world->current.entries[slot].unit = *unit;
     return RW_OK;
 }
@@ -352,6 +359,7 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
         e->collision.neighbors = (rw_neighbors){0};
     }
     e->unit.flags |= RW_UNIT_DEAD;
+    if (e->has_health) e->health.dead = 1;
     free_route(e->route);
     free_route(e->incoming);
     free(e->orders);
@@ -370,6 +378,49 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
 }
 
 uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
+
+int32_t rw_world_set_health(rw_world *w, uint32_t id, const rw_health_state *state) {
+    if (!w || !rw_valid_health(state)) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    if (state->last_attacker_id && find_slot(w,state->last_attacker_id) < 0) return RW_NOT_FOUND;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    rw_world_entry *e = &w->current.entries[slot];
+    e->health = *state;
+    e->has_health = 1;
+    e->unit.flags &= ~(uint32_t)(RW_UNIT_DEAD | RW_UNIT_ACTIVE);
+    if (state->dead) e->unit.flags |= RW_UNIT_DEAD;
+    if (state->build_progress >= 1) e->unit.flags |= RW_UNIT_ACTIVE;
+    return RW_OK;
+}
+
+int32_t rw_world_get_health(const rw_world *w, uint32_t id, rw_health_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health)
+        return RW_NOT_FOUND;
+    *state = w->current.entries[slot].health;
+    return RW_OK;
+}
+
+int32_t rw_world_health_damage(rw_world *w, uint32_t id, float amount,
+                               const rw_damage_factors *factors, uint32_t attacker_id,
+                               rw_damage_result *result) {
+    if (!w || !result) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health ||
+        (attacker_id && find_slot(w,attacker_id) < 0)) return RW_NOT_FOUND;
+    /* 基础入口不改变死亡/建造状态，二者投影在此保持不变。 */
+    return rw_health_damage(&w->current.entries[slot].health,amount,factors,attacker_id,w->config.time_ms,result);
+}
+
+int32_t rw_world_health_repair(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors) {
+    if (!w) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health)
+        return RW_NOT_FOUND;
+    return rw_health_repair(&w->current.entries[slot].health,amount,factors);
+}
 
 static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
 

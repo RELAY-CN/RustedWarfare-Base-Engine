@@ -45,10 +45,94 @@ static int repair(void) {
     return 0;
 }
 
+static rw_unit_state world_unit(uint32_t id) {
+    return (rw_unit_state){.motion={.y_scale=1}, .id=id, .radius=1, .mass=1,
+        .flags=RW_UNIT_ACTIVE | RW_UNIT_ORDERABLE};
+}
+
+static int world_health(void) {
+    rw_world_config config={.capacity=2,.map_width=64,.map_height=64,.tile_width=20,.tile_height=20,.time_ms=41};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    rw_unit_state a=world_unit(1),b=world_unit(2),read_unit;
+    rw_collision_state collision;
+    CHECK(RW_OK == rw_world_add(w,&a) && RW_OK == rw_world_add(w,&b));
+    rw_health_state s={.health=100,.max_health=100,.shield=10,.max_shield=10,.build_progress=1};
+    rw_health_state read={.health=77},before=read;
+    CHECK(RW_NOT_FOUND == rw_world_get_health(w,1,&read));
+    CHECK(!memcmp(&before,&read,sizeof(read)));
+    CHECK(RW_OK == rw_world_set_health(w,1,&s));
+    rw_damage_factors factors={2,.5f,3};
+    rw_damage_result r={0};
+    CHECK(RW_OK == rw_world_health_damage(w,1,6,&factors,2,&r));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read));
+    CHECK(read.health==97 && read.shield==0 && read.last_attacker_id==2 && read.last_damage_ms==41);
+    CHECK(r.remaining==-2 && !r.death_requested);
+    before=read;
+    rw_damage_result result_before=r;
+    CHECK(RW_NOT_FOUND == rw_world_health_damage(w,1,1,NULL,99,&r));
+    CHECK(!memcmp(&result_before,&r,sizeof(r)));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && !memcmp(&before,&read,sizeof(read)));
+    read.last_attacker_id=99;
+    CHECK(RW_NOT_FOUND == rw_world_set_health(w,1,&read));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && !memcmp(&before,&read,sizeof(read)));
+    CHECK(RW_OK == rw_world_remove(w,2));
+    /* 只有伤害来源引用时，扩容/回收也不能重用已移除攻击者的身份。 */
+    for (uint32_t id=3;id<40;++id) {
+        rw_unit_state temporary=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&temporary));
+        CHECK(RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_INVALID == rw_world_add(w,&b));
+    CHECK(RW_OK == rw_world_health_damage(w,1,1,NULL,2,&r));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_health_repair(w,1,5,NULL));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read));
+    CHECK(read.health==96 && read.shield==5 && read.last_attacker_id==2 && read.last_damage_ms==41);
+    CHECK(RW_OK == rw_world_health_damage(w,1,0,NULL,0,&r));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && read.last_damage_ms==57 && read.last_attacker_id==0);
+    /* 后续帧失败保留生命值、时钟和投影标志。 */
+    b=world_unit(100); b.flags|=RW_UNIT_CAN_MOVE;
+    b.motion.x=1000000; b.motion.speed=1; b.motion.throttle=1;
+    CHECK(RW_OK == rw_world_add(w,&b));
+    before=read;
+    CHECK(RW_INVALID == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && !memcmp(&before,&read,sizeof(read)));
+    CHECK(RW_OK == rw_world_get(w,1,&read_unit,&collision));
+    read_unit.flags^=RW_UNIT_DEAD;
+    CHECK(RW_INVALID == rw_world_set(w,&read_unit));
+    read_unit.flags^=RW_UNIT_DEAD | RW_UNIT_ACTIVE;
+    CHECK(RW_INVALID == rw_world_set(w,&read_unit));
+    read.dead=1; read.build_progress=.5f;
+    CHECK(RW_OK == rw_world_set_health(w,1,&read));
+    CHECK(RW_OK == rw_world_get(w,1,&read_unit,&collision));
+    CHECK((read_unit.flags & (RW_UNIT_DEAD|RW_UNIT_ACTIVE))==RW_UNIT_DEAD);
+    CHECK(RW_OK == rw_world_health_damage(w,1,1000,NULL,0,&r) && !r.death_requested);
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && read.dead==1 && read.health==0);
+    read.dead=0; read.build_progress=1; read.health=1;
+    CHECK(RW_OK == rw_world_set_health(w,1,&read));
+    CHECK(RW_OK == rw_world_health_damage(w,1,2,NULL,0,&r) && r.death_requested);
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && read.dead==0 && read.health==0);
+    before=read;
+    CHECK(RW_INVALID == rw_world_health_damage(w,1,1,&factors,0,(rw_damage_result *)&factors));
+    CHECK(RW_INVALID == rw_world_health_repair(w,1,-1,NULL));
+    read.health=NAN;
+    CHECK(RW_INVALID == rw_world_set_health(w,1,&read));
+    CHECK(RW_OK == rw_world_get_health(w,1,&read) && !memcmp(&before,&read,sizeof(read)));
+    CHECK(RW_OK == rw_world_remove(w,1));
+    CHECK(RW_NOT_FOUND == rw_world_get_health(w,1,&read));
+    rw_world_destroy(w);
+    CHECK(RW_INVALID == rw_world_get_health(NULL,1,&read));
+    CHECK(RW_INVALID == rw_world_set_health(NULL,1,&read));
+    CHECK(RW_INVALID == rw_world_health_damage(NULL,1,1,NULL,0,&r));
+    CHECK(RW_INVALID == rw_world_health_repair(NULL,1,1,NULL));
+    return 0;
+}
+
 int main(void) {
     CHECK(sizeof(rw_health_state)==44 && sizeof(rw_damage_factors)==12 && sizeof(rw_damage_result)==8);
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
-    CHECK(!damage() && !repair());
+    CHECK(!damage() && !repair() && !world_health());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

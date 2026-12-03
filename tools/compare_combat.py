@@ -12,6 +12,7 @@ import zipfile
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from build import library_path
 from rw_combat import DamageFactors, DamageResult, HealthState, load
+from rw_world import UnitState, WorldConfig
 
 
 def cases(seed, samples, apk, steps=600):
@@ -57,9 +58,28 @@ def cases(seed, samples, apk, steps=600):
     return lines,groups
 
 
-def run_c(lib, lines):
+def run_c(lib, lines, world=False):
+    handle=C.c_void_p()
+    if world:
+        config=WorldConfig(5,64,64,20,20,0,0)
+        if lib.rw_world_create(C.byref(config),C.byref(handle))!=0:
+            raise RuntimeError("Cannot create health world")
+    try:
+        if world:
+            for identity in (1,2,3,7,0xfffffffe):
+                unit=UnitState(id=identity,radius=1,mass=1)
+                unit.motion.y_scale=1
+                if lib.rw_world_add(handle,C.byref(unit))!=0:
+                    raise RuntimeError("Cannot add health world unit")
+        return run_c_operations(lib,lines,handle)
+    finally:
+        if handle: lib.rw_world_destroy(handle)
+
+
+def run_c_operations(lib, lines, world):
     expected=[]
     state=None
+    target=0xfffffffe
     for index,line in enumerate(lines):
         mode,*tokens=line.split()
         following=mode.startswith("next_")
@@ -68,14 +88,25 @@ def run_c(lib, lines):
             raise ValueError(f"Invalid health operation at input {index+1}: {line}")
         v=[int(t,16) for t in tokens]
         raw=struct.pack("<18I",*v)
-        if not following: state=HealthState.from_buffer_copy(raw[:44])
+        if not following:
+            state=HealthState.from_buffer_copy(raw[:44])
+            if world and lib.rw_world_set_health(world,target,C.byref(state))!=0:
+                raise RuntimeError(f"Cannot set health at input {index+1}")
         factors=DamageFactors.from_buffer_copy(raw[44:56])
         amount=struct.unpack("<f",raw[56:60])[0]
         fp=C.byref(factors) if v[17] else None
         result=DamageResult()
-        status=(lib.rw_health_damage(C.byref(state),amount,fp,v[15],C.c_int32(v[16]),C.byref(result))
-                if mode=="damage" else lib.rw_health_repair(C.byref(state),amount,fp))
+        if world:
+            if lib.rw_world_collide(world,0,C.c_int32(v[16]),index)!=0:
+                raise RuntimeError(f"Cannot set world clock at input {index+1}")
+            status=(lib.rw_world_health_damage(world,target,amount,fp,v[15],C.byref(result))
+                    if mode=="damage" else lib.rw_world_health_repair(world,target,amount,fp))
+        else:
+            status=(lib.rw_health_damage(C.byref(state),amount,fp,v[15],C.c_int32(v[16]),C.byref(result))
+                    if mode=="damage" else lib.rw_health_repair(C.byref(state),amount,fp))
         if status!=0: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
+        if world and lib.rw_world_get_health(world,target,C.byref(state))!=0:
+            raise RuntimeError(f"Cannot read health at input {index+1}")
         expected.append(hexwords(words(state)+(words(result) if mode=="damage" else [])))
     return expected
 
@@ -106,7 +137,7 @@ def run(args, output, report):
         report["stage"]=name; write_report(output,report)
         lines,groups=cases(args.seed,args.samples,name=="apk",args.steps)
         inputs=output/f"{name}-health.txt"; inputs.write_text("\n".join(lines)+"\n",encoding="utf-8")
-        expected=run_c(lib,lines)
+        expected=run_c(lib,lines,args.world)
         (output/f"{name}-expected.out").write_text("\n".join(expected)+"\n",encoding="utf-8")
         entries=list(map(str,[classes,args.asm_jar.resolve(),jar,desktop,args.desktop.resolve()/"libs/*"]))
         if name=="apk":
@@ -136,6 +167,7 @@ def main():
     parser.add_argument("--samples",type=int,default=2000)
     parser.add_argument("--steps",type=int,default=600)
     parser.add_argument("--java-mode",choices=("mixed","interpreted"),default="mixed")
+    parser.add_argument("--world",action="store_true",help="Keep C health in the persistent world and use its clock")
     args=parser.parse_args()
     if args.samples<128: parser.error("--samples must be at least 128 to include boundary inputs")
     if args.steps<1: parser.error("--steps must be positive")
@@ -144,7 +176,7 @@ def main():
         parser.error("Within the repository, --output must be under .local/")
     output.mkdir(parents=True,exist_ok=True)
     report={"status":"running","stage":"prepare","seed":args.seed,"samples":args.samples,"steps":args.steps,
-            "java_mode":args.java_mode,"references":{},
+            "java_mode":args.java_mode,"world":args.world,"references":{},
             "started_at":datetime.now(timezone.utc).isoformat()}
     write_report(output,report)
     try:
