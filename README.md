@@ -32,6 +32,8 @@ python tools/run_examples.py
 
 第二条命令需要 Python 3.9+、JDK 22+ 和 Rust 1.85+，会实际编译 Java、Rust 示例，并运行三种语言。工具缺失或任何结果不符都会失败，不会跳过。可用 `--rustc`、`--rust-linker`、`--java`、`--javac` 指定路径。
 
+工具优先使用显式参数及系统 PATH。Windows 上未找到 C 编译器或 Rust 时，脚本从共享目录 `C:\LIbs` 查找便携 Zig 和 Rust，也可通过 `RW_TOOLS_DIR` 指定共享位置。第三方工具和依赖集中存放在此目录，安装包和一次性解包副本用完即删；不会自动下载到仓库或 `.codex-tasks`。私有参考和验证原始输出仍只保存在 `.local`。
+
 支持显式选择编译器，例如安装了 Zig 时：
 
 ```sh

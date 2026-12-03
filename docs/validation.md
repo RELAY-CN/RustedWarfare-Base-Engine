@@ -2,6 +2,8 @@
 
 验证日期：2026-12-01 至 2026-12-03。以下是本机运行结果，不代表其他编译器、操作系统或完整对局已获验证。各阶段的库哈希对应当时产物，最新移动命令验证见文末。
 
+2026-12-03 本地存储整理：可复用第三方工具统一迁到 `C:/LIbs`，版本记录在该目录 README。已完成差分的大型 `.out` 文件改为同目录 `.out.gz`，压缩后逐文件解压核对 SHA-256 与长度，再删除明文副本；原始报告与失败记录保留，归档清单在 `.local/output-archive-manifest.json`。这些私有文件不进入版本库。
+
 ## 扩大验证与真实修复
 
 首版推送后新增原始浮点位采样、subnormal、正负零、sin/cos 索引及 atan 半格阈值两侧的相邻值。单位夹具增加零速度、极小加速度、负/零纵向缩放、穿透分段阈值、极端质量比、非零接触记录、静态单位、tick 回绕，以及 2/4/8/16 个单位的连续状态组合。
@@ -25,7 +27,7 @@ MSVC 首次构建因 UTF-8 文件被按代码页 936 读取而触发 C4819，已
 复现示例：
 
 ```sh
-python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --apk-jar ".local/reference/apk.jar" --asm-jar ".local/tools/asm.jar" --samples 3000 --steps 600 --math-seed 151 --unit-seed 115 --library build-msvc/rw_engine.dll --output .local/verification-msvc
+python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --apk-jar ".local/reference/apk.jar" --asm-jar "C:/LIbs/asm.jar" --samples 3000 --steps 600 --math-seed 151 --unit-seed 115 --library build-msvc/rw_engine.dll --output .local/verification-msvc
 ```
 
 其他组替换上表种子与库路径；纯解释组加 `--java-mode interpreted`。MSVC 需在 x64 Developer Command Prompt 中用 CMake 构建。Clang Debug 使用 `python tools/build.py --debug --build-dir build-debug --test`。
@@ -177,7 +179,7 @@ CMake 生成的 DLL 也通过三个示例。Rust 初次采用 Zig 链接器时�
 命令可按本机参考路径替换后重跑：
 
 ```sh
-python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --apk-jar ".local/reference/apk.jar" --asm-jar ".local/tools/asm.jar" --samples 2000
+python tools/compare_reference.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --apk-jar ".local/reference/apk.jar" --asm-jar "C:/LIbs/asm.jar" --samples 2000
 ```
 
 对 CMake 产物再运行同样输入，增加 `--library build-cmake/rw_engine.dll --output .local/comparison-cmake`。两个构建各自独立对比下表数据，**每个构建 256,749 条记录、0 差异**。没有把同一输入的重跑统计成更多独立场景。
