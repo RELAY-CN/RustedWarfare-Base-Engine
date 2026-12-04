@@ -14,7 +14,7 @@ from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_r
 from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2
 from rw_lifecycle import ObjectState, TeamUnitCounts, load
-from rw_terrain import MoveOrder, load as load_terrain
+from rw_terrain import Footprint, TileRect, TileCost, MoveOrder, load as load_terrain
 from rw_world import UnitState, WorldConfig
 
 
@@ -69,11 +69,51 @@ def cases(seed, scenes, targets=False):
     return lines
 
 
+def building_cases(seed, scenes, targets=False):
+    rng = random.Random(seed)
+    lines = []
+    for scene in range(scenes):
+        cfg = WorldConfig(6, 16, 16, 20, 20, scene, 0)
+        lines.append("new " + hexwords(words(cfg)))
+        # 初始八种移动层直接提供给双方；只比较真实死亡引发的地图变化。
+        layers = []
+        for kind in range(8):
+            cells = (TileCost * 256)()
+            for cell in cells:
+                cell.clearance = -1 if kind in (0, 2, 3) else 4
+            layers += words(cells)
+        lines.append("layers 256 " + hexwords(layers))
+        for identity in range(1, 7):
+            u = UnitState(id=identity, team=identity % 2, flags=1026, radius=10, mass=3000)
+            u.motion.x = 30 + (identity % 3) * 100
+            u.motion.y = 90 + (identity // 3) * 80
+            u.motion.y_scale = 1
+            h = HealthState(health=100, max_health=100, build_progress=1 if identity % 3 else .5)
+            policy = 4 | ((identity + scene) % 2)
+            lines.append("add " + hexwords(words(u) + words(h)) + f" {policy} 1")
+            movement = [-1, -1, rng.randrange(2), rng.randrange(2)]
+            placement = [-2, -2, 2, 2]
+            lines.append(f"footprint {identity} " + hexwords([bits(10), bits(10)]) + " " +
+                         " ".join(map(str, movement + placement)))
+        if targets:
+            for identity in range(1, 7):
+                lines.append(f"targets {identity} {identity % 6 + 1} 1 2 {identity} {identity % 6 + 1}")
+        lines += ["buildings 0", "dump"]
+        for identity in range(1, 7):
+            lines += [f"damage {identity} {identity % 6 + 1} {bits(200):08x} {scene + identity}", "dump"]
+            if identity == 1:
+                # 用同一已死亡对象耗尽配额，后续建筑死亡必须按原版延期更新。
+                lines += [f"kill 1 {scene}" for _ in range(49)] + ["dump"]
+            lines += [f"kill {identity} -1", "dump", f"erase {identity} 0", "dump"]
+        lines += ["buildings 0", "dump"]
+    return lines
+
+
 def decode(tokens, layout):
     return layout.from_buffer_copy(struct.pack("<" + "I" * len(tokens), *(int(t, 16) for t in tokens)))
 
 
-def snapshot(lib, world, created, teams, include_targets):
+def snapshot(lib, world, created, teams, include_targets, terrain, map_cells):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -111,6 +151,12 @@ def snapshot(lib, world, created, teams, include_targets):
             if lib.rw_world_get_targets(world, identity, C.byref(state), ids, len(ids)):
                 raise RuntimeError("Cannot read turret targets")
             values += words(state) + list(ids)
+    if map_cells:
+        for kind in range(8):
+            cells = (TileCost * map_cells)()
+            if terrain.rw_world_get_cost_layer(world, kind, cells, map_cells):
+                raise RuntimeError("Cannot read map costs")
+            values += words(cells)
     return hexwords([value & 0xffffffff for value in values])
 
 
@@ -119,6 +165,7 @@ def run_c(library, lines):
     world = C.c_void_p()
     expected, created, teams = [], [], set()
     include_targets = False
+    map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
             op, *tokens = line.split()
@@ -130,17 +177,41 @@ def run_c(library, lines):
                 status = lib.rw_world_create(C.byref(config), C.byref(world))
                 created, teams = [], set()
                 include_targets = False
+                map_cells, pending_lifecycle = 0, {}
             elif op == "add":
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
-                for method, parameters in (
+                operations = [
                     (lib.rw_world_add, (world, C.byref(unit))),
                     (lib.rw_world_set_health, (world, unit.id, C.byref(health))),
-                    (lib.rw_world_enable_lifecycle, (world, unit.id, int(tokens[49]), int(tokens[50]))),
-                ):
+                ]
+                policy, registered = int(tokens[49]), int(tokens[50])
+                if policy & 4: pending_lifecycle[unit.id] = policy, registered
+                else: operations.append((lib.rw_world_enable_lifecycle, (world, unit.id, policy, registered)))
+                for method, parameters in operations:
                     result = method(*parameters)
                     if result: raise RuntimeError(f"C add status {result} at input {index+1}")
                 created.append(unit.id)
                 teams.add(unit.team)
+            elif op == "layers":
+                map_cells = int(tokens[0])
+                if len(tokens) != 1 + map_cells * 8: raise ValueError("Layer size mismatch")
+                for kind in range(8):
+                    cells = decode(tokens[1 + kind * map_cells:1 + (kind + 1) * map_cells], TileCost * map_cells)
+                    status = terrain.rw_world_set_cost_layer(world, kind, cells, map_cells)
+                    if status: raise RuntimeError(f"C layer status {status}")
+            elif op == "footprint":
+                identity = int(tokens[0])
+                anchor = decode(tokens[1:3], Vec2)
+                bounds = list(map(int, tokens[3:]))
+                fp = Footprint(1, anchor.x, anchor.y, TileRect(*bounds[:4]), TileRect(*bounds[4:]))
+                status = terrain.rw_world_set_footprint(world, identity, C.byref(fp))
+                if status: raise RuntimeError(f"C footprint status {status}")
+                if identity in pending_lifecycle:
+                    status = lib.rw_world_enable_lifecycle(world, identity, *pending_lifecycle.pop(identity))
+            elif op == "buildings":
+                identity = int(tokens[0])
+                status = (terrain.rw_world_building_changed(world, identity) if identity else
+                          terrain.rw_world_rebuild_buildings(world))
             elif op == "targets":
                 identity, attack, active, stored, *ids = map(int, tokens)
                 if stored != len(ids): raise ValueError("Target count does not match input")
@@ -169,7 +240,7 @@ def run_c(library, lines):
                 status = lib.rw_world_clock(world, C.byref(ms), C.byref(tick))
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
-                if not status: expected.append(snapshot(lib, world, created, teams, include_targets))
+                if not status: expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -190,7 +261,7 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    lines = cases(args.seed, args.scenes, args.targets)
+    lines = (building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
     source = output / "input.txt"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
     expected = run_c(args.library, lines)
@@ -231,6 +302,7 @@ def main():
     parser.add_argument("--scenes", type=int, default=96)
     parser.add_argument("--java-mode", choices=("mixed", "interpreted"), default="mixed")
     parser.add_argument("--targets", action="store_true", help="Compare attack and turret references, including unused slots")
+    parser.add_argument("--buildings", action="store_true", help="Compare base building death and occupancy/clearance updates")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
     output = args.output.resolve()
@@ -238,7 +310,7 @@ def main():
         parser.error("Private reference outputs must be under this repository's .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "java_mode": args.java_mode, "targets": args.targets,
+              "java_mode": args.java_mode, "targets": args.targets, "buildings": args.buildings,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

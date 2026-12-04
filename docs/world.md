@@ -19,7 +19,7 @@
 
 通过 `rw_world_set_health` 装入生命值后，`rw_world_health_damage` / `rw_world_health_repair` 在世界唯一状态上执行基础受击/修复，并使用世界时钟；`rw_world_get_health` 读取副本。DEAD/ACTIVE 由生命值状态派生。该基础入口只报告死亡请求。启用生命周期后，使用 `rw_world_damage` 执行受击与死亡清理，`rw_world_kill` 执行强制死亡。
 
-`rw_world_object_count` / `rw_world_object_id_at` 枚举含残骸的全对象列表，保留创建顺序；`rw_world_get_object` 读取组合快照，也可观察尚未回收的已移除对象。死亡会先退出活列表、注销基础队伍计数并移出空间桶，再取消订单和重编跟随者。全对象中的残骸通过 `rw_world_remove_wreck` 移除。建筑、挂载等尚未接入的类型明确拒绝启用基础生命周期。具体约束见 [生命值与生命周期接口](combat.md)。
+`rw_world_object_count` / `rw_world_object_id_at` 枚举含残骸的全对象列表，保留创建顺序；`rw_world_get_object` 读取组合快照，也可观察尚未回收的已移除对象。死亡会先退出活列表、注销基础队伍计数并移出空间桶，再取消订单和重编跟随者。全对象中的残骸通过 `rw_world_remove_wreck` 移除。基础建筑需要显式选择 `RW_DEATH_BUILDING`，成功死亡后自动通知地图；挂载单位仍拒绝启用。具体约束见 [生命值与生命周期接口](combat.md)。
 
 新增返回值：`RW_CAPACITY=-3`（同时存在的单位已满）、`RW_NOT_FOUND=-4`、`RW_ALLOCATION=-5`。其余沿用 `RW_OK`、`RW_INVALID`、`RW_FLOAT_ENV`。访问已销毁指针不在 C 可验证范围内。
 
@@ -78,7 +78,7 @@ MOBILE 表示原版单位类别，CAN_MOVE 表示当前能否移动，ACTIVE 表
 
 `rw_world_trace_tiles` 接受起止格、累计代价预算、最低净空和开头跳过代价的格数。预算为零时仅检查阻挡和净空。返回 1 时写入首个受阻格，返回 0 时整段畅通，负数表示调用错误。此查询包含起止两格。
 
-建造或死亡事件可在单位仍列入世界时调用 `rw_world_building_changed`。每次通知重算建筑占位，并按单位中心与移动足迹刷新陆地、悬浮、越崖及越崖涉水的局部净空。水面层保留旧净空。局部净空计算把地图外紧邻的格子视为阻挡，右边缘和下边缘的结果可能与全图算法不同。
+建造或外部死亡事件可在单位仍列入活列表时调用 `rw_world_building_changed`。选择 `RW_DEATH_BUILDING` 后，世界死亡入口自动执行同一地图通知，宿主无需重复调用；管理移除不通知。每次通知重算建筑占位，并按单位中心与移动足迹刷新陆地、悬浮、越崖及越崖涉水的局部净空。水面层保留旧净空。局部净空计算把地图外紧邻的格子视为阻挡，右边缘和下边缘的结果可能与全图算法不同。
 
 每帧前 50 次建筑通知立即处理，之后的建筑占位在成功的 `rw_world_step` 末尾补算。各类型的局部净空另有 50 次配额，紧急路径请求会重置该类型的配额，若曾跳过更新则重建其建筑占位与全图净空。仅执行碰撞的 `rw_world_collide` 不推进路径阶段。
 

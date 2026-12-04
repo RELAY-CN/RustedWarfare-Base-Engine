@@ -4,9 +4,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
-from rw_lifecycle import ObjectState, TeamUnitCounts, load, KEEP_WRECK, CLEAR_COLLIDABLE
+from rw_lifecycle import ObjectState, TeamUnitCounts, load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
+from rw_terrain import Footprint, TileCost, load as load_terrain
 
 
 lib = load(Path(sys.argv[1]).resolve())
@@ -35,5 +36,24 @@ try:
     assert lib.rw_world_remove_wreck(world, 1) == 0
     assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
     print(lib.rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed)
+    terrain = load_terrain(Path(sys.argv[1]).resolve())
+    cells = (TileCost * (64 * 64))()
+    assert terrain.rw_world_set_cost_layer(world, 1, cells, len(cells)) == 0
+    unit.id = 2
+    unit.motion.x = unit.motion.y = 110
+    health.build_progress = .5
+    footprint = Footprint(kind=1, anchor_x=10, anchor_y=10)
+    assert lib.rw_world_add(world, C.byref(unit)) == 0
+    assert terrain.rw_world_set_footprint(world, 2, C.byref(footprint)) == 0
+    assert lib.rw_world_set_health(world, 2, C.byref(health)) == 0
+    assert lib.rw_world_enable_lifecycle(world, 2, BUILDING | KEEP_WRECK, 1) == 0
+    assert terrain.rw_world_rebuild_buildings(world) == 0
+    assert terrain.rw_world_get_cost_layer(world, 1, cells, len(cells)) == 0
+    assert cells[5 * 64 + 5].building == -1
+    assert lib.rw_world_damage(world, 2, 100, None, 0, C.byref(result)) == 0
+    assert lib.rw_world_get_object(world, 2, C.byref(state)) == 0
+    assert state.health.dead and not state.lifecycle.present
+    assert terrain.rw_world_get_cost_layer(world, 1, cells, len(cells)) == 0
+    assert cells[5 * 64 + 5].building == 0 and cells[5 * 64 + 5].clearance == 4
 finally:
     lib.rw_world_destroy(world)

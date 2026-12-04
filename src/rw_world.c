@@ -514,13 +514,15 @@ int32_t rw_world_get_targets(const rw_world *w, uint32_t id, rw_target_state *st
 }
 
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
-    const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE;
+    const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING;
     if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
-    /* 建筑/挂载死亡还有专属回调，未接入前不能按普通移动单位静默处理。 */
-    if (e->lifecycle_enabled || e->health.dead || e->footprint.kind == RW_FOOTPRINT_BUILDING ||
+    /* 建筑必须显式选择基础建筑回调；挂载死亡仍需专属清理。 */
+    if (e->lifecycle_enabled || e->health.dead ||
+        ((policy & RW_DEATH_BUILDING) != 0) != (e->footprint.kind == RW_FOOTPRINT_BUILDING) ||
+        ((policy & RW_DEATH_BUILDING) && (!(e->unit.flags & RW_UNIT_ORDERABLE) || (e->unit.flags & RW_UNIT_MOBILE))) ||
         (e->unit.flags & RW_UNIT_ATTACHED)) return RW_INVALID;
     e->lifecycle_enabled = 1;
     e->death_policy = policy;
@@ -561,7 +563,9 @@ int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint
         !rw_finite_game_value(fp->anchor_x) || !rw_finite_game_value(fp->anchor_y)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
-    if (w->current.entries[slot].lifecycle_enabled && fp->kind == RW_FOOTPRINT_BUILDING) return RW_INVALID;
+    const rw_world_entry *e = &w->current.entries[slot];
+    if (e->lifecycle_enabled && ((e->death_policy & RW_DEATH_BUILDING) != 0) !=
+        (fp->kind == RW_FOOTPRINT_BUILDING)) return RW_INVALID;
     w->current.entries[slot].footprint = *fp;
     return RW_OK;
 }
@@ -604,13 +608,7 @@ static uint8_t record_change(uint8_t *count) {
     return *count;
 }
 
-int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
-    if (!w) return RW_INVALID;
-    int32_t slot = find_slot(w,id);
-    if (slot < 0 || !w->current.entries[slot].listed || !w->terrain_enabled) return RW_NOT_FOUND;
-    const rw_world_entry *e = &w->current.entries[slot];
-    if (e->footprint.kind != RW_FOOTPRINT_BUILDING) return RW_INVALID;
-    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+static void notify_building_change(rw_world *w, const rw_world_entry *e) {
     for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
         if (!w->layers[type]) continue;
         if (record_change(&w->building_changes[type]) <= RW_BUILDING_CHANGE_LIMIT)
@@ -621,6 +619,16 @@ int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
                 rw_terrain_update_clearance(w->layers[type],&w->config,&e->unit,e->footprint.movement);
         }
     }
+}
+
+int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
+    if (!w) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].listed || !w->terrain_enabled) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    if (e->footprint.kind != RW_FOOTPRINT_BUILDING) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    notify_building_change(w,e);
     return RW_OK;
 }
 
@@ -1178,8 +1186,12 @@ static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
     e->death_ms = (int64_t)w->config.time_ms;
     if (e->health.health > 0) e->health.health = 0;
     unlink_cell(&w->pending,slot);
-    if (e->death_policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
-    if (!(e->death_policy & RW_DEATH_KEEP_WRECK)) {
+    /* 基础建筑在未建成时直接移除，不调用完成建筑的残骸回调。 */
+    uint32_t policy = e->death_policy;
+    if ((policy & RW_DEATH_BUILDING) && e->health.build_progress < 1)
+        policy &= ~(uint32_t)(RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE);
+    if (policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+    if (!(policy & RW_DEATH_KEEP_WRECK)) {
         int32_t result = clear_lifecycle_pending(w,e,last_group);
         if (result != RW_OK) return result;
         unlink_object(&w->pending,slot);
@@ -1221,7 +1233,11 @@ int32_t rw_world_kill(rw_world *w, uint32_t id) {
     begin_step(w);
     uint64_t last_group = w->last_group;
     int32_t result = kill_pending(w,(uint32_t)slot,&last_group);
-    return finish_lifecycle(w,(uint32_t)slot,last_group,result);
+    result = finish_lifecycle(w,(uint32_t)slot,last_group,result);
+    /* 现有重编队不读取地图；全部可能失败的工作结束后再执行无分配的地图通知。 */
+    if (result == RW_OK && (w->current.entries[slot].death_policy & RW_DEATH_BUILDING))
+        notify_building_change(w,&w->current.entries[slot]);
+    return result;
 }
 
 int32_t rw_world_check_death(rw_world *w, uint32_t id) {
@@ -1248,6 +1264,8 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
     if (damage.death_requested) status = kill_pending(w,(uint32_t)slot,&last_group);
     status = finish_lifecycle(w,(uint32_t)slot,last_group,status);
     if (status != RW_OK) return status;
+    if (damage.death_requested && (w->current.entries[slot].death_policy & RW_DEATH_BUILDING))
+        notify_building_change(w,&w->current.entries[slot]);
     *result = damage;
     return RW_OK;
 }

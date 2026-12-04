@@ -137,5 +137,50 @@ int main(void) {
     REQUIRE(!live_allocations);
     printf("Lifecycle allocation rollback: %u injected failures, 4 scenarios, no partial state or retained allocations\n",failures);
     puts("Target replacement allocation rollback passed");
+    /* 目标数组复制失败时，建筑通知配额、阻挡与局部净空都不得先提交。 */
+    rw_world_config config={1,16,16,20,20,0,0};
+    REQUIRE(RW_OK == rw_world_create(&config,&w));
+    rw_map_tile tiles[256]={0};
+    REQUIRE(RW_OK == rw_world_set_map_tiles(w,tiles,256));
+    rw_unit_state u={.id=1,.radius=10,.mass=3000,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+        .motion={.x=110,.y=110,.y_scale=1}};
+    rw_unit_footprint fp={.kind=RW_FOOTPRINT_BUILDING,.anchor_x=10,.anchor_y=10,.movement={-1,-1,1,1}};
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    REQUIRE(RW_OK == rw_world_add(w,&u));
+    REQUIRE(RW_OK == rw_world_set_footprint(w,1,&fp));
+    REQUIRE(RW_OK == rw_world_set_health(w,1,&health));
+    REQUIRE(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK,0));
+    replacement=(rw_target_state){1,1,1}; refs[0]=1;
+    REQUIRE(RW_OK == rw_world_set_targets(w,1,&replacement,refs));
+    REQUIRE(RW_OK == rw_world_rebuild_occupancy(w));
+    rw_tile_cost layers[RW_MOVE_TYPE_COUNT][256];
+    for (unsigned type=0;type<RW_MOVE_TYPE_COUNT;++type) memcpy(layers[type],w->layers[type],sizeof(layers[type]));
+    initial_live=live_allocations; allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_kill(w,1));
+    fail_at=0;
+    REQUIRE(initial_live==live_allocations && w->count==1 && !w->current.entries[0].health.dead);
+    for (unsigned type=0;type<RW_MOVE_TYPE_COUNT;++type) {
+        REQUIRE(!memcmp(layers[type],w->layers[type],sizeof(layers[type])));
+        REQUIRE(!w->building_changes[type] && !w->clearance_changes[type]);
+    }
+    rw_damage_result damage={.remaining=99,.death_requested=7},old_damage=damage;
+    rw_object_state before_building,after_building;
+    REQUIRE(RW_OK == rw_world_get_object(w,1,&before_building));
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_damage(w,1,101,NULL,0,&damage));
+    fail_at=0;
+    REQUIRE(RW_OK == rw_world_get_object(w,1,&after_building));
+    REQUIRE(initial_live==live_allocations && !memcmp(&before_building,&after_building,sizeof(before_building)));
+    REQUIRE(!memcmp(&old_damage,&damage,sizeof(damage)));
+    for (unsigned type=0;type<RW_MOVE_TYPE_COUNT;++type) {
+        REQUIRE(!memcmp(layers[type],w->layers[type],sizeof(layers[type])));
+        REQUIRE(!w->building_changes[type] && !w->clearance_changes[type]);
+    }
+    REQUIRE(RW_OK == rw_world_kill(w,1));
+    REQUIRE(w->layers[RW_MOVE_LAND][5*16+5].building==0);
+    REQUIRE(w->building_changes[RW_MOVE_LAND]==1 && w->clearance_changes[RW_MOVE_LAND]==1);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    puts("Building kill/damage preserve state, output, occupancy and quotas on allocation failure");
     return 0;
 }

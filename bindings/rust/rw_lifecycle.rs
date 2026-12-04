@@ -6,6 +6,7 @@ use std::ffi::c_void;
 
 pub const KEEP_WRECK: u32 = 1;
 pub const CLEAR_COLLIDABLE: u32 = 2;
+pub const BUILDING: u32 = 4;
 
 #[repr(C)]
 #[derive(Default)]

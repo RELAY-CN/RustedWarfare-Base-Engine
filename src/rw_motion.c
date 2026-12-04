@@ -9,8 +9,9 @@ int rw_valid_motion(const rw_motion *s) {
         s->turn_speed, s->turn_acceleration, s->turn_lock};
     for (uint32_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
         if (!rw_finite_game_value(values[i])) return 0;
+    /* 原版用非正转向加速度选择恒速转向，基础类型默认返回 -1。 */
     return s->speed >= 0.0f && s->acceleration >= 0.0f && s->deceleration >= 0.0f &&
-           s->turn_speed >= 0.0f && s->turn_acceleration >= 0.0f &&
+           s->turn_speed >= 0.0f &&
            s->inertia <= 1 && s->strafe <= 1 && s->reversing <= 1 && s->moved <= 1;
 }
 
