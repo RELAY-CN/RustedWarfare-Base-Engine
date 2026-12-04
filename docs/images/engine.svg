@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660">
-  <title>Rusted Warfare 数值内核与多语言调用原理图</title>
-  <desc>Rust、Java、Python 经同一 C ABI 调用 C17 数学、运动、转向和碰撞函数。宿主持有状态，按游戏更新顺序传入并回写。</desc>
+  <title>Rusted Warfare 数值接口与世界状态架构</title>
+  <desc>Rust、Java、Python 共用 C ABI。独立数值接口由宿主持有状态；rw_world 管理单位、地图代价、空间索引、路径、移动命令、编队、生命值和残骸，并复用数值计算。TMX/TSX 解码为可选能力。</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#7e9bad" stroke-width="1.4"/></marker>
   </defs>
   <rect width="1200" height="660" rx="24" fill="#101c2b"/>
   <g font-family="Segoe UI, Microsoft YaHei, sans-serif">
     <text x="52" y="65" font-size="30" font-weight="700" fill="#f0f5fa">同一个内核，三种语言</text>
-    <text x="52" y="99" font-size="17" fill="#a8bed0">C17 · 稳定的 C ABI · 宿主持有状态</text>
+    <text x="52" y="99" font-size="17" fill="#a8bed0">C17 · 共用 C ABI · 独立状态与持久世界两种调用方式</text>
     <text x="1138" y="64" text-anchor="end" font-size="15" fill="#a8bed0">架构原理图</text>
     <g fill="#1b3044" stroke="#355169">
       <rect x="52" y="140" width="338" height="90" rx="12"/>
@@ -26,17 +26,21 @@
       <path d="M221 230 V267"/><path d="M600 230 V267"/><path d="M979 230 V267"/>
     </g>
     <rect x="52" y="280" width="1096" height="65" rx="12" fill="#164b4d" stroke="#4e9e98"/>
-    <text x="600" y="321" text-anchor="middle" font-size="23" font-weight="600" fill="#d6fff4">rw_engine.h — C ABI</text>
-    <path d="M600 345 V381" fill="none" stroke="#7e9bad" stroke-width="2" marker-end="url(#arrow)"/>
-    <rect x="52" y="395" width="1096" height="154" rx="16" fill="#172b3c" stroke="#355169"/>
-    <text x="80" y="433" font-size="21" font-weight="600" fill="#f0f5fa">C17 数值内核</text>
-    <g font-size="20" fill="#c3e6fa">
-      <text x="80" y="481">数学</text><text x="346" y="481">移动</text><text x="612" y="481">转向</text><text x="878" y="481">碰撞</text>
-    </g>
-    <g font-size="16" fill="#a8bed0">
-      <text x="80" y="514">查表 · 距离 · 浮点语义</text><text x="346" y="514">速度 · 惯性 · 偏移消费</text><text x="612" y="514">角速度 · 锁定 · 倒车</text><text x="878" y="514">推开 · 层过滤 · 邻近候选</text>
-    </g>
-    <text x="52" y="594" font-size="17" fill="#a8bed0">宿主传入状态和步长，按调用顺序回写结果；语言绑定共用计算实现。</text>
-    <text x="52" y="626" font-size="15" fill="#7e9bad">示例输出 binary32 原始位模式，可与本地参考程序逐项比较。</text>
+    <text x="600" y="321" text-anchor="middle" font-size="23" font-weight="600" fill="#d6fff4">C ABI · rw_engine / rw_world / rw_terrain / rw_combat / rw_lifecycle</text>
+    <g fill="none" stroke="#7e9bad" stroke-width="2" marker-end="url(#arrow)"><path d="M280 345V395"/><path d="M880 345V395"/></g>
+    <rect x="52" y="395" width="465" height="164" rx="16" fill="#172b3c" stroke="#355169"/>
+    <rect x="683" y="395" width="465" height="164" rx="16" fill="#172b3c" stroke="#355169"/>
+    <text x="80" y="431" font-size="21" font-weight="600" fill="#f0f5fa">独立数值接口 · 宿主持有状态</text>
+    <text x="80" y="466" font-size="17" fill="#a8bed0">数学 / 运动 / 转向 / 碰撞 / 受击与修复</text>
+    <text x="80" y="500" font-size="17" fill="#a8bed0">传入结构体与步长，原位回写结果</text>
+    <text x="80" y="534" font-size="17" fill="#a8bed0">无堆分配；宿主负责调用顺序</text>
+    <text x="705" y="431" font-size="21" font-weight="600" fill="#f0f5fa">rw_world · C 世界持有状态</text>
+    <text x="705" y="466" font-size="17" fill="#a8bed0">单位 / 地图代价 / 空间索引 / 路径</text>
+    <text x="705" y="500" font-size="17" fill="#a8bed0">移动命令 / 编队 / 生命值 / 残骸</text>
+    <text x="705" y="534" font-size="17" fill="#a8bed0">引用生命周期 / 调度 / 事务回滚</text>
+    <path d="M683 487H517" fill="none" stroke="#7e9bad" stroke-width="2" marker-end="url(#arrow)"/>
+    <text x="544" y="470" font-size="16" fill="#a8bed0">复用计算</text>
+    <text x="52" y="600" font-size="17" fill="#a8bed0">地图输入：宿主提供代价层，或启用 RW_WITH_TMX=ON 解码 TMX / TSX。</text>
+    <text x="52" y="632" font-size="15" fill="#7e9bad">当前仍不包含完整对局；武器、经济、AI、网络同步和存档等能力见架构文档的后续边界。</text>
   </g>
 </svg>
