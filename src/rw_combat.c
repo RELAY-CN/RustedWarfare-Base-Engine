@@ -4,10 +4,12 @@
 _Static_assert(sizeof(rw_health_state)==44,"health ABI layout");
 _Static_assert(sizeof(rw_damage_factors)==12,"damage factors ABI layout");
 _Static_assert(sizeof(rw_damage_result)==8,"damage result ABI layout");
+_Static_assert(sizeof(rw_target_state)==12,"target state ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
 uint32_t rw_damage_result_size(void) { return (uint32_t)sizeof(rw_damage_result); }
+uint32_t rw_target_state_size(void) { return (uint32_t)sizeof(rw_target_state); }
 
 int rw_valid_health(const rw_health_state *s) {
     return s && s->dead<=1 && rw_finite_game_value(s->health) && rw_finite_game_value(s->max_health) &&

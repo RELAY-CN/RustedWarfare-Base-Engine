@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import ObjectState, TeamUnitCounts, load, KEEP_WRECK, CLEAR_COLLIDABLE
-from rw_combat import HealthState, DamageResult
+from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
 
 
@@ -20,9 +20,13 @@ try:
     assert lib.rw_world_add(world, C.byref(unit)) == 0
     assert lib.rw_world_set_health(world, 1, C.byref(health)) == 0
     assert lib.rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1) == 0
+    targets, refs = TargetState(1, 1, 2), (C.c_uint32 * 2)(1, 1)
+    assert lib.rw_world_set_targets(world, 1, C.byref(targets), refs) == 0
     result, state, counts, identity = DamageResult(), ObjectState(), TeamUnitCounts(), C.c_uint32()
     assert lib.rw_world_damage(world, 1, 101, None, 0, C.byref(result)) == 0
     assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
+    assert lib.rw_world_get_targets(world, 1, C.byref(targets), refs, 2) == 0
+    print(targets.attack_target_id, targets.turret_count, targets.stored_turret_count, *refs)
     assert lib.rw_world_object_id_at(world, 0, C.byref(identity)) == 0
     assert lib.rw_world_team_unit_counts(world, 0, C.byref(counts)) == 0
     print(lib.rw_world_count(world), lib.rw_world_object_count(world), identity.value,

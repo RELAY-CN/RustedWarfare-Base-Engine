@@ -18,12 +18,18 @@ public final class Lifecycle {
                 health.set(JAVA_FLOAT,0,100); health.set(JAVA_FLOAT,4,100); health.set(JAVA_FLOAT,28,1);
                 world.setHealth(1,health);
                 world.enableLifecycle(1,RwWorld.KEEP_WRECK|RwWorld.CLEAR_COLLIDABLE,true);
+                var targets = arena.allocateFrom(JAVA_INT,1,1,2);
+                var refs = arena.allocateFrom(JAVA_INT,1,1);
+                world.setTargets(1,targets,refs);
                 var result = arena.allocate(RwCombat.RESULT);
                 var state = arena.allocate(RwWorld.OBJECT);
                 var counts = arena.allocate(RwWorld.TEAM_UNIT_COUNTS);
                 var id = arena.allocate(JAVA_INT);
                 world.damage(1,101,MemorySegment.NULL,0,result);
                 world.getObject(1,state);
+                world.getTargets(1,targets,refs);
+                System.out.printf("%d %d %d %d %d%n",targets.get(JAVA_INT,0),targets.get(JAVA_INT,4),
+                    targets.get(JAVA_INT,8),refs.get(JAVA_INT,0),refs.get(JAVA_INT,4));
                 world.objectIdAt(0,id);
                 world.teamUnitCounts(0,counts);
                 var life = state.asSlice(RwWorld.OBJECT_LIFECYCLE,RwWorld.LIFECYCLE.byteSize());

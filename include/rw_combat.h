@@ -24,9 +24,15 @@ typedef struct rw_damage_result {
     uint32_t death_requested;
 } rw_damage_result;
 
+/* 保留实际炮塔数与已分配槽位数的区别：死亡只清实际炮塔范围内的引用。 */
+typedef struct rw_target_state {
+    uint32_t attack_target_id, turret_count, stored_turret_count;
+} rw_target_state;
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
+RW_API uint32_t rw_target_state_size(void);
 
 /* 执行基础受击计算并报告原版死亡回调是否应触发，不执行队伍/脚本/世界清理。
  * factors 为 NULL 时三个倍率均为 1；错误时所有输入/输出保持原状。 */
@@ -45,6 +51,14 @@ RW_API int32_t rw_world_health_damage(rw_world *world, uint32_t id, float amount
                                      rw_damage_result *result);
 RW_API int32_t rw_world_health_repair(rw_world *world, uint32_t id, float amount,
                                      const rw_damage_factors *factors);
+/* 装入保留对象的目标引用，非零 ID 须存在；不执行索敌或有效目标筛选。
+ * 数量均不超过 INT32_MAX；stored 非零时须提供数组且 turret_count <= stored。
+ * stored 为零表示原版空数组，允许 turret_count 非零；失败保留原状态。 */
+RW_API int32_t rw_world_set_targets(rw_world *world, uint32_t id, const rw_target_state *state,
+                                    const uint32_t *turret_target_ids);
+/* 容量不足只写出 state，返回 RW_CAPACITY；成功时复制全部已存储槽位。 */
+RW_API int32_t rw_world_get_targets(const rw_world *world, uint32_t id, rw_target_state *state,
+                                    uint32_t *turret_target_ids, uint32_t capacity);
 
 #ifdef __cplusplus
 }

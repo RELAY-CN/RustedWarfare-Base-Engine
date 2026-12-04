@@ -22,11 +22,18 @@ pub struct DamageResult {
     pub remaining: f32, pub death_requested: u32,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TargetState {
+    pub attack_target_id: u32, pub turret_count: u32, pub stored_turret_count: u32,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
     pub fn rw_damage_factors_size() -> u32;
     pub fn rw_damage_result_size() -> u32;
+    pub fn rw_target_state_size() -> u32;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
                             attacker_id: u32, time_ms: i32, result: *mut DamageResult) -> c_int;
     pub fn rw_health_repair(state: *mut HealthState, amount: f32, factors: *const DamageFactors) -> c_int;
@@ -37,4 +44,8 @@ unsafe extern "C" {
                                    result: *mut DamageResult) -> c_int;
     pub fn rw_world_health_repair(world: *mut c_void, id: u32, amount: f32,
                                    factors: *const DamageFactors) -> c_int;
+    pub fn rw_world_set_targets(world: *mut c_void, id: u32, state: *const TargetState,
+                                turret_target_ids: *const u32) -> c_int;
+    pub fn rw_world_get_targets(world: *const c_void, id: u32, state: *mut TargetState,
+                                turret_target_ids: *mut u32, capacity: u32) -> c_int;
 }

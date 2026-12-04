@@ -20,12 +20,19 @@ fn main() {
         assert_eq!(0, rw_world_add(world, &unit));
         assert_eq!(0, rw_world_set_health(world, 1, &health));
         assert_eq!(0, rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1));
+        assert_eq!(size_of::<TargetState>(), rw_target_state_size() as usize);
+        let mut targets = TargetState { attack_target_id: 1, turret_count: 1, stored_turret_count: 2 };
+        let mut refs = [1, 1];
+        assert_eq!(0, rw_world_set_targets(world, 1, &targets, refs.as_ptr()));
         let mut result = DamageResult::default();
         let mut state = ObjectState::default();
         let mut counts = TeamUnitCounts::default();
         let mut id = 0;
         assert_eq!(0, rw_world_damage(world, 1, 101., std::ptr::null(), 0, &mut result));
         assert_eq!(0, rw_world_get_object(world, 1, &mut state));
+        assert_eq!(0, rw_world_get_targets(world, 1, &mut targets, refs.as_mut_ptr(), 2));
+        println!("{} {} {} {} {}", targets.attack_target_id, targets.turret_count,
+            targets.stored_turret_count, refs[0], refs[1]);
         assert_eq!(0, rw_world_object_id_at(world, 0, &mut id));
         assert_eq!(0, rw_world_team_unit_counts(world, 0, &mut counts));
         println!("{} {} {} {} {} {} {} {} {} {}", rw_world_count(world), rw_world_object_count(world),
