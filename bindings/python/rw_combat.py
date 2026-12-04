@@ -18,11 +18,16 @@ class DamageResult(C.Structure):
     _fields_ = [("remaining", C.c_float), ("death_requested", C.c_uint32)]
 
 
+class TargetState(C.Structure):
+    _fields_ = [(name, C.c_uint32) for name in ("attack_target_id", "turret_count", "stored_turret_count")]
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
                          ("rw_damage_factors_size", DamageFactors),
-                         ("rw_damage_result_size", DamageResult)):
+                         ("rw_damage_result_size", DamageResult),
+                         ("rw_target_state_size", TargetState)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -39,6 +44,8 @@ def load(path):
         "health_damage": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors),
                           C.c_uint32, C.POINTER(DamageResult)],
         "health_repair": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors)],
+        "set_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32)],
+        "get_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32), C.c_uint32],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

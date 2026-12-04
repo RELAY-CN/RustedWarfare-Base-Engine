@@ -19,6 +19,8 @@ typedef struct rw_unit_route {
 typedef struct rw_world_entry {
     rw_unit_state unit;
     rw_health_state health;
+    rw_target_state targets;
+    uint32_t *turret_targets;
     uint32_t has_health;
     rw_collision_state collision;
     rw_terrain_state terrain;
@@ -107,12 +109,18 @@ static void free_route(rw_unit_route *route) {
     }
 }
 
-static void free_entry_resources(rw_world_entry *entry) {
+static void free_motion_resources(rw_world_entry *entry) {
     free_route(entry->route);
     free_route(entry->incoming);
     free(entry->orders);
     entry->route = entry->incoming = NULL;
     entry->orders = NULL;
+}
+
+static void free_entry_resources(rw_world_entry *entry) {
+    free_motion_resources(entry);
+    free(entry->turret_targets);
+    entry->turret_targets = NULL;
 }
 
 static void unlink_object(rw_world_bank *bank, uint32_t slot) {
@@ -221,6 +229,10 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         rw_world_entry *e = &w->current.entries[w->queue[i]];
         mark_unit_references(w, &e->unit, &length);
         if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
+        mark_reference(w,e->targets.attack_target_id,&length);
+        /* 数组尾部超出实际炮塔数量的槽位仍是原版对象引用。 */
+        for (uint32_t j = 0; j < e->targets.stored_turret_count; ++j)
+            mark_reference(w,e->turret_targets[j],&length);
         /* 候选数组未使用的旧槽位也仍是 Java 对象引用，不能提前释放。 */
         for (uint32_t j = 0; j < RW_NEIGHBOR_CAPACITY; ++j)
             mark_reference(w, e->collision.neighbors.ids[j], &length);
@@ -403,7 +415,7 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
     }
     e->unit.flags |= RW_UNIT_DEAD;
     if (e->has_health) e->health.dead = 1;
-    free_entry_resources(e);
+    free_motion_resources(e);
     e->listed = 0;
     e->team_registered = 0;
     e->removed = 1;
@@ -458,6 +470,47 @@ int32_t rw_world_health_repair(rw_world *w, uint32_t id, float amount, const rw_
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health)
         return RW_NOT_FOUND;
     return rw_health_repair(&w->current.entries[slot].health,amount,factors);
+}
+
+int32_t rw_world_set_targets(rw_world *w, uint32_t id, const rw_target_state *state,
+                             const uint32_t *turret_target_ids) {
+    if (!w || !state || state->turret_count > INT32_MAX || state->stored_turret_count > INT32_MAX ||
+        (state->stored_turret_count && (!turret_target_ids || state->turret_count > state->stored_turret_count)))
+        return RW_INVALID;
+    size_t bytes = (size_t)state->stored_turret_count * sizeof(*turret_target_ids);
+    if (bytes / sizeof(*turret_target_ids) != state->stored_turret_count) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    rw_world_entry *e = &w->current.entries[slot];
+    if (state->attack_target_id && !(e->unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
+    if (state->attack_target_id && find_slot(w,state->attack_target_id) < 0) return RW_NOT_FOUND;
+    for (uint32_t i = 0; i < state->stored_turret_count; ++i)
+        if (turret_target_ids[i] && find_slot(w,turret_target_ids[i]) < 0) return RW_NOT_FOUND;
+    uint32_t *copy = NULL;
+    if (bytes) {
+        copy = malloc(bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy,turret_target_ids,bytes);
+    }
+    free(e->turret_targets);
+    e->turret_targets = copy;
+    e->targets = *state;
+    return RW_OK;
+}
+
+int32_t rw_world_get_targets(const rw_world *w, uint32_t id, rw_target_state *state,
+                             uint32_t *turret_target_ids, uint32_t capacity) {
+    size_t bytes = (size_t)capacity * sizeof(*turret_target_ids);
+    if (!w || !state || (capacity && (!turret_target_ids || bytes / sizeof(*turret_target_ids) != capacity ||
+        rw_ranges_overlap(state,sizeof(*state),turret_target_ids,bytes)))) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    *state = e->targets;
+    if (capacity < state->stored_turret_count) return RW_CAPACITY;
+    if (state->stored_turret_count)
+        memcpy(turret_target_ids,e->turret_targets,(size_t)state->stored_turret_count*sizeof(*turret_target_ids));
+    return RW_OK;
 }
 
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
@@ -1107,6 +1160,17 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
 
 static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
     rw_world_entry *e = &w->pending.entries[slot];
+    /* 双缓冲共享只读目标数组；实际要清引用时才复制，失败不得污染已提交状态。 */
+    if (e->turret_targets) for (uint32_t i = 0; i < e->targets.turret_count; ++i) {
+        if (!e->turret_targets[i]) continue;
+        size_t bytes = (size_t)e->targets.stored_turret_count*sizeof(*e->turret_targets);
+        uint32_t *copy = malloc(bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy,e->turret_targets,bytes);
+        memset(copy,0,(size_t)e->targets.turret_count*sizeof(*copy));
+        e->turret_targets = copy;
+        break;
+    }
     e->team_registered = 0;
     e->listed = 0;
     e->health.dead = 1;
@@ -1122,16 +1186,25 @@ static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
         e->removed = 1;
     }
     e->unit.leader_id = 0;
+    if (e->unit.flags & RW_UNIT_ORDERABLE) e->targets.attack_target_id = 0;
     return clear_lifecycle_pending(w,e,last_group);
 }
 
-static void commit_lifecycle(rw_world *w, uint32_t slot, uint64_t last_group) {
+static int32_t finish_lifecycle(rw_world *w, uint32_t slot, uint64_t last_group, int32_t result) {
+    uint32_t *old_targets = w->current.entries[slot].turret_targets;
+    uint32_t *new_targets = w->pending.entries[slot].turret_targets;
+    if (result != RW_OK) {
+        if (old_targets != new_targets) free(new_targets);
+        return result;
+    }
     rw_unit_route *old_route = w->current.entries[slot].route;
     rw_unit_route *new_route = w->pending.entries[slot].route;
     w->last_group = last_group;
     commit_step(w,w->config.time_ms,w->config.tick);
     compact_active_order(w);
     if (old_route != new_route) free_route(old_route);
+    if (old_targets != new_targets) free(old_targets);
+    return RW_OK;
 }
 
 static int32_t lifecycle_slot(const rw_world *w, uint32_t id) {
@@ -1148,8 +1221,7 @@ int32_t rw_world_kill(rw_world *w, uint32_t id) {
     begin_step(w);
     uint64_t last_group = w->last_group;
     int32_t result = kill_pending(w,(uint32_t)slot,&last_group);
-    if (result == RW_OK) commit_lifecycle(w,(uint32_t)slot,last_group);
-    return result;
+    return finish_lifecycle(w,(uint32_t)slot,last_group,result);
 }
 
 int32_t rw_world_check_death(rw_world *w, uint32_t id) {
@@ -1174,8 +1246,8 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
     w->pending.entries[slot].health = health;
     uint64_t last_group = w->last_group;
     if (damage.death_requested) status = kill_pending(w,(uint32_t)slot,&last_group);
+    status = finish_lifecycle(w,(uint32_t)slot,last_group,status);
     if (status != RW_OK) return status;
-    commit_lifecycle(w,(uint32_t)slot,last_group);
     *result = damage;
     return RW_OK;
 }
@@ -1191,8 +1263,7 @@ static int32_t remove_lifecycle_object(rw_world *w, uint32_t slot) {
     e->team_registered = e->listed = 0;
     e->removed = 1;
     unlink_object(&w->pending,slot);
-    commit_lifecycle(w,slot,last_group);
-    return RW_OK;
+    return finish_lifecycle(w,slot,last_group,RW_OK);
 }
 
 int32_t rw_world_remove_wreck(rw_world *w, uint32_t id) {

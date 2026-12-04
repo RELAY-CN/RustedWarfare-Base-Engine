@@ -38,6 +38,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
+    private final MethodHandle setTargets,getTargets;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck;
     private MemorySegment world=MemorySegment.NULL;
 
@@ -89,6 +90,8 @@ public final class RwWorld implements AutoCloseable {
             getHealth=bind("rw_world_get_health",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             healthDamage=bind("rw_world_health_damage",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS,JAVA_INT,ADDRESS));
             healthRepair=bind("rw_world_health_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS));
+            setTargets=bind("rw_world_set_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
+            getTargets=bind("rw_world_get_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize())
                 throw new IllegalStateException("Incompatible lifecycle ABI");
@@ -172,6 +175,18 @@ public final class RwWorld implements AutoCloseable {
     }
     public void enableLifecycle(int id,int policy,boolean registered) throws Throwable {
         check((int)enableLifecycle.invokeExact(handle(),id,policy,registered ? 1 : 0));
+    }
+    public void setTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
+        RwCombat.sized(state,RwCombat.TARGETS,false);
+        long count=Integer.toUnsignedLong(state.get(JAVA_INT,8));
+        if (count>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(count,JAVA_INT),false);
+        check((int)setTargets.invokeExact(handle(),id,state,ids));
+    }
+    public void getTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
+        if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial target ID");
+        int count=Math.toIntExact(ids.byteSize()/4);
+        if (count>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(count,JAVA_INT),true);
+        check((int)getTargets.invokeExact(handle(),id,RwCombat.sized(state,RwCombat.TARGETS,true),ids,count));
     }
     public void getObject(int id,MemorySegment state) throws Throwable {
         if (state.address()%OBJECT.byteAlignment()!=0) throw new IllegalArgumentException("Unaligned object buffer");

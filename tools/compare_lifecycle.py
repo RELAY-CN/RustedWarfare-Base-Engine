@@ -11,14 +11,14 @@ import zipfile
 
 from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
-from rw_combat import DamageResult, HealthState
+from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2
 from rw_lifecycle import ObjectState, TeamUnitCounts, load
 from rw_terrain import MoveOrder, load as load_terrain
 from rw_world import UnitState, WorldConfig
 
 
-def cases(seed, scenes):
+def cases(seed, scenes, targets=False):
     rng = random.Random(seed)
     lines = []
     times = [-2147483648, -1, 0, 777, 2147483647]
@@ -37,6 +37,12 @@ def cases(seed, scenes):
                                  build_progress=rng.choice([.5, 1]), last_damage_ms=-9999)
             keep, registered = (identity + scene) % 2, int((identity + scene) % 5 != 0)
             lines.append("add " + hexwords(words(unit) + words(health)) + f" {keep} {registered}")
+        if targets:
+            for identity in range(1, count + 1):
+                active = (identity + scene) % 5
+                stored = 0 if identity % 4 == 0 else active + identity % 3
+                refs = [rng.randrange(count+1) for _ in range(stored)]
+                lines.append(f"targets {identity} {rng.randrange(count+1)} {active} {stored} " + " ".join(map(str, refs)))
         for identity in range(1, count + 1):
             lines.append(f"move {identity} " + hexwords([bits(800), bits(900)]))
         lines.append(f"form {scene % 2} {count} " + " ".join(map(str, range(1, count + 1))))
@@ -54,6 +60,9 @@ def cases(seed, scenes):
             lines.append("dump")
             lines += [f"kill {identity} {-index}", "dump", f"check {identity} {time}", "dump"]
             if index % 2 == 0:
+                if targets:
+                    # 对死对象重新装入引用，再执行普通移除；不应误用死亡目标清理。
+                    lines += [f"targets {identity} {identity} 1 2 {identity} {identities[0]}", "dump"]
                 lines += [f"erase {identity} {time}", "dump"]
             # 已死亡对象的基础受击仍可更新生命/来源，但不得再次触发死亡时间。
             lines += [f"damage {identity} 0 {bits(-1):08x} {time}", "dump"]
@@ -64,7 +73,7 @@ def decode(tokens, layout):
     return layout.from_buffer_copy(struct.pack("<" + "I" * len(tokens), *(int(t, 16) for t in tokens)))
 
 
-def snapshot(lib, world, created, teams):
+def snapshot(lib, world, created, teams, include_targets):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -93,6 +102,15 @@ def snapshot(lib, world, created, teams):
         if lib.rw_world_team_unit_counts(world, team, C.byref(counts)) != 0:
             raise RuntimeError("Cannot read team counts")
         values += [team] + words(counts)
+    if include_targets:
+        for identity in created:
+            state = TargetState()
+            status = lib.rw_world_get_targets(world, identity, C.byref(state), None, 0)
+            if status not in (0, -3): raise RuntimeError("Cannot read targets")
+            ids = (C.c_uint32 * state.stored_turret_count)()
+            if lib.rw_world_get_targets(world, identity, C.byref(state), ids, len(ids)):
+                raise RuntimeError("Cannot read turret targets")
+            values += words(state) + list(ids)
     return hexwords([value & 0xffffffff for value in values])
 
 
@@ -100,6 +118,7 @@ def run_c(library, lines):
     lib, terrain = load(library), load_terrain(library)
     world = C.c_void_p()
     expected, created, teams = [], [], set()
+    include_targets = False
     try:
         for index, line in enumerate(lines):
             op, *tokens = line.split()
@@ -110,6 +129,7 @@ def run_c(library, lines):
                 config = decode(tokens, WorldConfig)
                 status = lib.rw_world_create(C.byref(config), C.byref(world))
                 created, teams = [], set()
+                include_targets = False
             elif op == "add":
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
                 for method, parameters in (
@@ -121,6 +141,12 @@ def run_c(library, lines):
                     if result: raise RuntimeError(f"C add status {result} at input {index+1}")
                 created.append(unit.id)
                 teams.add(unit.team)
+            elif op == "targets":
+                identity, attack, active, stored, *ids = map(int, tokens)
+                if stored != len(ids): raise ValueError("Target count does not match input")
+                state = TargetState(attack, active, stored)
+                status = lib.rw_world_set_targets(world, identity, C.byref(state), (C.c_uint32 * stored)(*ids))
+                include_targets = True
             elif op == "move":
                 order = MoveOrder(decode(tokens[1:], Vec2), 0)
                 status = terrain.rw_world_queue_move(world, int(tokens[0]), C.byref(order))
@@ -143,7 +169,7 @@ def run_c(library, lines):
                 status = lib.rw_world_clock(world, C.byref(ms), C.byref(tick))
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
-                if not status: expected.append(snapshot(lib, world, created, teams))
+                if not status: expected.append(snapshot(lib, world, created, teams, include_targets))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -164,7 +190,7 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    lines = cases(args.seed, args.scenes)
+    lines = cases(args.seed, args.scenes, args.targets)
     source = output / "input.txt"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
     expected = run_c(args.library, lines)
@@ -204,6 +230,7 @@ def main():
     parser.add_argument("--seed", type=int, default=115)
     parser.add_argument("--scenes", type=int, default=96)
     parser.add_argument("--java-mode", choices=("mixed", "interpreted"), default="mixed")
+    parser.add_argument("--targets", action="store_true", help="Compare attack and turret references, including unused slots")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
     output = args.output.resolve()
@@ -211,7 +238,8 @@ def main():
         parser.error("Private reference outputs must be under this repository's .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "java_mode": args.java_mode, "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
+              "java_mode": args.java_mode, "targets": args.targets,
+              "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:
         passed = run(args, output, report)

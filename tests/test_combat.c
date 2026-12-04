@@ -221,12 +221,74 @@ static int lifecycle(void) {
     return 0;
 }
 
+static int target_references(void) {
+    rw_world_config config={4,64,64,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    for (uint32_t id=1;id<=3;++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    rw_target_state targets={2,2,3},state={99,99,99};
+    uint32_t ids[]={2,3,2},copy[]={99,99,99};
+    CHECK(12 == rw_target_state_size());
+    CHECK(RW_OK == rw_world_set_targets(w,1,&targets,ids));
+    CHECK(RW_CAPACITY == rw_world_get_targets(w,1,&state,copy,2));
+    CHECK(state.attack_target_id==2 && state.turret_count==2 && state.stored_turret_count==3);
+    CHECK(copy[0]==99 && copy[1]==99 && copy[2]==99);
+    CHECK(RW_INVALID == rw_world_get_targets(w,1,&state,(uint32_t *)&state,3));
+    ids[1]=999;
+    CHECK(RW_NOT_FOUND == rw_world_set_targets(w,1,&targets,ids));
+    CHECK(RW_OK == rw_world_get_targets(w,1,&state,copy,3));
+    CHECK(copy[0]==2 && copy[1]==3 && copy[2]==2);
+    CHECK(RW_OK == rw_world_remove(w,2));
+    for (uint32_t id=4;id<30;++id) {
+        rw_unit_state u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(RW_OK == rw_world_get_targets(w,1,&state,copy,3));
+    CHECK(state.attack_target_id==0 && copy[0]==0 && copy[1]==0 && copy[2]==2);
+    /* 死者的多余炮塔槽位仍可保留引用，不能随实际炮塔一起清空。 */
+    for (uint32_t id=30;id<60;++id) {
+        rw_unit_state u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    targets=(rw_target_state){1,1,0};
+    CHECK(RW_OK == rw_world_set_targets(w,3,&targets,NULL));
+    CHECK(RW_OK == rw_world_remove_wreck(w,1));
+    for (uint32_t id=60;id<90;++id) {
+        rw_unit_state u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(RW_OK == rw_world_get_targets(w,3,&state,NULL,0) && state.attack_target_id==1);
+    targets.attack_target_id=0;
+    CHECK(RW_OK == rw_world_set_targets(w,3,&targets,NULL));
+    for (uint32_t id=90;id<120;++id) {
+        rw_unit_state u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,1,&object));
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,2,&object));
+    CHECK(RW_OK == rw_world_kill(w,3));
+    CHECK(RW_OK == rw_world_get_targets(w,3,&state,NULL,0) && state.turret_count==1);
+    rw_world_destroy(w);
+    return 0;
+}
+
 int main(void) {
     CHECK(sizeof(rw_health_state)==44 && sizeof(rw_damage_factors)==12 && sizeof(rw_damage_result)==8);
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
     CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
-    CHECK(!damage() && !repair() && !world_health() && !lifecycle());
+    CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};
