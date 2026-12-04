@@ -10,7 +10,9 @@ extern "C" {
 /* 单位定义的死亡回调策略；基础生命周期不猜测具体单位的残骸行为。 */
 enum rw_death_policy {
     RW_DEATH_KEEP_WRECK = 1u << 0,
-    RW_DEATH_CLEAR_COLLIDABLE = 1u << 1
+    RW_DEATH_CLEAR_COLLIDABLE = 1u << 1,
+    /* 原版基础建筑回调：刷新阻挡/净空；未建成时跳过完成回调且不留残骸。 */
+    RW_DEATH_BUILDING = 1u << 2
 };
 
 typedef struct rw_lifecycle_state {

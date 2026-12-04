@@ -5,7 +5,7 @@ from rw_combat import DamageFactors, DamageResult, HealthState, load as load_com
 from rw_world import CollisionState, UnitState
 from rw_terrain import FormationState, MoveStatus, UnitPathState
 
-KEEP_WRECK, CLEAR_COLLIDABLE = 1, 2
+KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING = 1, 2, 4
 
 
 class LifecycleState(C.Structure):

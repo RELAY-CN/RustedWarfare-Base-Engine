@@ -83,7 +83,7 @@ def random_motion(rng):
         angular_velocity=rng.uniform(-5,5),throttle=rng.choice([0,0,1,-1,0.3]),
         speed=rng.uniform(0.1,10),acceleration=rng.uniform(0,3),deceleration=rng.uniform(0,3),
         y_scale=rng.choice([1,0.5,1.5]),turn_speed=rng.uniform(0,10),
-        turn_acceleration=rng.choice([0,0.1,1,3]),turn_lock=rng.choice([0,0,3]),
+        turn_acceleration=rng.choice([-2.5,-1,0,0.1,1,3]),turn_lock=rng.choice([0,0,3]),
         reversing=rng.randrange(2),inertia=rng.randrange(2),strafe=rng.randrange(2))
 
 

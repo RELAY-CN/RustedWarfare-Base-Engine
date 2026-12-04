@@ -16,7 +16,7 @@ fn main() {
         assert_eq!(0, rw_world_create(&config, &mut world));
         let mut unit = UnitState { id: 1, radius: 1., mass: 1., flags: 1034, ..Default::default() };
         unit.motion.y_scale = 1.;
-        let health = HealthState { health: 100., max_health: 100., build_progress: 1., ..Default::default() };
+        let mut health = HealthState { health: 100., max_health: 100., build_progress: 1., ..Default::default() };
         assert_eq!(0, rw_world_add(world, &unit));
         assert_eq!(0, rw_world_set_health(world, 1, &health));
         assert_eq!(0, rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1));
@@ -41,6 +41,23 @@ fn main() {
         assert_eq!(0, rw_world_remove_wreck(world, 1));
         assert_eq!(0, rw_world_get_object(world, 1, &mut state));
         println!("{} {} {}", rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed);
+        let mut cells = [TileCost::default(); 64 * 64];
+        assert_eq!(0, rw_world_set_cost_layer(world, MOVE_LAND, cells.as_ptr(), cells.len() as u32));
+        unit.id = 2; unit.motion.x = 110.; unit.motion.y = 110.;
+        health.build_progress = 0.5;
+        let footprint = Footprint { kind: 1, anchor_x: 10., anchor_y: 10., ..Default::default() };
+        assert_eq!(0, rw_world_add(world, &unit));
+        assert_eq!(0, rw_world_set_footprint(world, 2, &footprint));
+        assert_eq!(0, rw_world_set_health(world, 2, &health));
+        assert_eq!(0, rw_world_enable_lifecycle(world, 2, BUILDING | KEEP_WRECK, 1));
+        assert_eq!(0, rw_world_rebuild_buildings(world));
+        assert_eq!(0, rw_world_get_cost_layer(world, MOVE_LAND, cells.as_mut_ptr(), cells.len() as u32));
+        assert_eq!(-1, cells[5 * 64 + 5].building);
+        assert_eq!(0, rw_world_damage(world, 2, 100., std::ptr::null(), 0, &mut result));
+        assert_eq!(0, rw_world_get_object(world, 2, &mut state));
+        assert_eq!(1, state.health.dead); assert_eq!(0, state.lifecycle.present);
+        assert_eq!(0, rw_world_get_cost_layer(world, MOVE_LAND, cells.as_mut_ptr(), cells.len() as u32));
+        assert_eq!(0, cells[5 * 64 + 5].building); assert_eq!(4, cells[5 * 64 + 5].clearance);
         rw_world_destroy(world);
     }
 }

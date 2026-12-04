@@ -40,6 +40,24 @@ public final class Lifecycle {
                 world.removeWreck(1);
                 world.getObject(1,state);
                 System.out.printf("%d %d %d%n",world.objectCount(),life.get(JAVA_INT,12),life.get(JAVA_INT,16));
+                var cells = arena.allocate(RwWorld.TILE_COST,64*64);
+                world.setCostLayer(RwWorld.MOVE_LAND,cells);
+                RwWorld.putInt(unit,RwWorld.ID,2);
+                RwWorld.putFloat(unit,RwWorld.X,110); RwWorld.putFloat(unit,RwWorld.Y,110);
+                health.set(JAVA_FLOAT,28,.5f);
+                var footprint = arena.allocate(RwWorld.FOOTPRINT);
+                footprint.set(JAVA_INT,0,1);
+                footprint.set(JAVA_FLOAT,4,10); footprint.set(JAVA_FLOAT,8,10);
+                world.add(unit); world.setFootprint(2,footprint); world.setHealth(2,health);
+                world.enableLifecycle(2,RwWorld.DEATH_BUILDING|RwWorld.KEEP_WRECK,true);
+                world.rebuildBuildings(); world.getCostLayer(RwWorld.MOVE_LAND,cells);
+                long cell = (5*64+5)*4L;
+                if (cells.get(JAVA_BYTE,cell+1)!=-1) throw new AssertionError("Building must block");
+                world.damage(2,100,MemorySegment.NULL,0,result); world.getObject(2,state);
+                world.getCostLayer(RwWorld.MOVE_LAND,cells);
+                if (state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=1 || life.get(JAVA_INT,12)!=0 ||
+                    cells.get(JAVA_BYTE,cell+1)!=0 || cells.get(JAVA_BYTE,cell+3)!=4)
+                    throw new AssertionError("Unfinished building death must clear occupancy and remove object");
             }
         }
     }

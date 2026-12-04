@@ -95,6 +95,21 @@ int main(void) {
     CHECK(angle == 123 && changed == 456 && memcmp(&snapshot, &state, sizeof state) == 0);
     CHECK(rw_motion_turn(&state, 90, 1, 0, 0, &state.heading, &changed) == RW_INVALID);
     CHECK(changed == 456 && memcmp(&snapshot, &state, sizeof state) == 0);
+    const float constant_turn[] = {-1.0f, -2.5f, -0.0f};
+    for (size_t i=0;i<sizeof constant_turn/sizeof constant_turn[0];++i) {
+        state = (rw_motion){.turn_speed=5,.turn_acceleration=constant_turn[i],.angular_velocity=7};
+        CHECK(rw_motion_turn(&state, 90, 2, 0, 0, &angle, &changed) == RW_OK);
+        CHECK(state.heading == 10 && state.angular_velocity == 7 && angle == 90 && !changed);
+        CHECK(rw_motion_turn(&state, 11, 2, 0, 0, &angle, &changed) == RW_OK);
+        CHECK(state.heading == 11 && state.angular_velocity == 7 && angle == 1 && !changed);
+    }
+    const float invalid_turn[] = {NAN, INFINITY, -INFINITY, -1000001.0f};
+    for (size_t i=0;i<sizeof invalid_turn/sizeof invalid_turn[0];++i) {
+        state.turn_acceleration = invalid_turn[i];
+        snapshot = state;
+        CHECK(rw_motion_turn(&state, 90, 1, 0, 0, &angle, &changed) == RW_INVALID);
+        CHECK(angle == 1 && !changed && memcmp(&snapshot, &state, sizeof state) == 0);
+    }
     state = (rw_motion){.x=1000000, .speed=100, .throttle=1, .y_scale=1};
     snapshot = state;
     CHECK(rw_motion_step(&state, 1) == RW_INVALID);

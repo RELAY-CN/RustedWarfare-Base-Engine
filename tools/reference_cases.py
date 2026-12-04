@@ -78,7 +78,7 @@ def motion_boundaries(Motion):
             'push_y': adjacent(9.) + adjacent(-9.),
             'heading': adjacent(180.) + adjacent(-180.) + adjacent(0.01),
             'turn_lock': [0., -0., tiny, -1., 1.],
-            'turn_speed': [0., tiny], 'turn_acceleration': [0., tiny]}
+            'turn_speed': [0., tiny], 'turn_acceleration': [-1., -tiny, -0., 0., tiny]}
         for field, values in variations.items():
             for value in values:
                 state = Motion.from_buffer_copy(base)

@@ -221,6 +221,68 @@ static int lifecycle(void) {
     return 0;
 }
 
+static int building_lifecycle(void) {
+    rw_world_config cfg={2,16,16,20,20,17,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    rw_map_tile tiles[256]={0};
+    CHECK(RW_OK == rw_world_set_map_tiles(w,tiles,256));
+    rw_unit_footprint fp={.kind=RW_FOOTPRINT_BUILDING,.movement={-1,-1,1,1},.placement={-2,-2,2,2}};
+    for (uint32_t id=1;id<=2;++id) {
+        rw_unit_state u=world_unit(id);
+        u.flags=RW_UNIT_ORDERABLE|RW_UNIT_COLLIDABLE|RW_UNIT_ACTIVE;
+        u.motion.x=id==1 ? 100.f:240.f; u.motion.y=100;
+        u.motion.turn_acceleration=-1;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=id==1 ? 1:.5f};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_INVALID == rw_world_enable_lifecycle(w,id,RW_DEATH_BUILDING,0));
+        CHECK(RW_OK == rw_world_set_footprint(w,id,&fp));
+        CHECK(RW_INVALID == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,1));
+    }
+    rw_unit_footprint ordinary={0};
+    CHECK(RW_INVALID == rw_world_set_footprint(w,1,&ordinary));
+    CHECK(RW_OK == rw_world_rebuild_occupancy(w));
+    rw_tile_info info;
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,5,5,&info) && info.blocked && info.clearance==0);
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,5,5,&info) && !info.blocked && info.clearance==4);
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,12,5,&info) && info.blocked);
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_BUILDING,3,5,&info) && !info.blocked);
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.present && !(object.unit.flags&RW_UNIT_COLLIDABLE));
+    /* 重复强制死亡也通知地图；第 51 次通知留到帧末，净空等紧急请求重建。 */
+    for (int i=0;i<49;++i) CHECK(RW_OK == rw_world_kill(w,1));
+    rw_damage_result result;
+    CHECK(RW_OK == rw_world_damage(w,2,100,NULL,1,&result) && result.death_requested);
+    CHECK(RW_OK == rw_world_get_object(w,2,&object) && !object.lifecycle.present && object.lifecycle.removed);
+    /* 未建成分支跳过具体类型的完成建筑回调，因此不应用其清碰撞/保留残骸策略。 */
+    CHECK(object.unit.flags&RW_UNIT_COLLIDABLE);
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,12,5,&info) && info.blocked && info.clearance==0);
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,12,5,&info) && !info.blocked && info.clearance==0);
+    CHECK(RW_OK == rw_world_prepare_path(w,RW_MOVE_LAND,1));
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,12,5,&info) && !info.blocked && info.clearance==4);
+    CHECK(1 == rw_world_object_count(w));
+    /* 普通移除不执行死亡回调，宿主仍负责显式刷新建筑占位。 */
+    rw_unit_state u=world_unit(3);
+    u.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE; u.motion.x=100; u.motion.y=100;
+    rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_add(w,&u));
+    CHECK(RW_OK == rw_world_set_footprint(w,3,&fp));
+    CHECK(RW_OK == rw_world_set_health(w,3,&h));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,3,RW_DEATH_BUILDING,0));
+    CHECK(RW_OK == rw_world_rebuild_buildings(w));
+    CHECK(RW_OK == rw_world_remove(w,3));
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,5,5,&info) && info.blocked);
+    CHECK(RW_OK == rw_world_rebuild_buildings(w));
+    CHECK(RW_OK == rw_world_tile_info(w,RW_MOVE_LAND,5,5,&info) && !info.blocked);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int target_references(void) {
     rw_world_config config={4,64,64,20,20,0,0};
     rw_world *w=NULL;
@@ -288,7 +350,7 @@ int main(void) {
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
     CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
-    CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references());
+    CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

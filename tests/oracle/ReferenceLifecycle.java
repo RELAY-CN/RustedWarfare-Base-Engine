@@ -8,12 +8,13 @@ import java.util.*;
 public final class ReferenceLifecycle {
     final ReferenceWorld world;
     final ReferenceUnits ref;
-    final Class<?> fixture, objectBase, teamBase, projectile;
+    final Class<?> fixture, buildingFixture, objectBase, teamBase, projectile;
     final List<Object> objects;
     final List<Object> created=new ArrayList<>();
     final String[] healthFields;
     final Object unitType;
     boolean includeTargets;
+    int mapCells;
 
     @SuppressWarnings("unchecked")
     ReferenceLifecycle(boolean apk,Path jar) throws Exception {
@@ -30,6 +31,17 @@ public final class ReferenceLifecycle {
             (apk ? "d":"e")+"()Z","keepWreck",
             (apk ? "q":"r")+"()"+org.objectweb.asm.Type.getDescriptor(definition),"unitType",
             (apk ? "aU":"bl")+"()I","activeTurrets"));
+        Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
+        ReferenceMath.verifySource(building,jar);
+        Map<String,String> overrides=new LinkedHashMap<>(Map.of(
+            "L()Z","keepWreck",
+            (apk ? "q":"r")+"()"+org.objectweb.asm.Type.getDescriptor(definition),"unitType",
+            (apk ? "aU":"bl")+"()I","activeTurrets",
+            (apk ? "cB":"cZ")+"()F","anchorX",
+            (apk ? "cC":"da")+"()F","anchorY"));
+        if (!apk) overrides.put("a("+org.objectweb.asm.Type.getDescriptor(
+            Class.forName(ref.prefix+"game.units.ab"))+")V","noop");
+        buildingFixture=ReferenceUnits.fixture(new ReferenceUnits.Loader(),building,"LifecycleBuilding",overrides);
         String uiField=apk ? "bP":"bS";
         Class<?> ui=ReferenceUnits.field(ref.engineBase,uiField).getType();
         ReferenceUnits.set(ref.engine,uiField,ReferenceUnits.UNSAFE.allocateInstance(ui));
@@ -39,7 +51,7 @@ public final class ReferenceLifecycle {
     void create(int[] config) throws Exception {
         world.create(config);
         objects.clear(); created.clear();
-        includeTargets=false;
+        includeTargets=false; mapCells=0;
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
         for (Class<?> type:new Class<?>[]{objectBase,ref.unitBase}) {
             Object delayed=ReferenceUnits.field(type,"a").get(null);
@@ -51,14 +63,27 @@ public final class ReferenceLifecycle {
 
     @SuppressWarnings("unchecked")
     void add(int[] unit,int[] health,int keep,int registered) throws Exception {
-        Object u=ReferenceUnits.UNSAFE.allocateInstance(fixture);
+        boolean building=(keep&4)!=0;
+        Object u=ReferenceUnits.UNSAFE.allocateInstance(building ? buildingFixture:fixture);
         int id=unit[25];
         if (world.objects.putIfAbsent(id,u)!=null) throw new IllegalArgumentException("Duplicate ID");
         world.ids.put(u,id); world.units.add(u); created.add(u); objects.add(u);
         world.set(u,"dl",-1); world.set(u,"dm",-1); world.set(u,"dn",-99); world.set(u,"bU",1);
-        world.load(unit);
+        if (building) {
+            // 建筑不经过移动类装载；这里只装入基础单位字段，执行的死亡方法仍来自原版。
+            ReferenceUnits.set(u,ref.motionFields[0],Float.intBitsToFloat(unit[0]));
+            ReferenceUnits.set(u,ref.motionFields[1],Float.intBitsToFloat(unit[1]));
+            world.set(u,"cj",Float.intBitsToFloat(unit[21]));
+            world.set(u,"bT",(unit[34]&8)!=0);
+            int team=unit[26];
+            if (!world.teams.containsKey(team)) {
+                Object player=ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix+"game.e"));
+                ReferenceUnits.set(player,ref.apk ? "l":"k",team); world.teams.put(team,player);
+            }
+            world.set(u,"bX",world.teams.get(team));
+        } else world.load(unit);
         ReferenceUnits.set(u,"unitType",unitType);
-        ReferenceUnits.set(u,"keepWreck",keep!=0);
+        ReferenceUnits.set(u,"keepWreck",(keep&1)!=0);
         ReferenceUnits.set(u,"activeTurrets",1);
         ReferenceUnits.set(u,ref.apk ? "ej":"eh",Integer.toUnsignedLong(id));
         ReferenceUnits.set(u,ref.apk ? "bN":"bL",true);
@@ -76,7 +101,7 @@ public final class ReferenceLifecycle {
         if (ReferenceUnits.get(team,cache)==null)
             ReferenceUnits.set(team,cache,ReferenceUnits.field(teamBase,cache).getType().getConstructor().newInstance());
         if (registered!=0) teamBase.getMethod("c",ref.unitBase).invoke(null,u);
-        ReferenceUnits.set(u,"moveType",Class.forName(ref.prefix+"game.units."+(ref.apk ? "cg":"ao")).getEnumConstants()[1]);
+        if (!building) ReferenceUnits.set(u,"moveType",Class.forName(ref.prefix+"game.units."+(ref.apk ? "cg":"ao")).getEnumConstants()[1]);
         for (String name:new String[]{ref.apk ? "Q":"g",ref.apk ? "ax":"av"})
             ReferenceUnits.set(u,name,Array.newInstance(ReferenceUnits.field(ref.orderable,name).getType().getComponentType(),
                 name.equals(ref.apk ? "Q":"g") ? 30:120));
@@ -84,6 +109,57 @@ public final class ReferenceLifecycle {
     }
 
     void time(int ms) throws Exception { world.time=ms; world.set(ref.engine,"by",ms); }
+
+    void layers(Scanner in) throws Exception {
+        mapCells=in.nextInt();
+        if (ref.apk) {
+            // APK 的爆炸方法是 final；用真实禁音和空视口让纯表现路径退出。
+            for (String field:new String[]{"bJ","bN","bO"})
+                ReferenceUnits.set(ref.engine,field,ReferenceUnits.UNSAFE.allocateInstance(
+                    ReferenceUnits.field(ref.engineBase,field).getType()));
+            ReferenceUnits.set(ref.engine,"cM",Class.forName("android.graphics.RectF").getConstructor().newInstance());
+        }
+        Object map=world.get(ref.engine,"bL");
+        int width=((Number)ReferenceUnits.get(map,ref.apk ? "D":"C")).intValue();
+        int height=((Number)ReferenceUnits.get(map,ref.apk ? "E":"D")).intValue();
+        if (mapCells!=width*height) throw new IllegalArgumentException("Map size");
+        for (int type=0;type<8;++type) world.layer(type,ReferenceUnits.read(in,mapCells));
+        Object array=world.get(world.pathEngine,"v");
+        for (int type=0;type<8;++type) {
+            Object layer=Array.get(array,type);
+            ReferenceUnits.set(layer,"q",world.pathEngine);
+            ReferenceUnits.set(layer,"b",width); ReferenceUnits.set(layer,"c",height);
+            ReferenceUnits.set(layer,"n",Class.forName("android.graphics.Point").getConstructor().newInstance());
+        }
+        for (var pair:Map.of("y",1,"C",5,"D",6,"E",7).entrySet())
+            ReferenceUnits.set(world.pathEngine,pair.getKey(),Array.get(array,pair.getValue()));
+    }
+
+    void footprint(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt());
+        int[] anchor=ReferenceUnits.read(in,2);
+        ReferenceUnits.set(u,"anchorX",Float.intBitsToFloat(anchor[0]));
+        ReferenceUnits.set(u,"anchorY",Float.intBitsToFloat(anchor[1]));
+        Class<?> rect=Class.forName("android.graphics.Rect");
+        for (String name:new String[]{"n","o"}) {
+            Object r=rect.getConstructor().newInstance();
+            String[] fields=ref.apk ? new String[]{"left","top","right","bottom"}:new String[]{"a","b","c","d"};
+            for (String f:fields) ReferenceUnits.set(r,f,in.nextInt());
+            ReferenceUnits.set(u,name,r);
+        }
+    }
+
+    void buildings(Scanner in) throws Exception {
+        Object target=world.reference(in.nextInt());
+        world.pathEngine.getClass().getMethod("a",ref.orderable).invoke(world.pathEngine,target);
+        if (target==null) {
+            // 全量重建还包含地图初始化时的水面净空；单建筑通知保持原版四层范围。
+            Object water=Array.get(world.get(world.pathEngine,"v"),4);
+            Method rebuild=water.getClass().getDeclaredMethod("a",ref.orderable);
+            rebuild.setAccessible(true);
+            rebuild.invoke(water,(Object)null);
+        }
+    }
 
     void targets(Scanner in) throws Exception {
         Object u=world.reference(in.nextInt()),target=world.reference(in.nextInt());
@@ -140,6 +216,17 @@ public final class ReferenceLifecycle {
             for (int i=0;i<stored;++i)
                 ReferenceUnits.bits(out,world.id(ReferenceUnits.get(Array.get(array,i),"j")));
         }
+        if (mapCells!=0) for (int type=0;type<8;++type) {
+            Object layer=Array.get(world.get(world.pathEngine,"v"),type);
+            for (int i=0;i<mapCells;++i) {
+                int value=0,shift=0;
+                for (String field:new String[]{"d","e","f","j"}) {
+                    byte[] bytes=(byte[])ReferenceUnits.get(layer,field);
+                    value|=((bytes==null ? -1:bytes[i])&255)<<shift; shift+=8;
+                }
+                ReferenceUnits.bits(out,value);
+            }
+        }
         out.println();
     }
 
@@ -151,6 +238,9 @@ public final class ReferenceLifecycle {
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt());
                     case "targets" -> targets(in);
+                    case "layers" -> layers(in);
+                    case "footprint" -> footprint(in);
+                    case "buildings" -> buildings(in);
                     case "move" -> {
                         Object u=world.reference(in.nextInt()); int[] target=ReferenceUnits.read(in,2);
                         ref.orderable.getMethod(ref.apk ? "b":"d",float.class,float.class)

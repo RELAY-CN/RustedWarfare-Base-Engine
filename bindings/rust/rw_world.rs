@@ -54,6 +54,14 @@ pub struct MoveStatus {
 #[derive(Default, Clone, Copy)]
 pub struct TileCost { pub terrain: i8, pub building: i8, pub object: i8, pub clearance: i8 }
 
+/// 建筑的世界坐标锚点，以及移动与放置使用的相对格点范围。
+#[repr(C)]
+#[derive(Default)]
+pub struct Footprint {
+    pub kind: i32, pub anchor_x: f32, pub anchor_y: f32,
+    pub movement: [i16; 4], pub placement: [i16; 4],
+}
+
 #[repr(C)]
 #[derive(Default)]
 pub struct UnitPathOptions {
@@ -108,6 +116,9 @@ unsafe extern "C" {
     pub fn rw_world_collide(world: *mut c_void, delta: f32, time_ms: i32, tick: i32) -> i32;
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
+    pub fn rw_world_get_cost_layer(world: *const c_void, kind: i32, cells: *mut TileCost, count: u32) -> i32;
+    pub fn rw_world_set_footprint(world: *mut c_void, id: u32, footprint: *const Footprint) -> i32;
+    pub fn rw_world_rebuild_buildings(world: *mut c_void) -> i32;
     pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_plan_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;
     pub fn rw_world_set_route_driver(world: *mut c_void, id: u32, driver: *const RouteDriver) -> i32;

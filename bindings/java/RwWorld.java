@@ -14,6 +14,8 @@ public final class RwWorld implements AutoCloseable {
     public static final int MOVE_LAND=1, PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
     public static final int COMMAND_APPEND=1, COMMAND_MERGE_TAIL=2, COMMAND_LOOSE=4;
     public static final MemoryLayout TILE_COST=MemoryLayout.sequenceLayout(4,JAVA_BYTE);
+    public static final MemoryLayout FOOTPRINT=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,
+        MemoryLayout.sequenceLayout(8,JAVA_SHORT));
     public static final MemoryLayout VEC2=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT);
     public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
     public static final MemoryLayout PATH_STATE=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
@@ -21,7 +23,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout MOVE_ORDER=MemoryLayout.structLayout(VEC2,JAVA_INT);
     public static final MemoryLayout MOVE_STATUS=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     public static final MemoryLayout FORMATION=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,VEC2,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
-    public static final int KEEP_WRECK=1, CLEAR_COLLIDABLE=2;
+    public static final int KEEP_WRECK=1, CLEAR_COLLIDABLE=2, DEATH_BUILDING=4;
     public static final MemoryLayout LIFECYCLE=MemoryLayout.structLayout(JAVA_LONG,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout OBJECT=MemoryLayout.structLayout(UNIT,COLLISION,RwCombat.HEALTH,
         LIFECYCLE,FORMATION,MOVE_STATUS,PATH_STATE);
@@ -36,6 +38,7 @@ public final class RwWorld implements AutoCloseable {
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
+    private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
     private final MethodHandle setTargets,getTargets;
@@ -75,6 +78,9 @@ public final class RwWorld implements AutoCloseable {
             clock=bind("rw_world_clock",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
             setCostLayer=bind("rw_world_set_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getCostLayer=bind("rw_world_get_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            setFootprint=bind("rw_world_set_footprint",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            rebuildBuildings=bind("rw_world_rebuild_buildings",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             queueUnitPath=bind("rw_world_queue_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
             planUnitPath=bind("rw_world_plan_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
             getUnitPath=bind("rw_world_get_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
@@ -124,6 +130,18 @@ public final class RwWorld implements AutoCloseable {
         if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
         int size=Math.toIntExact(cells.byteSize()/TILE_COST.byteSize());
         check((int)setCostLayer.invokeExact(handle(),type,cells,size));
+    }
+    /** 设置建筑类别、锚点及两种足迹；刷新阶段由宿主调用。 */
+    public void setFootprint(int id,MemorySegment footprint) throws Throwable {
+        check((int)setFootprint.invokeExact(handle(),id,sized(footprint,FOOTPRINT.byteSize())));
+    }
+    /** 按当前活单位重建建筑占位与净空。 */
+    public void rebuildBuildings() throws Throwable { check((int)rebuildBuildings.invokeExact(handle())); }
+    /** 读取已装入移动层的代价，输出必须覆盖整个地图。 */
+    public void getCostLayer(int type,MemorySegment cells) throws Throwable {
+        if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
+        if (cells.isReadOnly()) throw new IllegalArgumentException("Read-only cost buffer");
+        check((int)getCostLayer.invokeExact(handle(),type,cells,Math.toIntExact(cells.byteSize()/TILE_COST.byteSize())));
     }
     public void queueUnitPath(int id,MemorySegment target,MemorySegment options) throws Throwable {
         check((int)queueUnitPath.invokeExact(handle(),id,sized(target,VEC2.byteSize()),sized(options,PATH_OPTIONS.byteSize())));

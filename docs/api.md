@@ -29,7 +29,8 @@
 | `speed` | 基础速度，非负 |
 | `acceleration, deceleration` | 惯性模式的加速/减速参数，非负 |
 | `y_scale` | Y 轴移动缩放，通常为 1 |
-| `turn_speed, turn_acceleration` | 转向上限及加速度，非负 |
+| `turn_speed` | 转向速度上限，非负 |
+| `turn_acceleration` | 转向加速度；非正值采用恒速转向，原版基础类型默认值为 -1 |
 | `turn_lock` | 大于 0 时阻止转向，移动阶段递减 |
 | `reversing` | 当前倒车标记 |
 | `inertia, strafe` | 惯性/侧移模式开关 |
