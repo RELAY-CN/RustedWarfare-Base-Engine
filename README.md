@@ -79,7 +79,7 @@ Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，�
 
 三个 `health` 示例分别通过独立状态与世界持有的状态连续执行受击、修复和致死请求，比较同一 C 库返回的生命值、护盾、来源、计时与剩余伤害位模式。参见 [Python](examples/python/health.py)、[Java](examples/java/Health.java)、[Rust](examples/rust/health.rs) 和 [生命值接口](docs/combat.md)。基础 health 接口只报告死亡请求。
 
-三个 `lifecycle` 示例通过 `rw_world_damage` 执行致死受击，读取残骸、死亡时间、队伍注销状态及炮塔目标清理结果，再移除残骸；另断言未建成建筑死亡后解除阻挡并更新净空。参见 [Python](examples/python/lifecycle.py)、[Java](examples/java/Lifecycle.java)、[Rust](examples/rust/lifecycle.rs)。脚本共执行 15 个示例。
+三个 `lifecycle` 示例通过 `rw_world_damage` 执行致死受击，读取残骸、死亡时间、队伍注销状态及炮塔目标清理结果，再移除残骸；另断言未建成建筑死亡后解除阻挡并更新净空。参见 [Python](examples/python/lifecycle.py)、[Java](examples/java/Lifecycle.java)、[Rust](examples/rust/lifecycle.rs)。脚本共执行 15 个示例。建筑通知的配额与延迟刷新见[生命周期接口](docs/combat.md#基础建筑死亡)，对应原版差分及真实 HPS 采样见[验证记录](docs/validation.md#基础建筑死亡与地图通知2026-12-04)。
 
 ## C 调用
 
