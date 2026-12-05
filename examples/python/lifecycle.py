@@ -4,7 +4,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
-from rw_lifecycle import ObjectState, TeamUnitCounts, load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING
+from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot,
+                          load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
 from rw_terrain import Footprint, TileCost, load as load_terrain
@@ -55,5 +56,31 @@ try:
     assert state.health.dead and not state.lifecycle.present
     assert terrain.rw_world_get_cost_layer(world, 1, cells, len(cells)) == 0
     assert cells[5 * 64 + 5].building == 0 and cells[5 * 64 + 5].clearance == 4
+    health.build_progress = 1
+    for identity in (3, 4):
+        unit.id = identity
+        assert lib.rw_world_add(world, C.byref(unit)) == 0
+        assert lib.rw_world_set_health(world, identity, C.byref(health)) == 0
+        assert lib.rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1) == 0
+    keep = (C.c_uint32 * 1)(0)
+    assert lib.rw_world_configure_attachments(world, 3, keep, 1, 1) == 0
+    assert lib.rw_world_attach(world, 3, 4, 0) == 0
+    attachment, slots = AttachmentState(), (AttachmentSlot * 1)()
+    assert lib.rw_world_get_attachments(world, 4, C.byref(attachment), None, 0) == 0
+    assert attachment.parent_id == 3 and attachment.attached_ms == -1
+    assert lib.rw_world_detach(world, 4) == 0
+    assert lib.rw_world_attach(world, 3, 4, 0) == 0
+    assert lib.rw_world_kill(world, 3) == 0
+    assert lib.rw_world_get_attachments(world, 3, C.byref(attachment), slots, 1) == 0
+    assert attachment.stored_slot_count == 1 and not slots[0].unit_id
+    assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0
+    assert state.health.dead and state.lifecycle.removed and state.unit.flags & 8
+    unit.id = 5
+    assert lib.rw_world_add(world, C.byref(unit)) == 0
+    assert lib.rw_world_set_health(world, 5, C.byref(health)) == 0
+    assert lib.rw_world_enable_lifecycle(world, 5, KEEP_WRECK, 1) == 0
+    assert lib.rw_world_remove_object(world, 5) == 0
+    assert lib.rw_world_get_object(world, 5, C.byref(state)) == 0
+    assert not state.health.dead and state.health.health == 100 and state.lifecycle.removed
 finally:
     lib.rw_world_destroy(world)

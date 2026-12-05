@@ -14,6 +14,8 @@ public final class ReferenceLifecycle {
     final String[] healthFields;
     final Object unitType;
     boolean includeTargets;
+    boolean includeAttachments;
+    Class<?> customType, attachmentSlotType;
     int mapCells;
 
     @SuppressWarnings("unchecked")
@@ -51,7 +53,7 @@ public final class ReferenceLifecycle {
     void create(int[] config) throws Exception {
         world.create(config);
         objects.clear(); created.clear();
-        includeTargets=false; mapCells=0;
+        includeTargets=false; includeAttachments=false; mapCells=0;
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
         for (Class<?> type:new Class<?>[]{objectBase,ref.unitBase}) {
             Object delayed=ReferenceUnits.field(type,"a").get(null);
@@ -63,16 +65,48 @@ public final class ReferenceLifecycle {
 
     @SuppressWarnings("unchecked")
     void add(int[] unit,int[] health,int keep,int registered) throws Exception {
+        add(unit,health,keep,registered,false);
+    }
+
+    @SuppressWarnings("unchecked")
+    void add(int[] unit,int[] health,int keep,int registered,boolean custom) throws Exception {
         boolean building=(keep&4)!=0;
-        Object u=ReferenceUnits.UNSAFE.allocateInstance(building ? buildingFixture:fixture);
+        if (custom && customType==null) {
+            customType=Class.forName(ref.prefix+"game.units.custom.j");
+            attachmentSlotType=Class.forName(ref.prefix+"game.units.custom.b.n");
+            for (Class<?> type:new Class<?>[]{customType,attachmentSlotType})
+                ReferenceMath.verifySource(type,world.referenceJar);
+        }
+        Object u=ReferenceUnits.UNSAFE.allocateInstance(custom ? customType:building ? buildingFixture:fixture);
+        if (custom) {
+            Class<?> metadata=Class.forName(ref.prefix+"game.units.custom.l");
+            Object definition=ReferenceUnits.UNSAFE.allocateInstance(metadata);
+            ReferenceUnits.set(u,"x",definition);
+            for (String name:new String[]{"h","gq","aA"})
+                ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
+            Object component=ReferenceUnits.field(Class.forName(ref.prefix+"game.units.custom.b.m"),"a").get(null);
+            ((List<Object>)ReferenceUnits.get(definition,"h")).add(component);
+            ReferenceUnits.set(definition,"fi",(keep&1)!=0);
+            ReferenceUnits.set(definition,"bB",-1);
+            // 队伍登记读取类型造价与收入；使用真实的零资源定义。
+            for (String name:new String[]{"ch","co","cv","cw"})
+                ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
+            Field turrets=ReferenceUnits.field(metadata,"fQ");
+            turrets.set(definition,Array.newInstance(turrets.getType().getComponentType(),0));
+            ReferenceUnits.set(u,"B",ReferenceUnits.field(customType,"B").getType().getConstructor().newInstance());
+            Field factory=ReferenceUnits.field(customType,ref.apk ? "dN":"dL");
+            factory.set(u,factory.getType().getConstructor(ref.orderable).newInstance(u));
+            ReferenceUnits.set(u,"y",ReferenceUnits.UNSAFE.allocateInstance(ReferenceUnits.field(customType,"y").getType()));
+        }
         int id=unit[25];
         if (world.objects.putIfAbsent(id,u)!=null) throw new IllegalArgumentException("Duplicate ID");
         world.ids.put(u,id); world.units.add(u); created.add(u); objects.add(u);
         world.set(u,"dl",-1); world.set(u,"dm",-1); world.set(u,"dn",-99); world.set(u,"bU",1);
-        if (building) {
+        if (building || custom) {
             // 建筑不经过移动类装载；这里只装入基础单位字段，执行的死亡方法仍来自原版。
             ReferenceUnits.set(u,ref.motionFields[0],Float.intBitsToFloat(unit[0]));
             ReferenceUnits.set(u,ref.motionFields[1],Float.intBitsToFloat(unit[1]));
+            ReferenceUnits.set(u,ref.motionFields[6],Float.intBitsToFloat(unit[6]));
             world.set(u,"cj",Float.intBitsToFloat(unit[21]));
             world.set(u,"bT",(unit[34]&8)!=0);
             int team=unit[26];
@@ -82,9 +116,12 @@ public final class ReferenceLifecycle {
             }
             world.set(u,"bX",world.teams.get(team));
         } else world.load(unit);
-        ReferenceUnits.set(u,"unitType",unitType);
-        ReferenceUnits.set(u,"keepWreck",(keep&1)!=0);
-        ReferenceUnits.set(u,"activeTurrets",1);
+        if (!custom) {
+            ReferenceUnits.set(u,"unitType",unitType);
+            ReferenceUnits.set(u,"keepWreck",(keep&1)!=0);
+            ReferenceUnits.set(u,"activeTurrets",1);
+        }
+        ReferenceUnits.set(u,ref.apk ? "cS":"cQ",-9999);
         ReferenceUnits.set(u,ref.apk ? "ej":"eh",Integer.toUnsignedLong(id));
         ReferenceUnits.set(u,ref.apk ? "bN":"bL",true);
         for (Class<?> type:new Class<?>[]{objectBase,ref.unitBase}) {
@@ -101,11 +138,36 @@ public final class ReferenceLifecycle {
         if (ReferenceUnits.get(team,cache)==null)
             ReferenceUnits.set(team,cache,ReferenceUnits.field(teamBase,cache).getType().getConstructor().newInstance());
         if (registered!=0) teamBase.getMethod("c",ref.unitBase).invoke(null,u);
-        if (!building) ReferenceUnits.set(u,"moveType",Class.forName(ref.prefix+"game.units."+(ref.apk ? "cg":"ao")).getEnumConstants()[1]);
+        if (!building && !custom) ReferenceUnits.set(u,"moveType",Class.forName(ref.prefix+"game.units."+(ref.apk ? "cg":"ao")).getEnumConstants()[1]);
         for (String name:new String[]{ref.apk ? "Q":"g",ref.apk ? "ax":"av"})
-            ReferenceUnits.set(u,name,Array.newInstance(ReferenceUnits.field(ref.orderable,name).getType().getComponentType(),
+            ReferenceUnits.field(ref.orderable,name).set(u,Array.newInstance(ReferenceUnits.field(ref.orderable,name).getType().getComponentType(),
                 name.equals(ref.apk ? "Q":"g") ? 30:120));
         world.index.getClass().getMethod("a",ref.unitBase).invoke(world.index,u);
+    }
+
+    @SuppressWarnings("unchecked")
+    void attachmentConfig(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt());
+        int collidable=in.nextInt(),count=in.nextInt();
+        Object definition=ReferenceUnits.get(u,"x");
+        ReferenceUnits.set(definition,"eC",collidable==0);
+        List<Object> slots=(List<Object>)ReferenceUnits.get(definition,"aA");
+        slots.clear();
+        for (int i=0;i<count;++i) {
+            Object slot=attachmentSlotType.getConstructor().newInstance();
+            ReferenceUnits.set(slot,"a",(short)i); ReferenceUnits.set(slot,"v",in.nextInt()!=0);
+            ReferenceUnits.set(slot,"l",true);
+            slots.add(slot);
+        }
+        includeAttachments=true;
+    }
+
+    Object baseValue(Object u,String name) throws Exception {
+        return ReferenceUnits.field(ref.orderable,name).get(u);
+    }
+
+    Object worldValue(Object u,String name) throws Exception {
+        return baseValue(u,world.fieldName(u,name));
     }
 
     void time(int ms) throws Exception { world.time=ms; world.set(ref.engine,"by",ms); }
@@ -165,7 +227,11 @@ public final class ReferenceLifecycle {
         Object u=world.reference(in.nextInt()),target=world.reference(in.nextInt());
         int active=in.nextInt(),stored=in.nextInt();
         ReferenceUnits.set(u,ref.apk ? "T":"R",target);
-        ReferenceUnits.set(u,"activeTurrets",active);
+        if (customType!=null && customType.isInstance(u)) {
+            Object definition=ReferenceUnits.get(u,"x");
+            Field turrets=ReferenceUnits.field(definition.getClass(),"fQ");
+            turrets.set(definition,Array.newInstance(turrets.getType().getComponentType(),active));
+        } else ReferenceUnits.set(u,"activeTurrets",active);
         Field field=ReferenceUnits.field(ref.unitBase,ref.apk ? "cN":"cL");
         Class<?> type=field.getType().getComponentType();
         Object array=stored==0 ? null:Array.newInstance(type,stored);
@@ -193,11 +259,11 @@ public final class ReferenceLifecycle {
             ReferenceUnits.bits(out,(int)death); ReferenceUnits.bits(out,(int)(death>>>32));
             for (Object value:new Object[]{world.units.contains(u),objects.contains(u),
                     ReferenceUnits.get(u,ref.apk ? "el":"ej"),ReferenceUnits.get(u,ref.apk ? "ca":"bY"),
-                    world.get(u,"bT"),world.get(u,"dl"),world.get(u,"dm"),world.get(u,"dn"),
-                    world.get(u,ref.apk ? "O":"f"),world.id(world.get(u,"ad")),world.get(u,"ae"),world.get(u,"c")})
+                    worldValue(u,"bT"),worldValue(u,"dl"),worldValue(u,"dm"),worldValue(u,"dn"),
+                    worldValue(u,ref.apk ? "O":"f"),world.id(worldValue(u,"ad")),worldValue(u,"ae"),worldValue(u,"c")})
                 ReferenceUnits.bits(out,world.raw(value));
             String formation=ref.apk ? "ae ah al aj ap am an ao aq d e Z":"ac af aj ah an ak al am ao d e X";
-            for (String name:formation.split(" ")) ReferenceUnits.bits(out,world.raw(ReferenceUnits.get(u,name)));
+            for (String name:formation.split(" ")) ReferenceUnits.bits(out,world.raw(baseValue(u,name)));
             for (Object value:new Object[]{world.get(u,"W"),world.get(u,ref.apk ? "ay":"aw"),
                     world.get(u,ref.apk ? "aW":"aU")!=null,world.get(u,"aI")})
                 ReferenceUnits.bits(out,world.raw(value));
@@ -211,10 +277,27 @@ public final class ReferenceLifecycle {
             Object array=ReferenceUnits.get(u,ref.apk ? "cN":"cL");
             int stored=array==null ? 0:Array.getLength(array);
             ReferenceUnits.bits(out,world.id(ReferenceUnits.get(u,ref.apk ? "T":"R")));
-            ReferenceUnits.bits(out,ReferenceUnits.get(u,"activeTurrets"));
+            ReferenceUnits.bits(out,ref.unitBase.getMethod(ref.apk ? "aU":"bl").invoke(u));
             ReferenceUnits.bits(out,stored);
             for (int i=0;i<stored;++i)
                 ReferenceUnits.bits(out,world.id(ReferenceUnits.get(Array.get(array,i),"j")));
+        }
+        if (includeAttachments) for (Object u:created) {
+            Object slot=baseValue(u,ref.apk ? "cR":"cP");
+            boolean custom=customType!=null && customType.isInstance(u);
+            List<?> definitions=custom ? (List<?>)ReferenceUnits.get(ReferenceUnits.get(u,"x"),"aA"):List.of();
+            List<?> attached=custom ? (List<?>)ReferenceUnits.get(u,"C"):null;
+            ReferenceUnits.bits(out,world.id(baseValue(u,ref.apk ? "cQ":"cO")));
+            ReferenceUnits.bits(out,slot==null ? -1:((Number)ReferenceUnits.get(slot,"a")).intValue());
+            ReferenceUnits.bits(out,baseValue(u,ref.apk ? "cS":"cQ"));
+            ReferenceUnits.bits(out,definitions.size());
+            ReferenceUnits.bits(out,attached==null ? 0:attached.size());
+            ReferenceUnits.bits(out,custom ? ReferenceUnits.get(u,"D"):0f);
+            ReferenceUnits.bits(out,!custom || !(Boolean)ReferenceUnits.get(ReferenceUnits.get(u,"x"),"eC"));
+            for (int i=0;i<definitions.size();++i) {
+                ReferenceUnits.bits(out,attached!=null && i<attached.size() ? world.id(attached.get(i)):0);
+                ReferenceUnits.bits(out,ReferenceUnits.get(definitions.get(i),"v"));
+            }
         }
         if (mapCells!=0) for (int type=0;type<8;++type) {
             Object layer=Array.get(world.get(world.pathEngine,"v"),type);
@@ -237,6 +320,19 @@ public final class ReferenceLifecycle {
                 switch(op) {
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt());
+                    case "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt(),true);
+                    case "attachments" -> attachmentConfig(in);
+                    case "attach" -> {
+                        Object parent=world.reference(in.nextInt()),child=world.reference(in.nextInt());
+                        short slot=in.nextShort(); time(in.nextInt());
+                        Object definition=customType.getMethod("a",short.class).invoke(parent,slot);
+                        if (!(Boolean)customType.getMethod("a",ref.orderable,attachmentSlotType).invoke(parent,child,definition))
+                            throw new IllegalStateException("Attach rejected");
+                    }
+                    case "detach" -> {
+                        Object child=world.reference(in.nextInt()); time(in.nextInt());
+                        ref.orderable.getMethod(ref.apk ? "bg":"bx").invoke(child);
+                    }
                     case "targets" -> targets(in);
                     case "layers" -> layers(in);
                     case "footprint" -> footprint(in);
@@ -247,11 +343,19 @@ public final class ReferenceLifecycle {
                             .invoke(u,Float.intBitsToFloat(target[0]),Float.intBitsToFloat(target[1]));
                     }
                     case "form" -> world.form(in,new PrintWriter(Writer.nullWriter()));
-                    case "kill", "check", "erase" -> {
+                    case "kill", "check", "erase", "remove" -> {
                         Object u=world.reference(in.nextInt()); time(in.nextInt());
                         String method=switch(op) { case "kill" -> ref.apk ? "be":"bv";
                             case "check" -> ref.apk ? "bM":"ch"; default -> "a"; };
                         ref.unitBase.getMethod(method).invoke(u);
+                        if (op.equals("remove") && !(Boolean)baseValue(u,ref.apk ? "bX":"bV")) {
+                            world.index.getClass().getMethod("a").invoke(world.index);
+                            Object nearby=world.index.getClass().getMethod("b",float.class,float.class,float.class)
+                                .invoke(world.index,baseValue(u,ref.motionFields[0]),baseValue(u,ref.motionFields[1]),1f);
+                            boolean found=false;
+                            for (Object candidate:(Iterable<?>)nearby) if (candidate==u) found=true;
+                            if (!found) throw new AssertionError("Direct removal must retain its spatial reference after refresh");
+                        }
                     }
                     case "damage" -> {
                         Object target=world.reference(in.nextInt()),source=world.reference(in.nextInt());

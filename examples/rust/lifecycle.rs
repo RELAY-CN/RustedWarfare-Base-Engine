@@ -58,6 +58,36 @@ fn main() {
         assert_eq!(1, state.health.dead); assert_eq!(0, state.lifecycle.present);
         assert_eq!(0, rw_world_get_cost_layer(world, MOVE_LAND, cells.as_mut_ptr(), cells.len() as u32));
         assert_eq!(0, cells[5 * 64 + 5].building); assert_eq!(4, cells[5 * 64 + 5].clearance);
+        assert_eq!(size_of::<AttachmentState>(), rw_attachment_state_size() as usize);
+        health.build_progress = 1.;
+        for identity in 3..=4 {
+            unit.id = identity;
+            assert_eq!(0, rw_world_add(world, &unit));
+            assert_eq!(0, rw_world_set_health(world, identity, &health));
+            assert_eq!(0, rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1));
+        }
+        assert_eq!(0, rw_world_configure_attachments(world, 3, [0].as_ptr(), 1, 1));
+        assert_eq!(0, rw_world_attach(world, 3, 4, 0));
+        let mut attachment = AttachmentState::default();
+        let mut slots = [AttachmentSlot::default(); 1];
+        assert_eq!(0, rw_world_get_attachments(world, 4, &mut attachment, std::ptr::null_mut(), 0));
+        assert_eq!(3, attachment.parent_id); assert_eq!(-1, attachment.attached_ms);
+        assert_eq!(0, rw_world_detach(world, 4));
+        assert_eq!(0, rw_world_attach(world, 3, 4, 0));
+        assert_eq!(0, rw_world_kill(world, 3));
+        assert_eq!(0, rw_world_get_attachments(world, 3, &mut attachment, slots.as_mut_ptr(), 1));
+        assert_eq!(1, attachment.stored_slot_count); assert_eq!(0, slots[0].unit_id);
+        assert_eq!(0, rw_world_get_object(world, 4, &mut state));
+        assert_eq!(1, state.health.dead); assert_eq!(1, state.lifecycle.removed);
+        assert_ne!(0, state.unit.flags & 8);
+        unit.id = 5;
+        assert_eq!(0, rw_world_add(world, &unit));
+        assert_eq!(0, rw_world_set_health(world, 5, &health));
+        assert_eq!(0, rw_world_enable_lifecycle(world, 5, KEEP_WRECK, 1));
+        assert_eq!(0, rw_world_remove_object(world, 5));
+        assert_eq!(0, rw_world_get_object(world, 5, &mut state));
+        assert_eq!(0, state.health.dead); assert_eq!(100.0, state.health.health);
+        assert_eq!(1, state.lifecycle.removed);
         rw_world_destroy(world);
     }
 }

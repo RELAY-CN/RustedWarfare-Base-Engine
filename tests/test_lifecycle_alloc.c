@@ -70,6 +70,69 @@ static rw_world *fixture(uint32_t policy, uint32_t *leader) {
     return w;
 }
 
+static int32_t attachment_operation(rw_world *w, unsigned mode, uint32_t root, rw_damage_result *damage) {
+    if (mode==0) return rw_world_kill(w,root);
+    if (mode==1) return rw_world_damage(w,root,101,NULL,0,damage);
+    if (mode==2) return rw_world_remove(w,root);
+    if (mode==4) return rw_world_remove_object(w,root);
+    return rw_world_detach(w,root);
+}
+
+static void attachment_rollback(void) {
+    unsigned failures=0;
+    for (unsigned mode=0;mode<5;++mode) for (size_t nth=1;;++nth) {
+        uint32_t root;
+        fail_at=0;
+        rw_world *w=fixture(RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,&root);
+        uint32_t outer=root%6+1,nested=(root+1)%6+1,leaf=(root+2)%6+1,survivor=(root+3)%6+1;
+        uint32_t keep[]={1,0,0};
+        for (uint32_t id=1;id<=6;++id)
+            REQUIRE(RW_OK == rw_world_configure_attachments(w,id,keep,3,1));
+        REQUIRE(RW_OK == rw_world_attach(w,outer,root,2));
+        REQUIRE(RW_OK == rw_world_attach(w,root,nested,2));
+        REQUIRE(RW_OK == rw_world_attach(w,nested,leaf,2));
+        REQUIRE(RW_OK == rw_world_attach(w,root,survivor,0));
+        rw_world_entry before[6];
+        rw_attachment_slot slots[6][3];
+        uint32_t targets[6][3],order[6];
+        memcpy(before,w->current.entries,sizeof(before));
+        memcpy(order,w->order,sizeof(order));
+        for (unsigned i=0;i<6;++i) {
+            memcpy(slots[i],before[i].attachments,sizeof(slots[i]));
+            memcpy(targets[i],before[i].turret_targets,sizeof(targets[i]));
+        }
+        size_t live=live_allocations;
+        uint64_t group=w->last_group;
+        rw_damage_result damage={99,7},old_damage=damage;
+        allocation_calls=0; fail_at=nth;
+        int32_t result=attachment_operation(w,mode,root,&damage);
+        fail_at=0;
+        if (result==RW_ALLOCATION) {
+            ++failures;
+            REQUIRE(live==live_allocations && group==w->last_group);
+            REQUIRE(!memcmp(before,w->current.entries,sizeof(before)));
+            REQUIRE(!memcmp(order,w->order,sizeof(order)));
+            REQUIRE(!memcmp(&damage,&old_damage,sizeof(damage)));
+            REQUIRE(w->count==6 && w->current.object_count==6);
+            for (unsigned i=0;i<6;++i) {
+                REQUIRE(!memcmp(slots[i],w->current.entries[i].attachments,sizeof(slots[i])));
+                REQUIRE(!memcmp(targets[i],w->current.entries[i].turret_targets,sizeof(targets[i])));
+            }
+            REQUIRE(RW_OK == attachment_operation(w,mode,root,&damage));
+        } else REQUIRE(RW_OK == result);
+        rw_object_state object;
+        REQUIRE(RW_OK == rw_world_get_object(w,leaf,&object));
+        REQUIRE(mode==3 ? object.lifecycle.listed : object.lifecycle.removed);
+        REQUIRE(RW_OK == rw_world_get_object(w,survivor,&object));
+        REQUIRE(object.lifecycle.listed && !object.health.dead);
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (result==RW_OK) break;
+    }
+    REQUIRE(failures>=10);
+    printf("Attachment allocation rollback: %u injected failures, kill/damage/remove/detach, no retained allocations\n",failures);
+}
+
 int main(void) {
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
@@ -182,5 +245,6 @@ int main(void) {
     rw_world_destroy(w);
     REQUIRE(!live_allocations);
     puts("Building kill/damage preserve state, output, occupancy and quotas on allocation failure");
+    attachment_rollback();
     return 0;
 }

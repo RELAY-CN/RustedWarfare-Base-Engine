@@ -13,7 +13,7 @@ from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2
-from rw_lifecycle import ObjectState, TeamUnitCounts, load
+from rw_lifecycle import AttachmentState, AttachmentSlot, ObjectState, TeamUnitCounts, load
 from rw_terrain import Footprint, TileRect, TileCost, MoveOrder, load as load_terrain
 from rw_world import UnitState, WorldConfig
 
@@ -109,11 +109,46 @@ def building_cases(seed, scenes, targets=False):
     return lines
 
 
+def attachment_cases(seed, scenes, targets=False):
+    rng = random.Random(seed)
+    lines = []
+    times = [-2147483648, -1, 0, 777, 2147483647]
+    for scene in range(scenes):
+        time = times[scene % len(times)]
+        lines.append("new " + hexwords(words(WorldConfig(8, 64, 64, 20, 20, time, 0))))
+        for identity in range(1, 9):
+            custom = identity <= 3
+            unit = UnitState(id=identity, team=identity % 3, flags=1035 if custom else 1039, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = identity * 20 + 100, 100, 1
+            unit.motion.heading = rng.uniform(-180, 180)
+            if not custom:
+                unit.motion.speed, unit.motion.turn_speed = 1.5, 1.9
+            health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
+            policy = (2 if custom else 0) | ((identity + scene) % 2)
+            registered = int((identity + scene) % 3 != 0)
+            lines.append(("custom " if custom else "add ") + hexwords(words(unit) + words(health)) + f" {policy} {registered}")
+        lines += ["attachments 1 1 4 0 1 0 0", "attachments 2 1 3 0 1 0", "attachments 3 0 0"]
+        if targets:
+            for identity in range(1, 9):
+                lines.append(f"targets {identity} 8 2 3 8 7 6")
+        for identity in range(4, 9):
+            lines.append(f"move {identity} " + hexwords([bits(200), bits(100)]))
+        lines.append(f"form {scene % 2} 5 4 5 6 7 8")
+        lines += ["dump", f"attach 1 4 3 {time}", "dump", f"detach 4 {time}", "dump",
+                  f"attach 1 4 3 {time}", f"attach 1 2 0 {time}", f"attach 2 5 2 {time}",
+                  f"attach 2 6 1 {time}", f"attach 1 3 1 {time}", "dump",
+                  f"damage 4 8 {bits(200):08x} {time}", "dump", f"attach 1 7 3 {time}", "dump"]
+        action = ("kill", "remove", "damage")[scene % 3]
+        lines += [(f"damage 1 8 {bits(200):08x} -77" if action == "damage" else f"{action} 1 -77"), "dump",
+                  "kill 1 90", "dump", "erase 1 91", "dump", "kill 3 92", "dump", "remove 6 93", "dump"]
+    return lines
+
+
 def decode(tokens, layout):
     return layout.from_buffer_copy(struct.pack("<" + "I" * len(tokens), *(int(t, 16) for t in tokens)))
 
 
-def snapshot(lib, world, created, teams, include_targets, terrain, map_cells):
+def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -151,6 +186,15 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells):
             if lib.rw_world_get_targets(world, identity, C.byref(state), ids, len(ids)):
                 raise RuntimeError("Cannot read turret targets")
             values += words(state) + list(ids)
+    if include_attachments:
+        for identity in created:
+            state = AttachmentState()
+            status = lib.rw_world_get_attachments(world, identity, C.byref(state), None, 0)
+            if status not in (0, -3): raise RuntimeError("Cannot read attachment state")
+            slots = (AttachmentSlot * state.slot_count)()
+            if lib.rw_world_get_attachments(world, identity, C.byref(state), slots, len(slots)):
+                raise RuntimeError("Cannot read attachment slots")
+            values += words(state) + words(slots)
     if map_cells:
         for kind in range(8):
             cells = (TileCost * map_cells)()
@@ -165,6 +209,7 @@ def run_c(library, lines):
     world = C.c_void_p()
     expected, created, teams = [], [], set()
     include_targets = False
+    include_attachments = False
     map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
@@ -177,8 +222,9 @@ def run_c(library, lines):
                 status = lib.rw_world_create(C.byref(config), C.byref(world))
                 created, teams = [], set()
                 include_targets = False
+                include_attachments = False
                 map_cells, pending_lifecycle = 0, {}
-            elif op == "add":
+            elif op in ("add", "custom"):
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
                 operations = [
                     (lib.rw_world_add, (world, C.byref(unit))),
@@ -192,6 +238,15 @@ def run_c(library, lines):
                     if result: raise RuntimeError(f"C add status {result} at input {index+1}")
                 created.append(unit.id)
                 teams.add(unit.team)
+            elif op == "attachments":
+                identity, collidable, count, *keep = map(int, tokens)
+                if count != len(keep): raise ValueError("Attachment slot count mismatch")
+                status = lib.rw_world_configure_attachments(world, identity, (C.c_uint32 * count)(*keep), count, collidable)
+                include_attachments = True
+            elif op in ("attach", "detach"):
+                status = lib.rw_world_collide(world, 0, int(tokens[-1]), 0)
+                if status: raise RuntimeError(f"C clock status {status}")
+                status = getattr(lib, "rw_world_" + op)(world, *map(int, tokens[:-1]))
             elif op == "layers":
                 map_cells = int(tokens[0])
                 if len(tokens) != 1 + map_cells * 8: raise ValueError("Layer size mismatch")
@@ -224,7 +279,7 @@ def run_c(library, lines):
             elif op == "form":
                 loose, count, *ids = map(int, tokens)
                 status = terrain.rw_world_form_moves(world, (C.c_uint32 * count)(*ids), count, loose)
-            elif op in ("kill", "check", "erase", "damage"):
+            elif op in ("kill", "check", "erase", "damage", "remove"):
                 status = lib.rw_world_collide(world, 0, int(tokens[-1]), 0)
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 identity = int(tokens[0])
@@ -233,14 +288,15 @@ def run_c(library, lines):
                     result = DamageResult()
                     status = lib.rw_world_damage(world, identity, amount, None, int(tokens[1]), C.byref(result))
                 else:
-                    method = {"kill": "kill", "check": "check_death", "erase": "remove_wreck"}[op]
+                    method = {"kill": "kill", "check": "check_death", "erase": "remove_wreck", "remove": "remove_object"}[op]
                     status = getattr(lib, "rw_world_" + method)(world, identity)
             elif op == "dump":
                 ms, tick = C.c_int32(), C.c_int32()
                 status = lib.rw_world_clock(world, C.byref(ms), C.byref(tick))
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
-                if not status: expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells))
+                if not status:
+                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -261,7 +317,7 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    lines = (building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
+    lines = (attachment_cases if args.attachments else building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
     source = output / "input.txt"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
     expected = run_c(args.library, lines)
@@ -303,14 +359,16 @@ def main():
     parser.add_argument("--java-mode", choices=("mixed", "interpreted"), default="mixed")
     parser.add_argument("--targets", action="store_true", help="Compare attack and turret references, including unused slots")
     parser.add_argument("--buildings", action="store_true", help="Compare base building death and occupancy/clearance updates")
+    parser.add_argument("--attachments", action="store_true", help="Compare real custom parent attach/detach and reverse death cascade")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
+    if args.attachments and args.buildings: parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "java_mode": args.java_mode, "targets": args.targets, "buildings": args.buildings,
+              "java_mode": args.java_mode, "targets": args.targets, "buildings": args.buildings, "attachments": args.attachments,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

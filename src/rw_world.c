@@ -21,6 +21,8 @@ typedef struct rw_world_entry {
     rw_health_state health;
     rw_target_state targets;
     uint32_t *turret_targets;
+    rw_attachment_state attachment;
+    rw_attachment_slot *attachments;
     uint32_t has_health;
     rw_collision_state collision;
     rw_terrain_state terrain;
@@ -82,6 +84,7 @@ struct rw_world {
 
 static void begin_step(rw_world *w);
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick);
+static int32_t remove_active_object(rw_world *w, uint32_t slot);
 
 static void link_job(rw_path_job **head, rw_path_job *job) {
     job->next = *head;
@@ -121,6 +124,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     free_motion_resources(entry);
     free(entry->turret_targets);
     entry->turret_targets = NULL;
+    free(entry->attachments);
+    entry->attachments = NULL;
 }
 
 static void unlink_object(rw_world_bank *bank, uint32_t slot) {
@@ -146,11 +151,13 @@ _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
 _Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
 _Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
+_Static_assert(sizeof(rw_attachment_state) == 28, "attachment ABI layout");
 
 uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
 uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
 uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
+uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
 
 static int32_t add_java_int(int32_t a, int32_t b) {
     uint32_t raw = (uint32_t)a + (uint32_t)b;
@@ -223,6 +230,10 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     /* 全对象列表中的残骸也拥有生命周期，不能因已离开活列表而被回收。 */
     for (int32_t i = w->current.object_head; i >= 0; i = w->current.entries[i].object_next)
         mark_reference(w, w->current.entries[i].unit.id, &length);
+    /* 原版普通移除保留空间桶引用，它同样是对象存活的根。 */
+    for (uint32_t i = 0; i < w->used; ++i)
+        if (w->current.entries[i].collision.cell_x >= 0)
+            mark_reference(w,w->current.entries[i].unit.id,&length);
     /* 添加中的单位也是根；它可能引用刚从世界移除、尚未回收的对象。 */
     mark_unit_references(w, incoming, &length);
     for (uint32_t i = 0; i < length; ++i) {
@@ -230,6 +241,9 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         mark_unit_references(w, &e->unit, &length);
         if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
         mark_reference(w,e->targets.attack_target_id,&length);
+        mark_reference(w,e->attachment.parent_id,&length);
+        for (uint32_t j = 0; j < e->attachment.stored_slot_count; ++j)
+            mark_reference(w,e->attachments[j].unit_id,&length);
         /* 数组尾部超出实际炮塔数量的槽位仍是原版对象引用。 */
         for (uint32_t j = 0; j < e->targets.stored_turret_count; ++j)
             mark_reference(w,e->turret_targets[j],&length);
@@ -362,6 +376,7 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     if (status != RW_OK) return status;
     rw_world_entry *e = &world->current.entries[slot];
     *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
+                          .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
                           .terrain={.movement_type=RW_MOVE_LAND},
                           .previous=-1, .next=-1, .listed=1, .present=1,
                           .object_previous=world->current.object_tail, .object_next=-1};
@@ -385,7 +400,10 @@ int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
     if (world->current.entries[slot].has_health &&
         ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_DEAD | RW_UNIT_ACTIVE)))
         return RW_INVALID;
-    if (world->current.entries[slot].lifecycle_enabled && (unit->flags & RW_UNIT_ATTACHED)) return RW_INVALID;
+    const rw_world_entry *e = &world->current.entries[slot];
+    if (e->lifecycle_enabled && ((unit->flags & RW_UNIT_ATTACHED) != 0) != (e->attachment.parent_id != 0))
+        return RW_INVALID;
+    if (e->attachment.parent_id && (unit->flags & RW_UNIT_COLLIDABLE)) return RW_INVALID;
     world->current.entries[slot].unit = *unit;
     return RW_OK;
 }
@@ -405,25 +423,7 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
     if (!world) return RW_INVALID;
     int32_t slot = find_slot(world, id);
     if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
-    rw_world_entry *e = &world->current.entries[slot];
-    if (e->order_control || e->orders) {
-        /* 单位离开列表前清理订单，尚在世界中的跟随者按创建顺序重新编队。 */
-        int32_t result = rw_world_clear_moves(world,id);
-        if (result != RW_OK) return result;
-        e = &world->current.entries[slot];
-        e->collision.neighbors = (rw_neighbors){0};
-    }
-    e->unit.flags |= RW_UNIT_DEAD;
-    if (e->has_health) e->health.dead = 1;
-    free_motion_resources(e);
-    e->listed = 0;
-    e->team_registered = 0;
-    e->removed = 1;
-    unlink_object(&world->current,(uint32_t)slot);
-    unlink_cell(&world->current, (uint32_t)slot);
-    compact_active_order(world);
-    /* 原版候选/接触记录持有对象引用；删除世界成员不能提前销毁被引用状态。 */
-    return RW_OK;
+    return remove_active_object(world,(uint32_t)slot);
 }
 
 uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
@@ -519,7 +519,7 @@ int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uin
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
-    /* 建筑必须显式选择基础建筑回调；挂载死亡仍需专属清理。 */
+    /* 建筑必须显式选择基础回调；裸 ATTACHED 标志不能替代双向关系。 */
     if (e->lifecycle_enabled || e->health.dead ||
         ((policy & RW_DEATH_BUILDING) != 0) != (e->footprint.kind == RW_FOOTPRINT_BUILDING) ||
         ((policy & RW_DEATH_BUILDING) && (!(e->unit.flags & RW_UNIT_ORDERABLE) || (e->unit.flags & RW_UNIT_MOBILE))) ||
@@ -527,6 +527,64 @@ int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uin
     e->lifecycle_enabled = 1;
     e->death_policy = policy;
     e->team_registered = registered;
+    return RW_OK;
+}
+
+int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t *keep_alive,
+                                      uint32_t count, uint32_t collidable) {
+    if (!w || count > 32768u || (count && !keep_alive) || collidable > 1) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    rw_world_entry *e = &w->current.entries[slot];
+    if (!e->listed || e->health.dead || !(e->unit.flags & RW_UNIT_ORDERABLE) ||
+        e->attachment.parent_id || e->attachment.stored_slot_count) return RW_INVALID;
+    for (uint32_t i = 0; i < count; ++i) if (keep_alive[i] > 1) return RW_INVALID;
+    rw_attachment_slot *copy = count ? calloc(count,sizeof(*copy)) : NULL;
+    if (count && !copy) return RW_ALLOCATION;
+    for (uint32_t i = 0; i < count; ++i) copy[i].keep_alive_when_parent_dies = keep_alive[i];
+    free(e->attachments);
+    e->attachments = copy;
+    e->attachment.slot_count = count;
+    e->attachment.collidable_on_detach = collidable;
+    return RW_OK;
+}
+
+int32_t rw_world_attach(rw_world *w, uint32_t parent_id, uint32_t child_id, uint32_t index) {
+    if (!w || parent_id == child_id) return RW_INVALID;
+    int32_t parent_slot = find_slot(w,parent_id), child_slot = find_slot(w,child_id);
+    if (parent_slot < 0 || child_slot < 0) return RW_NOT_FOUND;
+    rw_world_entry *parent = &w->current.entries[parent_slot], *child = &w->current.entries[child_slot];
+    if (!parent->lifecycle_enabled || !child->lifecycle_enabled) return RW_NOT_FOUND;
+    if (!parent->listed || !child->listed || parent->health.dead || child->health.dead ||
+        !(parent->unit.flags & RW_UNIT_ORDERABLE) || !(child->unit.flags & RW_UNIT_ORDERABLE) ||
+        index >= parent->attachment.slot_count || parent->attachments[index].unit_id ||
+        child->attachment.parent_id || (child->unit.flags & RW_UNIT_TRANSPORTED)) return RW_INVALID;
+    /* 公共入口维护无环双向关系，级联可用世界预分配栈，避免深挂载耗尽 C 调用栈。 */
+    for (const rw_world_entry *ancestor = parent; ancestor->attachment.parent_id;) {
+        if (ancestor->attachment.parent_id == child_id) return RW_INVALID;
+        ancestor = &w->current.entries[find_slot(w,ancestor->attachment.parent_id)];
+    }
+    if (!parent->attachment.stored_slot_count) parent->attachment.parent_heading = parent->unit.motion.heading;
+    if (parent->attachment.stored_slot_count <= index) parent->attachment.stored_slot_count = index+1;
+    parent->attachments[index].unit_id = child_id;
+    child->attachment.parent_id = parent_id;
+    child->attachment.slot = (int32_t)index;
+    child->attachment.attached_ms = w->config.time_ms;
+    child->unit.flags = (child->unit.flags | RW_UNIT_ATTACHED) & ~(uint32_t)RW_UNIT_COLLIDABLE;
+    return RW_OK;
+}
+
+int32_t rw_world_get_attachments(const rw_world *w, uint32_t id, rw_attachment_state *state,
+                                 rw_attachment_slot *slots, uint32_t capacity) {
+    size_t bytes = (size_t)capacity*sizeof(*slots);
+    if (!w || !state || (capacity && (!slots || bytes/sizeof(*slots) != capacity ||
+        rw_ranges_overlap(state,sizeof(*state),slots,bytes)))) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    *state = e->attachment;
+    if (capacity < state->slot_count) return RW_CAPACITY;
+    if (state->slot_count) memcpy(slots,e->attachments,(size_t)state->slot_count*sizeof(*slots));
     return RW_OK;
 }
 
@@ -1166,7 +1224,27 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
     return RW_OK;
 }
 
-static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
+static int32_t detach_pending(rw_world *w, uint32_t slot) {
+    rw_world_entry *child = &w->pending.entries[slot];
+    if (!child->attachment.parent_id) return RW_OK;
+    int32_t parent_slot = find_slot(w,child->attachment.parent_id);
+    rw_world_entry *parent = &w->pending.entries[parent_slot];
+    if (parent->attachments == w->current.entries[parent_slot].attachments) {
+        size_t bytes = (size_t)parent->attachment.slot_count*sizeof(*parent->attachments);
+        rw_attachment_slot *copy = malloc(bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy,parent->attachments,bytes);
+        parent->attachments = copy;
+    }
+    parent->attachments[child->attachment.slot].unit_id = 0;
+    child->attachment.parent_id = 0;
+    child->attachment.slot = -1;
+    child->unit.flags &= ~(uint32_t)(RW_UNIT_ATTACHED | RW_UNIT_COLLIDABLE);
+    if (child->attachment.collidable_on_detach && !child->health.dead) child->unit.flags |= RW_UNIT_COLLIDABLE;
+    return RW_OK;
+}
+
+static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group, int force_remove) {
     rw_world_entry *e = &w->pending.entries[slot];
     /* 双缓冲共享只读目标数组；实际要清引用时才复制，失败不得污染已提交状态。 */
     if (e->turret_targets) for (uint32_t i = 0; i < e->targets.turret_count; ++i) {
@@ -1187,7 +1265,7 @@ static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
     if (e->health.health > 0) e->health.health = 0;
     unlink_cell(&w->pending,slot);
     /* 基础建筑在未建成时直接移除，不调用完成建筑的残骸回调。 */
-    uint32_t policy = e->death_policy;
+    uint32_t policy = force_remove ? 0 : e->death_policy;
     if ((policy & RW_DEATH_BUILDING) && e->health.build_progress < 1)
         policy &= ~(uint32_t)(RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE);
     if (policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
@@ -1202,21 +1280,92 @@ static int32_t kill_pending(rw_world *w, uint32_t slot, uint64_t *last_group) {
     return clear_lifecycle_pending(w,e,last_group);
 }
 
-static int32_t finish_lifecycle(rw_world *w, uint32_t slot, uint64_t last_group, int32_t result) {
-    uint32_t *old_targets = w->current.entries[slot].turret_targets;
-    uint32_t *new_targets = w->pending.entries[slot].turret_targets;
-    if (result != RW_OK) {
-        if (old_targets != new_targets) free(new_targets);
-        return result;
+enum lifecycle_operation { KILL_OBJECT, REMOVE_ACTIVE_OBJECT, REMOVE_OBJECT };
+
+static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_group,
+                                 enum lifecycle_operation operation) {
+    uint32_t depth = 0;
+    w->queue[depth++] = root;
+    w->pending.entries[root].marked = w->pending.entries[root].attachment.stored_slot_count;
+    while (depth) {
+        uint32_t slot = w->queue[depth-1];
+        rw_world_entry *e = &w->pending.entries[slot];
+        if (e->marked) {
+            rw_attachment_slot attachment = e->attachments[--e->marked];
+            if (!attachment.unit_id) continue;
+            uint32_t child_slot = (uint32_t)find_slot(w,attachment.unit_id);
+            int32_t result = detach_pending(w,child_slot);
+            if (result != RW_OK) return result;
+            if (!attachment.keep_alive_when_parent_dies) {
+                w->queue[depth++] = child_slot;
+                w->pending.entries[child_slot].marked = w->pending.entries[child_slot].attachment.stored_slot_count;
+            }
+            continue;
+        }
+        /* 子槽倒序清理完后，父对象才解除自己的挂载。ci() 绕过类型死亡回调。 */
+        int32_t result = detach_pending(w,slot);
+        if (result != RW_OK) return result;
+        if (slot != root || operation == KILL_OBJECT) {
+            if (operation == REMOVE_ACTIVE_OBJECT && rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+            result = kill_one_pending(w,slot,last_group,slot != root);
+        } else {
+            if (operation == REMOVE_OBJECT)
+                result = clear_lifecycle_pending(w,e,last_group);
+            else if (e->order_control || e->orders) {
+                if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+                result = clear_moves_pending(w,e,last_group);
+                e->collision.neighbors = (rw_neighbors){0};
+            }
+            if (result != RW_OK) return result;
+            e->team_registered = e->listed = 0;
+            e->removed = 1;
+            unlink_object(&w->pending,slot);
+            if (operation == REMOVE_ACTIVE_OBJECT) {
+                e->unit.flags |= RW_UNIT_DEAD;
+                if (e->has_health) e->health.dead = 1;
+                e->route = e->incoming = NULL;
+                e->orders = NULL;
+                unlink_cell(&w->pending,slot);
+            }
+        }
+        if (result != RW_OK) return result;
+        --depth;
     }
-    rw_unit_route *old_route = w->current.entries[slot].route;
-    rw_unit_route *new_route = w->pending.entries[slot].route;
+    return RW_OK;
+}
+
+static int32_t finish_lifecycle(rw_world *w, uint64_t last_group, int32_t result) {
+    /* 一个事务可能解绑外层父和杀死多级子：按整个写集回收，失败只释放新资源。 */
+    for (uint32_t i = 0; i < w->used; ++i) {
+        rw_world_entry *old = &w->current.entries[i], *next = &w->pending.entries[i];
+        rw_world_entry *discard = result == RW_OK ? old : next;
+        if (old->turret_targets != next->turret_targets) free(discard->turret_targets);
+        if (old->attachments != next->attachments) free(discard->attachments);
+        if (old->orders != next->orders) free(discard->orders);
+        if (old->route != next->route) free_route(discard->route);
+        if (old->incoming != next->incoming) free_route(discard->incoming);
+    }
+    if (result != RW_OK) return result;
     w->last_group = last_group;
     commit_step(w,w->config.time_ms,w->config.tick);
     compact_active_order(w);
-    if (old_route != new_route) free_route(old_route);
-    if (old_targets != new_targets) free(old_targets);
     return RW_OK;
+}
+
+static int32_t remove_active_object(rw_world *w, uint32_t slot) {
+    begin_step(w);
+    uint64_t last_group = w->last_group;
+    int32_t result = lifecycle_pending(w,slot,&last_group,REMOVE_ACTIVE_OBJECT);
+    return finish_lifecycle(w,last_group,result);
+}
+
+int32_t rw_world_detach(rw_world *w, uint32_t id) {
+    if (!w) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    begin_step(w);
+    int32_t result = detach_pending(w,(uint32_t)slot);
+    return finish_lifecycle(w,w->last_group,result);
 }
 
 static int32_t lifecycle_slot(const rw_world *w, uint32_t id) {
@@ -1232,8 +1381,8 @@ int32_t rw_world_kill(rw_world *w, uint32_t id) {
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
     uint64_t last_group = w->last_group;
-    int32_t result = kill_pending(w,(uint32_t)slot,&last_group);
-    result = finish_lifecycle(w,(uint32_t)slot,last_group,result);
+    int32_t result = lifecycle_pending(w,(uint32_t)slot,&last_group,KILL_OBJECT);
+    result = finish_lifecycle(w,last_group,result);
     /* 现有重编队不读取地图；全部可能失败的工作结束后再执行无分配的地图通知。 */
     if (result == RW_OK && (w->current.entries[slot].death_policy & RW_DEATH_BUILDING))
         notify_building_change(w,&w->current.entries[slot]);
@@ -1261,8 +1410,8 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
     begin_step(w);
     w->pending.entries[slot].health = health;
     uint64_t last_group = w->last_group;
-    if (damage.death_requested) status = kill_pending(w,(uint32_t)slot,&last_group);
-    status = finish_lifecycle(w,(uint32_t)slot,last_group,status);
+    if (damage.death_requested) status = lifecycle_pending(w,(uint32_t)slot,&last_group,KILL_OBJECT);
+    status = finish_lifecycle(w,last_group,status);
     if (status != RW_OK) return status;
     if (damage.death_requested && (w->current.entries[slot].death_policy & RW_DEATH_BUILDING))
         notify_building_change(w,&w->current.entries[slot]);
@@ -1270,23 +1419,21 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
     return RW_OK;
 }
 
-static int32_t remove_lifecycle_object(rw_world *w, uint32_t slot) {
-    if (!w->current.entries[slot].health.dead) return RW_INVALID;
+int32_t rw_world_remove_object(rw_world *w, uint32_t id) {
+    int32_t slot = lifecycle_slot(w,id);
+    if (slot < 0) return slot;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
-    rw_world_entry *e = &w->pending.entries[slot];
     uint64_t last_group = w->last_group;
-    int32_t status = clear_lifecycle_pending(w,e,&last_group);
-    if (status != RW_OK) return status;
-    e->team_registered = e->listed = 0;
-    e->removed = 1;
-    unlink_object(&w->pending,slot);
-    return finish_lifecycle(w,slot,last_group,RW_OK);
+    int32_t status = lifecycle_pending(w,(uint32_t)slot,&last_group,REMOVE_OBJECT);
+    return finish_lifecycle(w,last_group,status);
 }
 
 int32_t rw_world_remove_wreck(rw_world *w, uint32_t id) {
     int32_t slot = lifecycle_slot(w,id);
-    return slot < 0 ? slot : remove_lifecycle_object(w,(uint32_t)slot);
+    if (slot < 0) return slot;
+    if (!w->current.entries[slot].health.dead) return RW_INVALID;
+    return rw_world_remove_object(w,id);
 }
 
 int32_t rw_world_clear_moves(rw_world *w, uint32_t id) {

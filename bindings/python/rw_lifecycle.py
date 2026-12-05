@@ -23,9 +23,20 @@ class TeamUnitCounts(C.Structure):
     _fields_ = [(name, C.c_int32) for name in ("total", "completed", "incomplete")]
 
 
+class AttachmentState(C.Structure):
+    _fields_ = [("parent_id", C.c_uint32), ("slot", C.c_int32), ("attached_ms", C.c_int32),
+                ("slot_count", C.c_uint32), ("stored_slot_count", C.c_uint32),
+                ("parent_heading", C.c_float), ("collidable_on_detach", C.c_uint32)]
+
+
+class AttachmentSlot(C.Structure):
+    _fields_ = [("unit_id", C.c_uint32), ("keep_alive_when_parent_dies", C.c_uint32)]
+
+
 def load(path):
     lib = load_combat(path)
-    for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState)):
+    for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState),
+                         ("rw_attachment_state_size", AttachmentState)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
         if function() != C.sizeof(layout):
@@ -40,6 +51,11 @@ def load(path):
         "check_death": [C.c_uint32],
         "damage": [C.c_uint32, C.c_float, C.POINTER(DamageFactors), C.c_uint32, C.POINTER(DamageResult)],
         "remove_wreck": [C.c_uint32],
+        "remove_object": [C.c_uint32],
+        "configure_attachments": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32, C.c_uint32],
+        "attach": [C.c_uint32, C.c_uint32, C.c_uint32],
+        "detach": [C.c_uint32],
+        "get_attachments": [C.c_uint32, C.POINTER(AttachmentState), C.POINTER(AttachmentSlot), C.c_uint32],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes = [C.c_void_p, *parameters]

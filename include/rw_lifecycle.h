@@ -35,6 +35,31 @@ typedef struct rw_team_unit_counts {
     int32_t total, completed, incomplete;
 } rw_team_unit_counts;
 
+/* 真实挂载关系独立于运输者；解绑保留最近挂载时间，空槽不缩短父列表。 */
+typedef struct rw_attachment_state {
+    uint32_t parent_id;
+    int32_t slot, attached_ms;
+    uint32_t slot_count, stored_slot_count;
+    float parent_heading;
+    uint32_t collidable_on_detach;
+} rw_attachment_state;
+
+typedef struct rw_attachment_slot {
+    uint32_t unit_id, keep_alive_when_parent_dies;
+} rw_attachment_slot;
+
+RW_API uint32_t rw_attachment_state_size(void);
+/* 装入类型的槽定义和解绑碰撞能力；首次挂载之后不能替换槽定义。 */
+RW_API int32_t rw_world_configure_attachments(rw_world *world, uint32_t id,
+    const uint32_t *keep_alive_when_parent_dies, uint32_t slot_count, uint32_t collidable_on_detach);
+/* 双方须已启用生命周期且存活；拒绝占槽、重复挂载与循环关系。 */
+RW_API int32_t rw_world_attach(rw_world *world, uint32_t parent_id, uint32_t child_id, uint32_t slot);
+/* 解绑并按类型能力和当前死亡状态重算碰撞，不恢复挂载前的标志。 */
+RW_API int32_t rw_world_detach(rw_world *world, uint32_t child_id);
+/* 返回全部定义槽。容量不足只写 state，不修改 slots。 */
+RW_API int32_t rw_world_get_attachments(const rw_world *world, uint32_t id,
+    rw_attachment_state *state, rw_attachment_slot *slots, uint32_t capacity);
+
 RW_API uint32_t rw_lifecycle_state_size(void);
 RW_API uint32_t rw_object_state_size(void);
 /* 为存活且已有生命值的单位装入类型死亡策略及初始队伍登记状态。 */
@@ -54,6 +79,8 @@ RW_API int32_t rw_world_damage(rw_world *world, uint32_t id, float amount,
                              rw_damage_result *result);
 /* 将已死亡残骸从全对象列表移除；其他对象的引用继续有效。 */
 RW_API int32_t rw_world_remove_wreck(rw_world *world, uint32_t id);
+/* 原版普通移除：退出活列表/全对象列表并清理挂载和订单，保留生命及空间桶引用。 */
+RW_API int32_t rw_world_remove_object(rw_world *world, uint32_t id);
 
 #ifdef __cplusplus
 }

@@ -15,6 +15,8 @@
 
 `rw_abi_version()` 返回 1。`rw_motion_size()` / `rw_body_size()` 可用于宿主运行时核对。结构内存不是持久化或网络格式；若跨大小端或跨进程传输，必须按字段定义字节序。
 
+生命周期扩展保持原有单位与对象布局，通过独立的 `rw_attachment_state`（28 字节）和 `rw_attachment_slot`（8 字节）暴露挂载关系；字段、容量查询和所有权见 [生命周期接口](combat.md#挂载关系与级联清理)。
+
 ## Motion 字段
 
 | 字段 | 含义 |

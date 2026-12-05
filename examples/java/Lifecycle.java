@@ -58,6 +58,30 @@ public final class Lifecycle {
                 if (state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=1 || life.get(JAVA_INT,12)!=0 ||
                     cells.get(JAVA_BYTE,cell+1)!=0 || cells.get(JAVA_BYTE,cell+3)!=4)
                     throw new AssertionError("Unfinished building death must clear occupancy and remove object");
+                health.set(JAVA_FLOAT,28,1);
+                for (int identity=3;identity<=4;++identity) {
+                    RwWorld.putInt(unit,RwWorld.ID,identity);
+                    world.add(unit); world.setHealth(identity,health);
+                    world.enableLifecycle(identity,RwWorld.KEEP_WRECK,true);
+                }
+                world.configureAttachments(3,arena.allocateFrom(JAVA_INT,0),true);
+                world.attach(3,4,0);
+                var attachment=arena.allocate(RwWorld.ATTACHMENT);
+                var slots=arena.allocate(RwWorld.ATTACHMENT_SLOT);
+                world.getAttachments(4,attachment,MemorySegment.NULL);
+                if (attachment.get(JAVA_INT,0)!=3 || attachment.get(JAVA_INT,8)!=-1)
+                    throw new AssertionError("Attachment parent and timestamp");
+                world.detach(4); world.attach(3,4,0); world.kill(3);
+                world.getAttachments(3,attachment,slots); world.getObject(4,state);
+                if (attachment.get(JAVA_INT,16)!=1 || slots.get(JAVA_INT,0)!=0 ||
+                    state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=1 || life.get(JAVA_INT,16)!=1 ||
+                    (RwWorld.word(state,RwWorld.FLAGS)&RwWorld.COLLIDABLE)==0)
+                    throw new AssertionError("Parent death must force-remove attached child");
+                RwWorld.putInt(unit,RwWorld.ID,5); world.add(unit); world.setHealth(5,health);
+                world.enableLifecycle(5,RwWorld.KEEP_WRECK,true); world.removeObject(5); world.getObject(5,state);
+                if (state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=0 ||
+                    state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=100 || life.get(JAVA_INT,16)!=1)
+                    throw new AssertionError("Direct removal must preserve health");
             }
         }
     }

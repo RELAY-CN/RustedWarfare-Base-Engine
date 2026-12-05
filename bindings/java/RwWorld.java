@@ -28,6 +28,8 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout OBJECT=MemoryLayout.structLayout(UNIT,COLLISION,RwCombat.HEALTH,
         LIFECYCLE,FORMATION,MOVE_STATUS,PATH_STATE);
     public static final MemoryLayout TEAM_UNIT_COUNTS=MemoryLayout.sequenceLayout(3,JAVA_INT);
+    public static final MemoryLayout ATTACHMENT=MemoryLayout.sequenceLayout(7,JAVA_INT);
+    public static final MemoryLayout ATTACHMENT_SLOT=MemoryLayout.sequenceLayout(2,JAVA_INT);
     public static final long OBJECT_HEALTH=UNIT.byteSize()+COLLISION.byteSize(),
         OBJECT_LIFECYCLE=OBJECT_HEALTH+RwCombat.HEALTH.byteSize();
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
@@ -42,7 +44,8 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
     private final MethodHandle setTargets,getTargets;
-    private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck;
+    private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
+    private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -99,7 +102,8 @@ public final class RwWorld implements AutoCloseable {
             setTargets=bind("rw_world_set_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getTargets=bind("rw_world_get_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
-                (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize())
+                (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
+                (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize())
                 throw new IllegalStateException("Incompatible lifecycle ABI");
             enableLifecycle=bind("rw_world_enable_lifecycle",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
             getObject=bind("rw_world_get_object",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
@@ -110,6 +114,11 @@ public final class RwWorld implements AutoCloseable {
             checkDeath=bind("rw_world_check_death",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             damage=bind("rw_world_damage",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS,JAVA_INT,ADDRESS));
             removeWreck=bind("rw_world_remove_wreck",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            removeObject=bind("rw_world_remove_object",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            configureAttachments=bind("rw_world_configure_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            attach=bind("rw_world_attach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
+            detach=bind("rw_world_detach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            getAttachments=bind("rw_world_get_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -194,6 +203,25 @@ public final class RwWorld implements AutoCloseable {
     public void enableLifecycle(int id,int policy,boolean registered) throws Throwable {
         check((int)enableLifecycle.invokeExact(handle(),id,policy,registered ? 1 : 0));
     }
+    /** 装入每槽保活标志和解绑后的类型碰撞能力。 */
+    public void configureAttachments(int id,MemorySegment keepAlive,boolean collidable) throws Throwable {
+        if (keepAlive.byteSize()%4!=0) throw new IllegalArgumentException("Partial slot flag");
+        int count=Math.toIntExact(keepAlive.byteSize()/4);
+        check((int)configureAttachments.invokeExact(handle(),id,keepAlive,count,collidable ? 1 : 0));
+    }
+    /** 将存活子单位挂入父的空槽。 */
+    public void attach(int parentId,int childId,int slot) throws Throwable {
+        check((int)attach.invokeExact(handle(),parentId,childId,slot));
+    }
+    /** 解除子单位当前挂载，最近挂载时间保持不变。 */
+    public void detach(int childId) throws Throwable { check((int)detach.invokeExact(handle(),childId)); }
+    /** 读取双向关系和全部定义槽；输出缓冲必须可写。 */
+    public void getAttachments(int id,MemorySegment state,MemorySegment slots) throws Throwable {
+        if (slots.byteSize()%ATTACHMENT_SLOT.byteSize()!=0) throw new IllegalArgumentException("Partial attachment slot");
+        if (slots.isReadOnly()) throw new IllegalArgumentException("Read-only attachment slots");
+        int count=Math.toIntExact(slots.byteSize()/ATTACHMENT_SLOT.byteSize());
+        check((int)getAttachments.invokeExact(handle(),id,RwCombat.sized(state,ATTACHMENT,true),slots,count));
+    }
     public void setTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
         RwCombat.sized(state,RwCombat.TARGETS,false);
         long count=Integer.toUnsignedLong(state.get(JAVA_INT,8));
@@ -220,6 +248,7 @@ public final class RwWorld implements AutoCloseable {
     public void kill(int id) throws Throwable { check((int)kill.invokeExact(handle(),id)); }
     public void checkDeath(int id) throws Throwable { check((int)checkDeath.invokeExact(handle(),id)); }
     public void removeWreck(int id) throws Throwable { check((int)removeWreck.invokeExact(handle(),id)); }
+    public void removeObject(int id) throws Throwable { check((int)removeObject.invokeExact(handle(),id)); }
     public void damage(int id,float amount,MemorySegment factors,int attackerId,MemorySegment result) throws Throwable {
         check((int)damage.invokeExact(handle(),id,amount,RwCombat.factors(factors),attackerId,
             RwCombat.sized(result,RwCombat.RESULT,true)));

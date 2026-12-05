@@ -221,6 +221,190 @@ static int lifecycle(void) {
     return 0;
 }
 
+static int attachment_lifecycle(void) {
+    rw_world_config cfg={6,64,64,20,20,-17,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1;id<=6;++id) {
+        rw_unit_state u=world_unit(id);
+        u.motion.heading=123;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,1));
+    }
+    const uint32_t keep[]={0,1,0};
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,3,1));
+    CHECK(RW_OK == rw_world_configure_attachments(w,2,keep,3,1));
+    CHECK(RW_OK == rw_world_configure_attachments(w,3,NULL,0,0));
+    CHECK(RW_OK == rw_world_attach(w,1,2,2));
+    CHECK(RW_OK == rw_world_attach(w,2,3,0));
+    CHECK(RW_OK == rw_world_attach(w,1,4,1));
+    CHECK(RW_INVALID == rw_world_attach(w,2,1,1));
+    CHECK(RW_INVALID == rw_world_attach(w,1,5,2));
+    CHECK(RW_INVALID == rw_world_attach(w,1,2,0));
+    CHECK(RW_INVALID == rw_world_configure_attachments(w,1,keep,3,1));
+    rw_attachment_state state;
+    rw_attachment_slot slots[3]={{99,99},{99,99},{99,99}};
+    CHECK(28 == rw_attachment_state_size());
+    CHECK(RW_CAPACITY == rw_world_get_attachments(w,1,&state,slots,2));
+    CHECK(slots[0].unit_id==99 && state.slot_count==3 && state.stored_slot_count==3);
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,3));
+    CHECK(state.parent_heading==123 && slots[0].unit_id==0 && slots[2].unit_id==2);
+    CHECK(RW_OK == rw_world_get_attachments(w,2,&state,slots,3));
+    CHECK(state.parent_id==1 && state.slot==2 && state.attached_ms==-17);
+    rw_unit_state u; rw_collision_state collision;
+    CHECK(RW_OK == rw_world_get(w,2,&u,&collision));
+    CHECK((u.flags&RW_UNIT_ATTACHED) && !(u.flags&RW_UNIT_COLLIDABLE));
+    CHECK(RW_OK == rw_world_set(w,&u));
+    u.flags&=~(uint32_t)RW_UNIT_ATTACHED;
+    CHECK(RW_INVALID == rw_world_set(w,&u));
+    CHECK(RW_OK == rw_world_detach(w,3));
+    CHECK(RW_OK == rw_world_get(w,3,&u,&collision) && !(u.flags&RW_UNIT_COLLIDABLE));
+    CHECK(RW_OK == rw_world_get_attachments(w,3,&state,NULL,0));
+    CHECK(!state.parent_id && state.slot==-1 && state.attached_ms==-17);
+    CHECK(RW_OK == rw_world_attach(w,2,3,0));
+    CHECK(RW_OK == rw_world_attach(w,2,5,1));
+    CHECK(RW_OK == rw_world_collide(w,0,27,0));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.present && object.health.dead);
+    /* 父死亡用 ci() 级联：子不留残骸，也不执行其清碰撞回调。 */
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(object.lifecycle.removed && object.health.dead && object.lifecycle.death_ms==27);
+    CHECK(object.unit.flags&RW_UNIT_COLLIDABLE);
+    CHECK(RW_OK == rw_world_get_object(w,3,&object) && object.lifecycle.removed && object.health.dead);
+    CHECK(!(object.unit.flags&RW_UNIT_COLLIDABLE));
+    CHECK(RW_OK == rw_world_get_object(w,4,&object) && object.lifecycle.listed && !object.health.dead);
+    CHECK(object.unit.flags&RW_UNIT_COLLIDABLE);
+    CHECK(RW_OK == rw_world_get_object(w,5,&object) && object.lifecycle.listed && !object.health.dead);
+    CHECK(3 == rw_world_count(w) && 4 == rw_world_object_count(w));
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,3));
+    CHECK(state.stored_slot_count==3 && !slots[0].unit_id && !slots[1].unit_id && !slots[2].unit_id);
+    CHECK(RW_OK == rw_world_detach(w,1));
+    rw_world_destroy(w);
+
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1;id<=3;++id) {
+        u=world_unit(id);
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,3,1));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(RW_OK == rw_world_attach(w,1,3,1));
+    CHECK(RW_OK == rw_world_remove(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.removed && object.health.health==100);
+    CHECK(RW_OK == rw_world_get_object(w,2,&object) && object.lifecycle.removed && object.health.health==0);
+    CHECK(RW_OK == rw_world_get_object(w,3,&object) && !object.health.dead && object.lifecycle.listed);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int management_removal(void) {
+    rw_world_config cfg={3,64,64,20,20,17,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1;id<=3;++id) {
+        rw_unit_state u=world_unit(id);
+        u.flags|=RW_UNIT_CAN_MOVE|RW_UNIT_MOBILE|RW_UNIT_COLLIDABLE;
+        u.collision_dirty=1;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    CHECK(RW_OK == rw_world_collide(w,0,17,0));
+    rw_object_state before,after;
+    CHECK(RW_OK == rw_world_get_object(w,1,&before) && before.collision.neighbors.count>0);
+    CHECK(RW_OK == rw_world_remove(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&after));
+    /* 管理移除维持旧契约：无订单时保留候选，不要求浮点运算环境。 */
+    CHECK(!memcmp(&before.collision.neighbors,&after.collision.neighbors,sizeof(before.collision.neighbors)));
+    CHECK(0 == fesetround(FE_DOWNWARD));
+    int32_t status=rw_world_remove(w,2);
+    CHECK(0 == fesetround(FE_TONEAREST));
+    CHECK(RW_OK == status);
+    rw_move_order order={{200,100},0};
+    CHECK(RW_OK == rw_world_queue_move(w,3,&order));
+    CHECK(0 == fesetround(FE_DOWNWARD));
+    status=rw_world_remove(w,3);
+    CHECK(0 == fesetround(FE_TONEAREST));
+    CHECK(RW_FLOAT_ENV == status && 1 == rw_world_count(w));
+    CHECK(RW_OK == rw_world_remove(w,3));
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int object_removal(void) {
+    rw_world_config cfg={2,64,64,20,20,17,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    rw_unit_state u=world_unit(1);
+    rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_add(w,&u));
+    CHECK(RW_OK == rw_world_set_health(w,1,&h));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_KEEP_WRECK,1));
+    CHECK(RW_OK == rw_world_collide(w,0,17,0));
+    rw_object_state before,after;
+    CHECK(RW_OK == rw_world_get_object(w,1,&before));
+    CHECK(RW_INVALID == rw_world_remove_wreck(w,1));
+    CHECK(RW_OK == rw_world_remove_object(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&after));
+    CHECK(!memcmp(&before.health,&after.health,sizeof(h)) && after.lifecycle.death_ms==0);
+    CHECK(!after.lifecycle.listed && !after.lifecycle.present && after.lifecycle.removed && !after.lifecycle.team_registered);
+    CHECK(before.collision.cell_x==after.collision.cell_x && before.collision.cell_y==after.collision.cell_y);
+    /* 仅空间桶持有的移除对象仍必须跨回收保留；死亡时才真正摘桶。 */
+    for (uint32_t id=2;id<24;++id) {
+        u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_object(w,1,&after) && !after.health.dead);
+    CHECK(before.collision.cell_x==after.collision.cell_x && before.collision.cell_y==after.collision.cell_y);
+    CHECK(RW_OK == rw_world_remove_object(w,1));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&after) && after.health.dead && after.collision.cell_x==-1);
+    for (uint32_t id=24;id<48;++id) {
+        u=world_unit(id);
+        CHECK(RW_OK == rw_world_add(w,&u) && RW_OK == rw_world_remove(w,id));
+    }
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,1,&after));
+    rw_world_destroy(w);
+    CHECK(RW_INVALID == rw_world_remove_object(NULL,1));
+    return 0;
+}
+
+static int deep_attachments(void) {
+    enum { DEPTH=1024 };
+    rw_world_config cfg={DEPTH,64,64,20,20,INT32_MIN,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    const uint32_t keep=0;
+    for (uint32_t id=1;id<=DEPTH;++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state h={.health=-2,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+        CHECK(RW_OK == rw_world_configure_attachments(w,id,&keep,1,1));
+        if (id>1) CHECK(RW_OK == rw_world_attach(w,id-1,id,0));
+    }
+    CHECK(RW_INVALID == rw_world_attach(w,DEPTH,1,0));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(0 == rw_world_count(w) && 1 == rw_world_object_count(w));
+    for (uint32_t id=1;id<=DEPTH;++id) {
+        rw_object_state object;
+        CHECK(RW_OK == rw_world_get_object(w,id,&object));
+        CHECK(object.health.dead && object.health.health==-2 && object.lifecycle.death_ms==INT32_MIN);
+        CHECK((id==1) == (object.lifecycle.present!=0) && (id!=1) == (object.lifecycle.removed!=0));
+    }
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int building_lifecycle(void) {
     rw_world_config cfg={2,16,16,20,20,17,0};
     rw_world *w=NULL;
@@ -351,6 +535,7 @@ int main(void) {
     CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
+    CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};
