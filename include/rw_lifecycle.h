@@ -82,6 +82,44 @@ RW_API int32_t rw_world_remove_wreck(rw_world *world, uint32_t id);
 /* 原版普通移除：退出活列表/全对象列表并清理挂载和订单，保留生命及空间桶引用。 */
 RW_API int32_t rw_world_remove_object(rw_world *world, uint32_t id);
 
+/* 当前接入的延迟事件；created 的同步动作不经过此队列。 */
+enum rw_unit_event {
+    RW_EVENT_DESTROYED = 1,
+    RW_EVENT_ATTACHMENT_REMOVED = 2,
+    RW_EVENT_NEW_MESSAGE = 3
+};
+enum rw_event_action_flags { RW_EVENT_ADD_ENERGY = 1u << 0 };
+enum rw_message_target { RW_MESSAGE_NONE = 0, RW_MESSAGE_SELF = 1, RW_MESSAGE_EVENT_SOURCE = 2 };
+
+typedef struct rw_event_listener {
+    uint32_t event, action_flags, recursion_limit, message_target;
+    float energy_add;
+} rw_event_listener;
+typedef struct rw_event_state {
+    uint32_t type_id; /* 宿主提供不可变类型定义的身份；换类型后旧事件会被跳过。 */
+    float energy;
+    uint32_t listener_count;
+} rw_event_state;
+typedef struct rw_queued_event {
+    uint32_t receiver_id, source_id, type_id, listener_index;
+    rw_event_listener listener;
+} rw_queued_event;
+
+RW_API uint32_t rw_event_state_size(void);
+RW_API uint32_t rw_event_listener_size(void);
+RW_API uint32_t rw_queued_event_size(void);
+/* 复制类型监听器及能量。只支持无标签的能量增量和向自身/事件源发送无载荷消息。 */
+RW_API int32_t rw_world_set_events(rw_world *world, uint32_t id,
+    const rw_event_state *state, const rw_event_listener *listeners);
+/* 容量不足只写 state；其他错误不写输出。 */
+RW_API int32_t rw_world_get_events(const rw_world *world, uint32_t id,
+    rw_event_state *state, rw_event_listener *listeners, uint32_t capacity);
+RW_API uint32_t rw_world_event_count(const rw_world *world);
+RW_API int32_t rw_world_event_at(const rw_world *world, uint32_t ordinal, rw_queued_event *event);
+RW_API int32_t rw_world_emit_event(rw_world *world, uint32_t id, uint32_t event, uint32_t source_id);
+/* 逆序逐轮执行；整批失败回滚。完整 step 在碰撞后自动调用同一处理器。 */
+RW_API int32_t rw_world_process_events(rw_world *world);
+
 #ifdef __cplusplus
 }
 #endif

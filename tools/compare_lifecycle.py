@@ -13,7 +13,7 @@ from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2
-from rw_lifecycle import AttachmentState, AttachmentSlot, ObjectState, TeamUnitCounts, load
+from rw_lifecycle import AttachmentState, AttachmentSlot, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, load
 from rw_terrain import Footprint, TileRect, TileCost, MoveOrder, load as load_terrain
 from rw_world import UnitState, WorldConfig
 
@@ -144,11 +144,48 @@ def attachment_cases(seed, scenes, targets=False):
     return lines
 
 
+def event_cases(seed, scenes, targets=False):
+    rng = random.Random(seed)
+    lines = []
+    def configure(identity, type_id, energy, limit):
+        listeners = [EventListener(1, 1, 1, 2, 7),
+                     EventListener(2, 1, 1, 0, 16777216), EventListener(2, 1, 1, 0, -16777216),
+                     EventListener(2, 1, 1, 2, 1), EventListener(3, 1, limit, 1, 1)]
+        raw = words(EventState(type_id, energy, len(listeners)))
+        for listener in listeners:
+            raw += words(listener)
+        return f"events {identity} " + hexwords(raw)
+    for scene in range(scenes):
+        time = (-2147483648, -1, 0, 777, 2147483647)[scene % 5]
+        limit = (0, 1, 4, 100)[scene % 4]
+        lines.append("new " + hexwords(words(WorldConfig(4, 64, 64, 20, 20, time, 0))))
+        for identity in range(1, 5):
+            unit = UnitState(id=identity, team=identity % 3, flags=1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = 100 + identity * 20, 100, 1
+            health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
+            lines.append("custom " + hexwords(words(unit) + words(health)) + f" 3 {(identity + scene) % 2}")
+            lines.append(configure(identity, 1, rng.choice([-0.0, 0.0, 2.0]), limit))
+            if targets:
+                lines.append(f"targets {identity} 4 2 3 4 3 2")
+        lines += ["attachments 1 1 2 0 1", "attachments 2 1 1 0", "dump",
+                  "emit 2 3 3", "emit 2 2 3", "dump", "process", "dump",
+                  "emit 1 3 2", configure(1, 2, 0, limit), "dump", "process", "dump",
+                  f"attach 1 2 0 {time}", f"attach 2 3 0 {time}", f"attach 1 4 1 {time}", "dump",
+                  f"detach 3 {time}", "dump", "process", "dump", f"attach 2 3 0 {time}"]
+        if scene % 2:
+            lines += [f"damage 1 4 {bits(200):08x} {time}"]
+        else:
+            lines += [f"kill 1 {time}"]
+        lines += ["dump", "process", "dump", f"kill 1 {time}", "dump", "process", "dump",
+                  f"remove 4 {time}", "dump", "process", "dump"]
+    return lines
+
+
 def decode(tokens, layout):
     return layout.from_buffer_copy(struct.pack("<" + "I" * len(tokens), *(int(t, 16) for t in tokens)))
 
 
-def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False):
+def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False, include_events=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -195,6 +232,22 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_attachments(world, identity, C.byref(state), slots, len(slots)):
                 raise RuntimeError("Cannot read attachment slots")
             values += words(state) + words(slots)
+    if include_events:
+        for identity in created:
+            state = EventState()
+            status = lib.rw_world_get_events(world, identity, C.byref(state), None, 0)
+            if status not in (0, -3): raise RuntimeError("Cannot read event state")
+            listeners = (EventListener * state.listener_count)()
+            if lib.rw_world_get_events(world, identity, C.byref(state), listeners, len(listeners)):
+                raise RuntimeError("Cannot read listeners")
+            values += words(state) + words(listeners)
+        count = lib.rw_world_event_count(world)
+        values.append(count)
+        for ordinal in range(count):
+            event = QueuedEvent()
+            if lib.rw_world_event_at(world, ordinal, C.byref(event)):
+                raise RuntimeError("Cannot read queued event")
+            values += words(event)
     if map_cells:
         for kind in range(8):
             cells = (TileCost * map_cells)()
@@ -210,6 +263,7 @@ def run_c(library, lines):
     expected, created, teams = [], [], set()
     include_targets = False
     include_attachments = False
+    include_events = False
     map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
@@ -223,6 +277,7 @@ def run_c(library, lines):
                 created, teams = [], set()
                 include_targets = False
                 include_attachments = False
+                include_events = False
                 map_cells, pending_lifecycle = 0, {}
             elif op in ("add", "custom"):
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
@@ -238,6 +293,16 @@ def run_c(library, lines):
                     if result: raise RuntimeError(f"C add status {result} at input {index+1}")
                 created.append(unit.id)
                 teams.add(unit.team)
+            elif op == "events":
+                identity = int(tokens[0])
+                state = decode(tokens[1:4], EventState)
+                listeners = decode(tokens[4:], EventListener * state.listener_count)
+                status = lib.rw_world_set_events(world, identity, C.byref(state), listeners)
+                include_events = True
+            elif op == "emit":
+                status = lib.rw_world_emit_event(world, *map(int, tokens))
+            elif op == "process":
+                status = lib.rw_world_process_events(world)
             elif op == "attachments":
                 identity, collidable, count, *keep = map(int, tokens)
                 if count != len(keep): raise ValueError("Attachment slot count mismatch")
@@ -296,7 +361,7 @@ def run_c(library, lines):
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
                 if not status:
-                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments))
+                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments, include_events))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -317,7 +382,7 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    lines = (attachment_cases if args.attachments else building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
+    lines = (event_cases if args.events else attachment_cases if args.attachments else building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
     source = output / "input.txt"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
     expected = run_c(args.library, lines)
@@ -360,15 +425,16 @@ def main():
     parser.add_argument("--targets", action="store_true", help="Compare attack and turret references, including unused slots")
     parser.add_argument("--buildings", action="store_true", help="Compare base building death and occupancy/clearance updates")
     parser.add_argument("--attachments", action="store_true", help="Compare real custom parent attach/detach and reverse death cascade")
+    parser.add_argument("--events", action="store_true", help="Execute real queued energy/message actions and lifecycle triggers")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
-    if args.attachments and args.buildings: parser.error("Choose one lifecycle scenario family")
+    if sum((args.attachments, args.buildings, args.events)) > 1: parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "stage": "prepare", "seed": args.seed, "scenes": args.scenes,
-              "java_mode": args.java_mode, "targets": args.targets, "buildings": args.buildings, "attachments": args.attachments,
+              "java_mode": args.java_mode, "targets": args.targets, "buildings": args.buildings, "attachments": args.attachments, "events": args.events,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

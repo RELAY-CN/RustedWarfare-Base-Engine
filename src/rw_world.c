@@ -23,6 +23,8 @@ typedef struct rw_world_entry {
     uint32_t *turret_targets;
     rw_attachment_state attachment;
     rw_attachment_slot *attachments;
+    rw_event_state events;
+    rw_event_listener *listeners;
     uint32_t has_health;
     rw_collision_state collision;
     rw_terrain_state terrain;
@@ -49,6 +51,8 @@ typedef struct rw_world_bank {
     int32_t heads[RW_GRID_CELLS], tails[RW_GRID_CELLS];
     int32_t object_head, object_tail;
     uint32_t object_count;
+    rw_queued_event *events;
+    uint32_t event_count, event_capacity;
 } rw_world_bank;
 
 struct rw_path_job {
@@ -126,6 +130,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->turret_targets = NULL;
     free(entry->attachments);
     entry->attachments = NULL;
+    free(entry->listeners);
+    entry->listeners = NULL;
 }
 
 static void unlink_object(rw_world_bank *bank, uint32_t slot) {
@@ -158,6 +164,12 @@ uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_st
 uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
+_Static_assert(sizeof(rw_event_state) == 12, "event state ABI layout");
+_Static_assert(sizeof(rw_event_listener) == 20, "event listener ABI layout");
+_Static_assert(sizeof(rw_queued_event) == 36, "queued event ABI layout");
+uint32_t rw_event_state_size(void) { return (uint32_t)sizeof(rw_event_state); }
+uint32_t rw_event_listener_size(void) { return (uint32_t)sizeof(rw_event_listener); }
+uint32_t rw_queued_event_size(void) { return (uint32_t)sizeof(rw_queued_event); }
 
 static int32_t add_java_int(int32_t a, int32_t b) {
     uint32_t raw = (uint32_t)a + (uint32_t)b;
@@ -234,6 +246,10 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     for (uint32_t i = 0; i < w->used; ++i)
         if (w->current.entries[i].collision.cell_x >= 0)
             mark_reference(w,w->current.entries[i].unit.id,&length);
+    for (uint32_t i = 0; i < w->current.event_count; ++i) {
+        mark_reference(w,w->current.events[i].receiver_id,&length);
+        mark_reference(w,w->current.events[i].source_id,&length);
+    }
     /* 添加中的单位也是根；它可能引用刚从世界移除、尚未回收的对象。 */
     mark_unit_references(w, incoming, &length);
     for (uint32_t i = 0; i < length; ++i) {
@@ -364,6 +380,7 @@ void rw_world_destroy(rw_world *world) {
         free(world->groups[i]);
     }
     free(world->table); free(world->order); free(world->queue);
+    free(world->current.events);
     free(world->current.entries); free(world->pending.entries); free(world);
 }
 
@@ -1224,6 +1241,152 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
     return RW_OK;
 }
 
+static int valid_event(uint32_t event) {
+    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_NEW_MESSAGE;
+}
+
+int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
+                            const rw_event_listener *listeners) {
+    if (!w || !state || !state->type_id || !isfinite(state->energy) ||
+        state->listener_count > INT32_MAX || (state->listener_count && !listeners)) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    if (!(w->current.entries[slot].unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    uint32_t count = state->listener_count;
+    if (count && SIZE_MAX / count < sizeof(*listeners)) return RW_INVALID;
+    for (uint32_t i = 0; i < count; ++i) {
+        const rw_event_listener *l = &listeners[i];
+        if (!valid_event(l->event) || (l->action_flags & ~(uint32_t)RW_EVENT_ADD_ENERGY) ||
+            l->recursion_limit > 100 || l->message_target > RW_MESSAGE_EVENT_SOURCE || !isfinite(l->energy_add))
+            return RW_INVALID;
+    }
+    rw_event_listener *copy = count ? malloc((size_t)count*sizeof(*copy)) : NULL;
+    if (count && !copy) return RW_ALLOCATION;
+    if (count) memcpy(copy,listeners,(size_t)count*sizeof(*copy));
+    rw_world_entry *e = &w->current.entries[slot];
+    free(e->listeners);
+    e->listeners = copy;
+    e->events = *state;
+    return RW_OK;
+}
+
+int32_t rw_world_get_events(const rw_world *w, uint32_t id, rw_event_state *state,
+                            rw_event_listener *listeners, uint32_t capacity) {
+    if (!w || !state || (capacity && !listeners) ||
+        (capacity && SIZE_MAX / capacity < sizeof(*listeners)) ||
+        rw_ranges_overlap(state,sizeof(*state),listeners,(size_t)capacity*sizeof(*listeners))) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    *state = e->events;
+    if (capacity < e->events.listener_count) return RW_CAPACITY;
+    if (e->events.listener_count) memcpy(listeners,e->listeners,(size_t)e->events.listener_count*sizeof(*listeners));
+    return RW_OK;
+}
+
+uint32_t rw_world_event_count(const rw_world *w) { return w ? w->current.event_count : 0; }
+
+int32_t rw_world_event_at(const rw_world *w, uint32_t ordinal, rw_queued_event *event) {
+    if (!w || !event) return RW_INVALID;
+    if (ordinal >= w->current.event_count) return RW_NOT_FOUND;
+    *event = w->current.events[ordinal];
+    return RW_OK;
+}
+
+static void discard_event_changes(rw_world *w) {
+    if (w->pending.events != w->current.events) free(w->pending.events);
+    w->pending.events = w->current.events;
+    w->pending.event_count = w->current.event_count;
+    w->pending.event_capacity = w->current.event_capacity;
+}
+
+static int32_t reserve_events(rw_world *w, uint32_t needed) {
+    rw_world_bank *b = &w->pending;
+    if (b->events != w->current.events && b->event_capacity >= needed) return RW_OK;
+    uint32_t capacity = b->event_capacity ? b->event_capacity : 8;
+    while (capacity < needed) {
+        if (capacity > (uint32_t)INT32_MAX / 2) { capacity = needed; break; }
+        capacity *= 2;
+    }
+    if (SIZE_MAX / capacity < sizeof(*b->events)) return RW_ALLOCATION;
+    rw_queued_event *copy = malloc((size_t)capacity*sizeof(*copy));
+    if (!copy) return RW_ALLOCATION;
+    if (b->event_count) memcpy(copy,b->events,(size_t)b->event_count*sizeof(*copy));
+    if (b->events != w->current.events) free(b->events);
+    b->events = copy;
+    b->event_capacity = capacity;
+    return RW_OK;
+}
+
+static int32_t emit_event_pending(rw_world *w, uint32_t slot, uint32_t event, uint32_t source) {
+    const rw_world_entry *e = &w->pending.entries[slot];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < e->events.listener_count; ++i) count += e->listeners[i].event == event;
+    if (!count) return RW_OK;
+    if (count > (uint32_t)INT32_MAX - w->pending.event_count) return RW_CAPACITY;
+    int32_t result = reserve_events(w,w->pending.event_count+count);
+    if (result != RW_OK) return result;
+    /* 监听器逆序入队；条目保留旧定义的动作，即使接收者随后被移除或换类型。 */
+    for (uint32_t i = e->events.listener_count; i; --i) if (e->listeners[i-1].event == event)
+        w->pending.events[w->pending.event_count++] = (rw_queued_event){e->unit.id,source,e->events.type_id,i-1,e->listeners[i-1]};
+    return RW_OK;
+}
+
+int32_t rw_world_emit_event(rw_world *w, uint32_t id, uint32_t event, uint32_t source_id) {
+    if (!w || !valid_event(event)) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || (source_id && find_slot(w,source_id) < 0)) return RW_NOT_FOUND;
+    begin_step(w);
+    int32_t result = emit_event_pending(w,(uint32_t)slot,event,source_id);
+    if (result != RW_OK) { discard_event_changes(w); return result; }
+    commit_step(w,w->config.time_ms,w->config.tick);
+    return RW_OK;
+}
+
+static int32_t process_events_pending(rw_world *w) {
+    if (!w->pending.event_count) return RW_OK;
+    int32_t result = reserve_events(w,w->pending.event_count);
+    if (result != RW_OK) return result;
+    /* 每轮只执行开始时的快照；新事件按自身监听器上限进入下一轮。 */
+    for (uint32_t round = 0; round < 105 && w->pending.event_count; ++round) {
+        uint32_t count = w->pending.event_count;
+        for (uint32_t i = count; i; --i) {
+            rw_queued_event event = w->pending.events[i-1];
+            rw_world_entry *e = &w->pending.entries[find_slot(w,event.receiver_id)];
+            if (e->events.type_id != event.type_id) continue;
+            if (event.listener.action_flags & RW_EVENT_ADD_ENERGY) {
+                float energy = e->events.energy + event.listener.energy_add;
+                if (!isfinite(energy)) return RW_INVALID;
+                e->events.energy = energy;
+            }
+            uint32_t target = event.listener.message_target == RW_MESSAGE_SELF ? event.receiver_id :
+                event.listener.message_target == RW_MESSAGE_EVENT_SOURCE ? event.source_id : 0;
+            if (target) {
+                result = emit_event_pending(w,(uint32_t)find_slot(w,target),RW_EVENT_NEW_MESSAGE,event.receiver_id);
+                if (result != RW_OK) return result;
+            }
+        }
+        uint32_t kept = 0;
+        for (uint32_t i = count; i < w->pending.event_count; ++i)
+            if (round < w->pending.events[i].listener.recursion_limit)
+                w->pending.events[kept++] = w->pending.events[i];
+        w->pending.event_count = kept;
+    }
+    w->pending.event_count = 0;
+    return RW_OK;
+}
+
+int32_t rw_world_process_events(rw_world *w) {
+    if (!w) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(w);
+    int32_t result = process_events_pending(w);
+    if (result != RW_OK) { discard_event_changes(w); return result; }
+    commit_step(w,w->config.time_ms,w->config.tick);
+    return RW_OK;
+}
+
 static int32_t detach_pending(rw_world *w, uint32_t slot) {
     rw_world_entry *child = &w->pending.entries[slot];
     if (!child->attachment.parent_id) return RW_OK;
@@ -1241,7 +1404,7 @@ static int32_t detach_pending(rw_world *w, uint32_t slot) {
     child->attachment.slot = -1;
     child->unit.flags &= ~(uint32_t)(RW_UNIT_ATTACHED | RW_UNIT_COLLIDABLE);
     if (child->attachment.collidable_on_detach && !child->health.dead) child->unit.flags |= RW_UNIT_COLLIDABLE;
-    return RW_OK;
+    return emit_event_pending(w,(uint32_t)parent_slot,RW_EVENT_ATTACHMENT_REMOVED,parent->unit.id);
 }
 
 static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group, int force_remove) {
@@ -1284,6 +1447,10 @@ enum lifecycle_operation { KILL_OBJECT, REMOVE_ACTIVE_OBJECT, REMOVE_OBJECT };
 
 static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_group,
                                  enum lifecycle_operation operation) {
+    if (operation == KILL_OBJECT && !w->pending.entries[root].health.dead) {
+        int32_t result = emit_event_pending(w,root,RW_EVENT_DESTROYED,0);
+        if (result != RW_OK) return result;
+    }
     uint32_t depth = 0;
     w->queue[depth++] = root;
     w->pending.entries[root].marked = w->pending.entries[root].attachment.stored_slot_count;
@@ -1297,6 +1464,10 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
             int32_t result = detach_pending(w,child_slot);
             if (result != RW_OK) return result;
             if (!attachment.keep_alive_when_parent_dies) {
+                if (!w->pending.entries[child_slot].health.dead) {
+                    result = emit_event_pending(w,child_slot,RW_EVENT_DESTROYED,0);
+                    if (result != RW_OK) return result;
+                }
                 w->queue[depth++] = child_slot;
                 w->pending.entries[child_slot].marked = w->pending.entries[child_slot].attachment.stored_slot_count;
             }
@@ -1345,7 +1516,7 @@ static int32_t finish_lifecycle(rw_world *w, uint64_t last_group, int32_t result
         if (old->route != next->route) free_route(discard->route);
         if (old->incoming != next->incoming) free_route(discard->incoming);
     }
-    if (result != RW_OK) return result;
+    if (result != RW_OK) { discard_event_changes(w); return result; }
     w->last_group = last_group;
     commit_step(w,w->config.time_ms,w->config.tick);
     compact_active_order(w);
@@ -1600,9 +1771,13 @@ static void begin_step(rw_world *w) {
     w->pending.object_head = w->current.object_head;
     w->pending.object_tail = w->current.object_tail;
     w->pending.object_count = w->current.object_count;
+    w->pending.events = w->current.events;
+    w->pending.event_count = w->current.event_count;
+    w->pending.event_capacity = w->current.event_capacity;
 }
 
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick) {
+    if (w->pending.events != w->current.events) free(w->current.events);
     rw_world_bank temporary = w->current;
     w->current = w->pending; w->pending = temporary;
     w->config.time_ms = time_ms; w->config.tick = tick;
@@ -2030,6 +2205,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
     world->frame = &frame;
     int32_t result = step_units(world,delta,tick);
     if (result == RW_OK) result = collide_pending(world,delta,time_ms,tick);
+    if (result == RW_OK) result = process_events_pending(world);
     world->frame = NULL;
     for (unsigned i=0; i<RW_MOVE_TYPE_COUNT; ++i) {
         if (!frame.old_layers[i]) continue;
@@ -2052,6 +2228,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
         release_unused(old,next);
     }
     if (result != RW_OK) {
+        discard_event_changes(world);
         memcpy(world->object_refresh_tick,frame.refresh_ticks,sizeof(frame.refresh_ticks));
         memcpy(world->clearance_changes,frame.clearance_changes,sizeof(frame.clearance_changes));
         return result;

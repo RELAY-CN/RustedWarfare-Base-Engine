@@ -16,6 +16,9 @@ public final class ReferenceLifecycle {
     boolean includeTargets;
     boolean includeAttachments;
     Class<?> customType, attachmentSlotType;
+    boolean includeEvents;
+    final IdentityHashMap<Object,Integer> eventTypes=new IdentityHashMap<>();
+    final IdentityHashMap<Object,int[]> eventListeners=new IdentityHashMap<>();
     int mapCells;
 
     @SuppressWarnings("unchecked")
@@ -54,6 +57,8 @@ public final class ReferenceLifecycle {
         world.create(config);
         objects.clear(); created.clear();
         includeTargets=false; includeAttachments=false; mapCells=0;
+        includeEvents=false; eventTypes.clear(); eventListeners.clear();
+        if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
         for (Class<?> type:new Class<?>[]{objectBase,ref.unitBase}) {
             Object delayed=ReferenceUnits.field(type,"a").get(null);
@@ -160,6 +165,73 @@ public final class ReferenceLifecycle {
             slots.add(slot);
         }
         includeAttachments=true;
+    }
+
+    Object eventKind(int kind) throws Exception {
+        String name=switch(kind) { case 1 -> "destroyed"; case 2 -> "attachmentRemoved";
+            case 3 -> "newMessage"; default -> throw new IllegalArgumentException("Unknown event"); };
+        for (Object value:Class.forName(ref.prefix+"game.units.custom.af").getEnumConstants())
+            if (((Enum<?>)value).name().equals(name)) return value;
+        throw new IllegalArgumentException(name);
+    }
+
+    @SuppressWarnings("unchecked")
+    void events(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()); int[] state=ReferenceUnits.read(in,3);
+        if (!customType.isInstance(u)) throw new IllegalArgumentException("Custom unit required");
+        Object definition=ReferenceUnits.get(u,"x");
+        if (eventTypes.containsKey(u) && eventTypes.get(u)!=state[0]) {
+            // 只更换类型身份；真实动作执行器据此跳过旧定义已排队的事件。
+            Object replacement=ReferenceUnits.UNSAFE.allocateInstance(definition.getClass());
+            for (Field f:definition.getClass().getDeclaredFields()) if (!Modifier.isStatic(f.getModifiers())) {
+                f.setAccessible(true); f.set(replacement,f.get(definition));
+            }
+            definition=replacement; ReferenceUnits.set(u,"x",definition);
+        }
+        eventTypes.put(u,state[0]);
+        ReferenceUnits.set(u,ref.apk ? "cD":"cB",Float.intBitsToFloat(state[1]));
+        Object list=ReferenceUnits.field(definition.getClass(),"gq").getType().getConstructor().newInstance();
+        ReferenceUnits.set(definition,"gq",list);
+        Class<?> dataType=Class.forName(ref.prefix+"game.units.custom.a.d");
+        Class<?> actionType=Class.forName(ref.prefix+"game.units.custom.a.g");
+        Class<?> listenerType=Class.forName(ref.prefix+"game.units.custom.ae");
+        for (Class<?> type:new Class<?>[]{dataType,actionType,listenerType}) ReferenceMath.verifySource(type,world.referenceJar);
+        for (int i=0;i<state[2];++i) {
+            int[] fields=ReferenceUnits.read(in,5);
+            Object data=dataType.getConstructor().newInstance();
+            ReferenceUnits.set(data,"b","event_"+i);
+            ReferenceUnits.set(data,"q",ReferenceUnits.field(dataType,"q").getType().getConstructor().newInstance());
+            if ((fields[1]&1)!=0) ReferenceUnits.set(data,"ad",Float.intBitsToFloat(fields[4]));
+            if (fields[3]!=0) {
+                Class<?> messageType=Class.forName(ref.prefix+"game.units.custom.a.a.i");
+                ReferenceMath.verifySource(messageType,world.referenceJar);
+                Object message=messageType.getConstructor().newInstance();
+                String reference=fields[3]==1 ? "SelfUnitReference":"EventSourceReference";
+                Class<?> referenceType=Class.forName(ref.prefix+"game.units.custom.logicBooleans.UnitReference$"+reference);
+                ReferenceMath.verifySource(referenceType,world.referenceJar);
+                ReferenceUnits.set(message,"b",referenceType.getConstructor().newInstance());
+                ((List<Object>)ReferenceUnits.get(data,"ac")).add(message);
+            }
+            Object command=actionType.getConstructor(dataType,Class.forName(ref.prefix+"game.units.custom.v")).newInstance(data,null);
+            Object listener=listenerType.getConstructor().newInstance();
+            ReferenceUnits.set(listener,"a",eventKind(fields[0])); ReferenceUnits.set(listener,"b",command);
+            ReferenceUnits.set(listener,"c",definition); ReferenceUnits.set(listener,"e",fields[2]);
+            ((List<Object>)list).add(listener);
+            int[] encoded={state[0],i,fields[0],fields[1],fields[2],fields[3],fields[4]};
+            eventListeners.put(listener,encoded);
+        }
+        includeEvents=true;
+    }
+
+    void emit(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()),event=eventKind(in.nextInt()),source=world.reference(in.nextInt());
+        customType.getMethod("a",event.getClass(),ref.unitBase,Class.forName(ref.prefix+"game.units.custom.h"),
+            Class.forName(ref.prefix+"game.units.custom.logicBooleans.VariableScope")).invoke(u,event,source,null,null);
+    }
+
+    void processEvents() throws Exception {
+        if (ref.apk) customType.getMethod("dc").invoke(null);
+        else customType.getMethod("a",float.class,int.class).invoke(null,0f,0);
     }
 
     Object baseValue(Object u,String name) throws Exception {
@@ -299,6 +371,26 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,ReferenceUnits.get(definitions.get(i),"v"));
             }
         }
+        if (includeEvents) {
+            for (Object u:created) {
+                boolean custom=customType.isInstance(u);
+                List<?> listeners=custom ? (List<?>)ReferenceUnits.get(ReferenceUnits.get(u,"x"),"gq"):List.of();
+                ReferenceUnits.bits(out,eventTypes.getOrDefault(u,0));
+                ReferenceUnits.bits(out,custom ? ReferenceUnits.get(u,ref.apk ? "cD":"cB"):0f);
+                ReferenceUnits.bits(out,listeners.size());
+                for (Object listener:listeners) {
+                    int[] encoded=eventListeners.get(listener);
+                    for (int i=2;i<encoded.length;++i) ReferenceUnits.bits(out,encoded[i]);
+                }
+            }
+            List<?> queue=(List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null);
+            ReferenceUnits.bits(out,queue.size());
+            for (Object queued:queue) {
+                ReferenceUnits.bits(out,world.id(ReferenceUnits.get(queued,"b")));
+                ReferenceUnits.bits(out,world.id(ReferenceUnits.get(queued,"c")));
+                for (int value:eventListeners.get(ReferenceUnits.get(queued,"a"))) ReferenceUnits.bits(out,value);
+            }
+        }
         if (mapCells!=0) for (int type=0;type<8;++type) {
             Object layer=Array.get(world.get(world.pathEngine,"v"),type);
             for (int i=0;i<mapCells;++i) {
@@ -322,6 +414,9 @@ public final class ReferenceLifecycle {
                     case "add" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt());
                     case "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt(),true);
                     case "attachments" -> attachmentConfig(in);
+                    case "events" -> events(in);
+                    case "emit" -> emit(in);
+                    case "process" -> processEvents();
                     case "attach" -> {
                         Object parent=world.reference(in.nextInt()),child=world.reference(in.nextInt());
                         short slot=in.nextShort(); time(in.nextInt());

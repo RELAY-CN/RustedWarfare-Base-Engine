@@ -6,6 +6,73 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"%d: %s\n",__LINE__,#expr); return 1; } } while (0)
 
+static int events(void) {
+    rw_world *w=NULL;
+    rw_world_config config={3,64,64,20,20,0,0};
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    for (uint32_t id=1;id<=3;++id) {
+        rw_unit_state u={.id=id,.mass=100,.radius=8,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+            .motion={.x=100,.y=100,.y_scale=1}};
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    rw_event_listener listeners[]={
+        {RW_EVENT_ATTACHMENT_REMOVED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,16777216.f},
+        {RW_EVENT_ATTACHMENT_REMOVED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,-16777216.f},
+        {RW_EVENT_ATTACHMENT_REMOVED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,1.f}};
+    rw_event_state state={1,0,3};
+    CHECK(12 == rw_event_state_size() && 20 == rw_event_listener_size() && 36 == rw_queued_event_size());
+    CHECK(RW_OK == rw_world_set_events(w,1,&state,listeners));
+    uint32_t keep=0;
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(0 == rw_world_event_count(w));
+    CHECK(RW_OK == rw_world_detach(w,2));
+    CHECK(3 == rw_world_event_count(w));
+    rw_queued_event event;
+    CHECK(RW_OK == rw_world_event_at(w,0,&event));
+    CHECK(event.receiver_id==1 && event.source_id==1 && event.listener_index==2);
+    CHECK(RW_OK == rw_world_process_events(w));
+    CHECK(RW_CAPACITY == rw_world_get_events(w,1,&state,NULL,0) && state.energy==1);
+    CHECK(0 == rw_world_event_count(w));
+    for (unsigned limit=0;limit<=100;++limit) {
+        listeners[0]=(rw_event_listener){RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,limit,RW_MESSAGE_SELF,1};
+        state=(rw_event_state){1,0,1};
+        CHECK(RW_OK == rw_world_set_events(w,1,&state,listeners));
+        CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,2));
+        CHECK(RW_OK == rw_world_process_events(w));
+        CHECK(RW_CAPACITY == rw_world_get_events(w,1,&state,NULL,0) && state.energy==(float)(limit+1));
+    }
+    listeners[0]=(rw_event_listener){RW_EVENT_DESTROYED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,7};
+    state=(rw_event_state){1,0,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&state,listeners));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(1 == rw_world_event_count(w));
+    CHECK(RW_OK == rw_world_event_at(w,0,&event) && event.source_id==0);
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_CAPACITY == rw_world_get_events(w,1,&state,NULL,0) && state.energy==7);
+    CHECK(RW_OK == rw_world_set_events(w,2,&state,listeners));
+    CHECK(RW_OK == rw_world_remove_object(w,2));
+    CHECK(0 == rw_world_event_count(w));
+    /* 排队条目持有被移除的接收者和事件源，类型更换后跳过旧动作。 */
+    CHECK(RW_OK == rw_world_emit_event(w,2,RW_EVENT_DESTROYED,3));
+    CHECK(RW_OK == rw_world_remove(w,3));
+    rw_unit_state u={.id=4,.mass=100,.radius=8,.motion={.x=100,.y=100,.y_scale=1}};
+    CHECK(RW_OK == rw_world_add(w,&u));
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,2,&object));
+    CHECK(RW_OK == rw_world_get_object(w,3,&object));
+    state.type_id=2; state.energy=0;
+    CHECK(RW_OK == rw_world_set_events(w,2,&state,listeners));
+    CHECK(RW_OK == rw_world_process_events(w));
+    CHECK(RW_CAPACITY == rw_world_get_events(w,2,&state,NULL,0) && state.energy==0);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int damage(void) {
     rw_health_state s={.health=100,.max_health=100,.shield=10,.max_shield=10,.build_progress=1};
     rw_damage_result r={0};
@@ -535,7 +602,7 @@ int main(void) {
     CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
-    CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments());
+    CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

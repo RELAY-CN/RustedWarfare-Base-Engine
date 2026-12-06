@@ -6,6 +6,9 @@ from rw_world import CollisionState, UnitState
 from rw_terrain import FormationState, MoveStatus, UnitPathState
 
 KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING = 1, 2, 4
+DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
+ADD_ENERGY = 1
+MESSAGE_NONE, MESSAGE_SELF, MESSAGE_EVENT_SOURCE = 0, 1, 2
 
 
 class LifecycleState(C.Structure):
@@ -33,10 +36,23 @@ class AttachmentSlot(C.Structure):
     _fields_ = [("unit_id", C.c_uint32), ("keep_alive_when_parent_dies", C.c_uint32)]
 
 
+class EventListener(C.Structure):
+    _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
+
+
+class EventState(C.Structure):
+    _fields_ = [("type_id", C.c_uint32), ("energy", C.c_float), ("listener_count", C.c_uint32)]
+
+
+class QueuedEvent(C.Structure):
+    _fields_ = [(name, C.c_uint32) for name in ("receiver_id", "source_id", "type_id", "listener_index")] + [("listener", EventListener)]
+
+
 def load(path):
     lib = load_combat(path)
     for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState),
-                         ("rw_attachment_state_size", AttachmentState)):
+                         ("rw_attachment_state_size", AttachmentState), ("rw_event_state_size", EventState),
+                         ("rw_event_listener_size", EventListener), ("rw_queued_event_size", QueuedEvent)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
         if function() != C.sizeof(layout):
@@ -56,8 +72,14 @@ def load(path):
         "attach": [C.c_uint32, C.c_uint32, C.c_uint32],
         "detach": [C.c_uint32],
         "get_attachments": [C.c_uint32, C.POINTER(AttachmentState), C.POINTER(AttachmentSlot), C.c_uint32],
+        "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
+        "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],
+        "event_count": [],
+        "event_at": [C.c_uint32, C.POINTER(QueuedEvent)],
+        "emit_event": [C.c_uint32, C.c_uint32, C.c_uint32],
+        "process_events": [],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes = [C.c_void_p, *parameters]
-        function.restype = C.c_uint32 if name == "object_count" else C.c_int32
+        function.restype = C.c_uint32 if name in ("object_count", "event_count") else C.c_int32
     return lib
