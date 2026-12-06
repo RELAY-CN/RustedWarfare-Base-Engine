@@ -84,6 +84,22 @@ fn main() {
         assert_eq!(0, rw_world_add(world, &unit));
         assert_eq!(0, rw_world_set_health(world, 5, &health));
         assert_eq!(0, rw_world_enable_lifecycle(world, 5, KEEP_WRECK, 1));
+        assert_eq!(size_of::<EventState>(), rw_event_state_size() as usize);
+        assert_eq!(size_of::<EventListener>(), rw_event_listener_size() as usize);
+        assert_eq!(size_of::<QueuedEvent>(), rw_queued_event_size() as usize);
+        let mut events = EventState { type_id: 1, energy: 1., listener_count: 1 };
+        let mut listeners = [EventListener { event: NEW_MESSAGE, action_flags: ADD_ENERGY,
+            recursion_limit: 1, message_target: MESSAGE_SELF, energy_add: 2. }];
+        assert_eq!(0, rw_world_set_events(world, 5, &events, listeners.as_ptr()));
+        assert_eq!(0, rw_world_emit_event(world, 5, NEW_MESSAGE, 3));
+        assert_eq!(1, rw_world_event_count(world));
+        let mut queued = QueuedEvent::default();
+        assert_eq!(0, rw_world_event_at(world, 0, &mut queued));
+        assert_eq!((5, 3, 0), (queued.receiver_id, queued.source_id, queued.listener_index));
+        assert_eq!(0, rw_world_process_events(world));
+        assert_eq!(0, rw_world_get_events(world, 5, &mut events, listeners.as_mut_ptr(), 1));
+        assert_eq!(5., events.energy);
+        assert_eq!(0, rw_world_event_count(world));
         assert_eq!(0, rw_world_remove_object(world, 5));
         assert_eq!(0, rw_world_get_object(world, 5, &mut state));
         assert_eq!(0, state.health.dead); assert_eq!(100.0, state.health.health);

@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot,
+                          EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
                           load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
@@ -79,6 +80,17 @@ try:
     assert lib.rw_world_add(world, C.byref(unit)) == 0
     assert lib.rw_world_set_health(world, 5, C.byref(health)) == 0
     assert lib.rw_world_enable_lifecycle(world, 5, KEEP_WRECK, 1) == 0
+    events = EventState(1, 1, 1)
+    listeners = (EventListener * 1)(EventListener(NEW_MESSAGE, ADD_ENERGY, 1, MESSAGE_SELF, 2))
+    assert lib.rw_world_set_events(world, 5, C.byref(events), listeners) == 0
+    assert lib.rw_world_emit_event(world, 5, NEW_MESSAGE, 3) == 0
+    assert lib.rw_world_event_count(world) == 1
+    queued = QueuedEvent()
+    assert lib.rw_world_event_at(world, 0, C.byref(queued)) == 0
+    assert (queued.receiver_id, queued.source_id, queued.listener_index) == (5, 3, 0)
+    assert lib.rw_world_process_events(world) == 0
+    assert lib.rw_world_get_events(world, 5, C.byref(events), listeners, 1) == 0
+    assert events.energy == 5 and lib.rw_world_event_count(world) == 0
     assert lib.rw_world_remove_object(world, 5) == 0
     assert lib.rw_world_get_object(world, 5, C.byref(state)) == 0
     assert not state.health.dead and state.health.health == 100 and state.lifecycle.removed

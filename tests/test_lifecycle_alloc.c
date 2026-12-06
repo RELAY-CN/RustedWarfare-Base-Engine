@@ -86,8 +86,18 @@ static void attachment_rollback(void) {
         rw_world *w=fixture(RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,&root);
         uint32_t outer=root%6+1,nested=(root+1)%6+1,leaf=(root+2)%6+1,survivor=(root+3)%6+1;
         uint32_t keep[]={1,0,0};
-        for (uint32_t id=1;id<=6;++id)
+        rw_event_listener listeners[]={
+            {RW_EVENT_DESTROYED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_SELF,7},
+            {RW_EVENT_ATTACHMENT_REMOVED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_SELF,1},
+            {RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,2}};
+        rw_event_state events={1,0,3};
+        for (uint32_t id=1;id<=6;++id) {
             REQUIRE(RW_OK == rw_world_configure_attachments(w,id,keep,3,1));
+            REQUIRE(RW_OK == rw_world_set_events(w,id,&events,listeners));
+        }
+        REQUIRE(RW_OK == rw_world_emit_event(w,root,RW_EVENT_NEW_MESSAGE,outer));
+        rw_queued_event queued;
+        REQUIRE(RW_OK == rw_world_event_at(w,0,&queued));
         REQUIRE(RW_OK == rw_world_attach(w,outer,root,2));
         REQUIRE(RW_OK == rw_world_attach(w,root,nested,2));
         REQUIRE(RW_OK == rw_world_attach(w,nested,leaf,2));
@@ -114,6 +124,8 @@ static void attachment_rollback(void) {
             REQUIRE(!memcmp(order,w->order,sizeof(order)));
             REQUIRE(!memcmp(&damage,&old_damage,sizeof(damage)));
             REQUIRE(w->count==6 && w->current.object_count==6);
+            REQUIRE(1 == rw_world_event_count(w));
+            REQUIRE(!memcmp(&queued,w->current.events,sizeof(queued)));
             for (unsigned i=0;i<6;++i) {
                 REQUIRE(!memcmp(slots[i],w->current.entries[i].attachments,sizeof(slots[i])));
                 REQUIRE(!memcmp(targets[i],w->current.entries[i].turret_targets,sizeof(targets[i])));
@@ -125,12 +137,81 @@ static void attachment_rollback(void) {
         REQUIRE(mode==3 ? object.lifecycle.listed : object.lifecycle.removed);
         REQUIRE(RW_OK == rw_world_get_object(w,survivor,&object));
         REQUIRE(object.lifecycle.listed && !object.health.dead);
+        REQUIRE(rw_world_event_count(w)>1);
+        REQUIRE(RW_OK == rw_world_process_events(w));
+        REQUIRE(0 == rw_world_event_count(w));
         rw_world_destroy(w);
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;
     }
     REQUIRE(failures>=10);
     printf("Attachment allocation rollback: %u injected failures, kill/damage/remove/detach, no retained allocations\n",failures);
+}
+
+static int32_t event_operation(rw_world *w, unsigned mode) {
+    if (mode==0) {
+        rw_event_state state={2,9,1};
+        rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,0,RW_MESSAGE_NONE,4};
+        return rw_world_set_events(w,1,&state,&listener);
+    }
+    if (mode==1) return rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,2);
+    if (mode==2) return rw_world_process_events(w);
+    return rw_world_step(w,1);
+}
+
+static void event_rollback(void) {
+    unsigned failures=0;
+    /* 两个监听器产生下一轮消息，覆盖已更新能量后的队列扩容失败及整帧回滚。 */
+    for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
+        fail_at=0;
+        rw_world *w=NULL;
+        rw_world_config config={2,32,32,20,20,0,0};
+        REQUIRE(RW_OK == rw_world_create(&config,&w));
+        for (uint32_t id=1;id<=2;++id) {
+            rw_unit_state unit={.id=id,.radius=8,.mass=100,
+                .flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE|RW_UNIT_MOBILE|RW_UNIT_CAN_MOVE,
+                .motion={.x=100+20*(float)id,.y=100,.y_scale=1,.vx=1}};
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            REQUIRE(RW_OK == rw_world_add(w,&unit));
+            REQUIRE(RW_OK == rw_world_set_health(w,id,&health));
+            REQUIRE(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+        }
+        rw_event_listener listeners[]={
+            {RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_SELF,1},
+            {RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_SELF,2}};
+        rw_event_state state={1,5,2};
+        REQUIRE(RW_OK == rw_world_set_events(w,1,&state,listeners));
+        REQUIRE(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,2));
+        REQUIRE(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,2));
+        rw_world_entry before[2];
+        rw_queued_event queued[4];
+        memcpy(before,w->current.entries,sizeof(before));
+        memcpy(queued,w->current.events,sizeof(queued));
+        size_t live=live_allocations;
+        allocation_calls=0; fail_at=nth;
+        int32_t result=event_operation(w,mode);
+        fail_at=0;
+        if (result==RW_ALLOCATION) {
+            ++failures;
+            REQUIRE(live==live_allocations);
+            REQUIRE(!memcmp(before,w->current.entries,sizeof(before)));
+            REQUIRE(4 == rw_world_event_count(w));
+            REQUIRE(!memcmp(queued,w->current.events,sizeof(queued)));
+            REQUIRE(!memcmp(listeners,w->current.entries[0].listeners,sizeof(listeners)));
+            REQUIRE(w->config.time_ms==0 && w->config.tick==0);
+            REQUIRE(RW_OK == event_operation(w,mode));
+        } else REQUIRE(RW_OK == result);
+        rw_event_listener actual[2];
+        REQUIRE(RW_OK == rw_world_get_events(w,1,&state,actual,2));
+        REQUIRE((mode==0 ? 9.f : mode==1 ? 5.f : 23.f) == state.energy);
+        REQUIRE((mode==0 ? 4u : mode==1 ? 6u : 0u) == rw_world_event_count(w));
+        if (mode==3) REQUIRE(w->current.entries[0].unit.motion.x>before[0].unit.motion.x);
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (result==RW_OK) break;
+    }
+    REQUIRE(failures>=8);
+    printf("Event allocation rollback: %u injected failures, replace/emit/process/step, no partial state or retained allocations\n",failures);
 }
 
 int main(void) {
@@ -246,5 +327,6 @@ int main(void) {
     REQUIRE(!live_allocations);
     puts("Building kill/damage preserve state, output, occupancy and quotas on allocation failure");
     attachment_rollback();
+    event_rollback();
     return 0;
 }

@@ -7,6 +7,13 @@ use std::ffi::c_void;
 pub const KEEP_WRECK: u32 = 1;
 pub const CLEAR_COLLIDABLE: u32 = 2;
 pub const BUILDING: u32 = 4;
+pub const DESTROYED: u32 = 1;
+pub const ATTACHMENT_REMOVED: u32 = 2;
+pub const NEW_MESSAGE: u32 = 3;
+pub const ADD_ENERGY: u32 = 1;
+pub const MESSAGE_NONE: u32 = 0;
+pub const MESSAGE_SELF: u32 = 1;
+pub const MESSAGE_EVENT_SOURCE: u32 = 2;
 
 #[repr(C)]
 #[derive(Default)]
@@ -39,8 +46,38 @@ pub struct AttachmentState {
 #[derive(Default, Clone, Copy)]
 pub struct AttachmentSlot { pub unit_id: u32, pub keep_alive_when_parent_dies: u32 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct EventListener {
+    pub event: u32, pub action_flags: u32, pub recursion_limit: u32,
+    pub message_target: u32, pub energy_add: f32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct EventState { pub type_id: u32, pub energy: f32, pub listener_count: u32 }
+
+#[repr(C)]
+#[derive(Default)]
+pub struct QueuedEvent {
+    pub receiver_id: u32, pub source_id: u32, pub type_id: u32,
+    pub listener_index: u32, pub listener: EventListener,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
+    pub fn rw_event_state_size() -> u32;
+    pub fn rw_event_listener_size() -> u32;
+    pub fn rw_queued_event_size() -> u32;
+    /// 复制类型监听器；排队事件持有旧定义，类型身份改变后跳过旧动作。
+    pub fn rw_world_set_events(world: *mut c_void, id: u32, state: *const EventState,
+                               listeners: *const EventListener) -> i32;
+    pub fn rw_world_get_events(world: *const c_void, id: u32, state: *mut EventState,
+                               listeners: *mut EventListener, capacity: u32) -> i32;
+    pub fn rw_world_event_count(world: *const c_void) -> u32;
+    pub fn rw_world_event_at(world: *const c_void, ordinal: u32, event: *mut QueuedEvent) -> i32;
+    pub fn rw_world_emit_event(world: *mut c_void, id: u32, event: u32, source_id: u32) -> i32;
+    pub fn rw_world_process_events(world: *mut c_void) -> i32;
     pub fn rw_lifecycle_state_size() -> u32;
     pub fn rw_object_state_size() -> u32;
     pub fn rw_attachment_state_size() -> u32;

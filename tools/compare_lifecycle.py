@@ -165,7 +165,9 @@ def event_cases(seed, scenes, targets=False):
             health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
             lines.append("custom " + hexwords(words(unit) + words(health)) + f" 3 {(identity + scene) % 2}")
             lines.append(configure(identity, 1, rng.choice([-0.0, 0.0, 2.0]), limit))
-            if targets:
+        # 目标必须在所有接收对象创建后绑定，才能比较真实事件行为。
+        if targets:
+            for identity in range(1, 5):
                 lines.append(f"targets {identity} 4 2 3 4 3 2")
         lines += ["attachments 1 1 2 0 1", "attachments 2 1 1 0", "dump",
                   "emit 2 3 3", "emit 2 2 3", "dump", "process", "dump",

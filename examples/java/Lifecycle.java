@@ -78,7 +78,23 @@ public final class Lifecycle {
                     (RwWorld.word(state,RwWorld.FLAGS)&RwWorld.COLLIDABLE)==0)
                     throw new AssertionError("Parent death must force-remove attached child");
                 RwWorld.putInt(unit,RwWorld.ID,5); world.add(unit); world.setHealth(5,health);
-                world.enableLifecycle(5,RwWorld.KEEP_WRECK,true); world.removeObject(5); world.getObject(5,state);
+                world.enableLifecycle(5,RwWorld.KEEP_WRECK,true);
+                var events=arena.allocate(RwWorld.EVENT_STATE);
+                events.set(JAVA_INT,0,1); events.set(JAVA_FLOAT,4,1); events.set(JAVA_INT,8,1);
+                var listeners=arena.allocate(RwWorld.EVENT_LISTENER);
+                listeners.set(JAVA_INT,0,RwWorld.NEW_MESSAGE); listeners.set(JAVA_INT,4,RwWorld.ADD_ENERGY);
+                listeners.set(JAVA_INT,8,1); listeners.set(JAVA_INT,12,RwWorld.MESSAGE_SELF);
+                listeners.set(JAVA_FLOAT,16,2);
+                world.setEvents(5,events,listeners); world.emitEvent(5,RwWorld.NEW_MESSAGE,3);
+                if (world.eventCount()!=1) throw new AssertionError("Message must be queued");
+                var queued=arena.allocate(RwWorld.QUEUED_EVENT);
+                world.eventAt(0,queued);
+                if (queued.get(JAVA_INT,0)!=5 || queued.get(JAVA_INT,4)!=3 || queued.get(JAVA_INT,12)!=0)
+                    throw new AssertionError("Queued receiver, source and listener");
+                world.processEvents(); world.getEvents(5,events,listeners);
+                if (events.get(JAVA_FLOAT,4)!=5 || world.eventCount()!=0)
+                    throw new AssertionError("Recursive message must stop after the listener limit");
+                world.removeObject(5); world.getObject(5,state);
                 if (state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=0 ||
                     state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=100 || life.get(JAVA_INT,16)!=1)
                     throw new AssertionError("Direct removal must preserve health");

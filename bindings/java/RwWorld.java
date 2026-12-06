@@ -30,6 +30,13 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout TEAM_UNIT_COUNTS=MemoryLayout.sequenceLayout(3,JAVA_INT);
     public static final MemoryLayout ATTACHMENT=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout ATTACHMENT_SLOT=MemoryLayout.sequenceLayout(2,JAVA_INT);
+    public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
+    public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
+    public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
+    public static final MemoryLayout EVENT_LISTENER=MemoryLayout.structLayout(
+        JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_FLOAT);
+    public static final MemoryLayout QUEUED_EVENT=MemoryLayout.structLayout(
+        JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,EVENT_LISTENER);
     public static final long OBJECT_HEALTH=UNIT.byteSize()+COLLISION.byteSize(),
         OBJECT_LIFECYCLE=OBJECT_HEALTH+RwCombat.HEALTH.byteSize();
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
@@ -46,6 +53,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTargets,getTargets;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
+    private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
@@ -103,7 +111,10 @@ public final class RwWorld implements AutoCloseable {
             getTargets=bind("rw_world_get_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
-                (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize())
+                (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
+                (int)bind("rw_event_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_STATE.byteSize() ||
+                (int)bind("rw_event_listener_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_LISTENER.byteSize() ||
+                (int)bind("rw_queued_event_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=QUEUED_EVENT.byteSize())
                 throw new IllegalStateException("Incompatible lifecycle ABI");
             enableLifecycle=bind("rw_world_enable_lifecycle",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
             getObject=bind("rw_world_get_object",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
@@ -119,6 +130,12 @@ public final class RwWorld implements AutoCloseable {
             attach=bind("rw_world_attach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
             detach=bind("rw_world_detach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             getAttachments=bind("rw_world_get_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
+            getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            eventCount=bind("rw_world_event_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
+            eventAt=bind("rw_world_event_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            emitEvent=bind("rw_world_emit_event",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
+            processEvents=bind("rw_world_process_events",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             var result=arena.allocate(ADDRESS);
             check((int)bind("rw_world_create",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS)).invokeExact(config,result));
             world=result.get(ADDRESS,0);
@@ -222,6 +239,32 @@ public final class RwWorld implements AutoCloseable {
         int count=Math.toIntExact(slots.byteSize()/ATTACHMENT_SLOT.byteSize());
         check((int)getAttachments.invokeExact(handle(),id,RwCombat.sized(state,ATTACHMENT,true),slots,count));
     }
+    /** 复制类型监听器和能量；监听器数组须容纳 state 指定的数量。 */
+    public void setEvents(int id,MemorySegment state,MemorySegment listeners) throws Throwable {
+        RwCombat.sized(state,EVENT_STATE,false);
+        long count=Integer.toUnsignedLong(state.get(JAVA_INT,8));
+        if (count>0) RwCombat.sized(listeners,MemoryLayout.sequenceLayout(count,EVENT_LISTENER),false);
+        check((int)setEvents.invokeExact(handle(),id,state,listeners));
+    }
+    /** 读取类型状态和监听器；容量不足时 state 已写入所需数量，随后抛出状态异常。 */
+    public void getEvents(int id,MemorySegment state,MemorySegment listeners) throws Throwable {
+        if (listeners.byteSize()%EVENT_LISTENER.byteSize()!=0) throw new IllegalArgumentException("Partial event listener");
+        int count=Math.toIntExact(listeners.byteSize()/EVENT_LISTENER.byteSize());
+        if (count>0) RwCombat.sized(listeners,MemoryLayout.sequenceLayout(count,EVENT_LISTENER),true);
+        check((int)getEvents.invokeExact(handle(),id,RwCombat.sized(state,EVENT_STATE,true),listeners,count));
+    }
+    /** 返回当前延迟队列条数。 */
+    public int eventCount() throws Throwable { return (int)eventCount.invokeExact(handle()); }
+    /** 按入队顺序读取一项，实际处理顺序由 C 事件处理器决定。 */
+    public void eventAt(int ordinal,MemorySegment event) throws Throwable {
+        check((int)eventAt.invokeExact(handle(),ordinal,RwCombat.sized(event,QUEUED_EVENT,true)));
+    }
+    /** 入队匹配监听器；sourceId 为零表示没有事件源。 */
+    public void emitEvent(int id,int event,int sourceId) throws Throwable {
+        check((int)emitEvent.invokeExact(handle(),id,event,sourceId));
+    }
+    /** 处理全部延迟轮次；失败时 C 世界保留处理前状态。 */
+    public void processEvents() throws Throwable { check((int)processEvents.invokeExact(handle())); }
     public void setTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
         RwCombat.sized(state,RwCombat.TARGETS,false);
         long count=Integer.toUnsignedLong(state.get(JAVA_INT,8));
