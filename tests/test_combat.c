@@ -1,5 +1,6 @@
 #include "rw_lifecycle.h"
 #include <fenv.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -285,6 +286,127 @@ static int lifecycle(void) {
     CHECK(RW_INVALID == rw_world_kill(NULL,1));
     CHECK(RW_INVALID == rw_world_check_death(NULL,1));
     CHECK(RW_INVALID == rw_world_get_object(NULL,1,&object));
+    return 0;
+}
+
+static int attachment_transforms(void) {
+    rw_world_config cfg={3,64,64,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=3; ++id) {
+        rw_unit_state u=world_unit(id);
+        u.flags &= ~(uint32_t)(RW_UNIT_COLLIDABLE|RW_UNIT_CAN_MOVE);
+        u.flags |= RW_UNIT_MOBILE;
+        u.motion.x=u.motion.y=u.motion.heading=0;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    uint32_t keep=1;
+    rw_attachment_transform transform={.x=20,.y=100,.height=40,.blend_duration_ms=500,.rotate_with_parent=1};
+    CHECK(32 == rw_attachment_transform_size());
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
+    CHECK(RW_INVALID == rw_world_set_attachment_transforms(w,1,&transform,0));
+    transform.x=NAN;
+    CHECK(RW_INVALID == rw_world_set_attachment_transforms(w,1,&transform,1));
+    transform.x=20;
+    CHECK(RW_OK == rw_world_set_attachment_transforms(w,1,&transform,1));
+    CHECK(RW_OK == rw_world_set_height(w,1,60));
+    CHECK(RW_INVALID == rw_world_set_height(w,1,INFINITY));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(RW_INVALID == rw_world_set_attachment_transforms(w,1,&transform,1));
+    /* 零步长仍混合 5%，世界推进与单父入口必须共用原版空间变换。 */
+    CHECK(RW_OK == rw_world_step(w,0));
+    rw_object_state child;
+    float height;
+    CHECK(RW_OK == rw_world_get_object(w,2,&child));
+    CHECK(fabsf(child.unit.motion.x-5)<.01f && fabsf(child.unit.motion.y-1)<.01f);
+    CHECK(RW_OK == rw_world_get_height(w,2,&height) && height==5);
+    CHECK(RW_OK == rw_world_collide(w,0,500,0));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && fabsf(child.unit.motion.x-9.75f)<.01f);
+    CHECK(RW_OK == rw_world_collide(w,0,501,0));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child));
+    CHECK(fabsf(child.unit.motion.x-100)<.1f && fabsf(child.unit.motion.y-20)<.1f);
+    CHECK(RW_OK == rw_world_get_height(w,2,&height) && height==100);
+    rw_unit_state parent; rw_collision_state collision;
+    CHECK(RW_OK == rw_world_get(w,1,&parent,&collision));
+    parent.motion.heading=90;
+    CHECK(RW_OK == rw_world_set(w,&parent));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.motion.heading==90);
+    CHECK(fabsf(child.unit.motion.x+20)<.1f && fabsf(child.unit.motion.y-100)<.1f);
+    /* 事件失败发生在空间变换之后，必须连父朝向历史、子位置及高度一并回滚。 */
+    rw_object_state before=child;
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,FLT_MAX};
+    rw_event_state event={1,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&event,&listener));
+    CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+    parent.motion.heading=180;
+    CHECK(RW_OK == rw_world_set(w,&parent));
+    CHECK(RW_OK == rw_world_set_height(w,1,70));
+    CHECK(RW_INVALID == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && !memcmp(&before,&child,sizeof(child)));
+    CHECK(RW_OK == rw_world_get_height(w,2,&height) && height==100);
+    rw_attachment_state state; rw_attachment_slot slot;
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,&slot,1) && state.parent_heading==90);
+    int32_t ms,tick;
+    CHECK(RW_OK == rw_world_clock(w,&ms,&tick) && ms==501 && tick==0);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int attachment_transform_boundaries(void) {
+    rw_world_config cfg={3,64,64,20,20,-1,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=3; ++id) {
+        rw_unit_state u=world_unit(id);
+        u.flags &= ~(uint32_t)(RW_UNIT_COLLIDABLE|RW_UNIT_CAN_MOVE|RW_UNIT_MOBILE);
+        u.motion.heading=0;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        if (id==3) {
+            rw_unit_footprint footprint={.kind=RW_FOOTPRINT_BUILDING};
+            CHECK(RW_OK == rw_world_set_footprint(w,id,&footprint));
+        }
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,
+            RW_DEATH_KEEP_WRECK|(id==3 ? RW_DEATH_BUILDING:0),1));
+    }
+    uint32_t keep[]={1,1};
+    rw_attachment_transform transforms[]={{.height=10,.lock_rotation=1,.idle_dir=45},
+        {.rotate_with_parent=1}};
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,2,1));
+    CHECK(RW_OK == rw_world_set_attachment_transforms(w,1,transforms,2));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(RW_OK == rw_world_attach(w,1,3,1));
+    rw_object_state parent, before[2], after;
+    CHECK(RW_OK == rw_world_get_object(w,1,&parent));
+    parent.unit.motion.heading=90;
+    CHECK(RW_OK == rw_world_set(w,&parent.unit));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&before[0]) && before[0].unit.motion.heading==135);
+    CHECK(RW_OK == rw_world_get_object(w,3,&before[1]) && before[1].unit.motion.heading==0);
+    /* 普通非移动单位仍旋转；末槽写入后首槽越界，单父和整帧均不能留下部分状态。 */
+    parent.unit.motion.heading=180;
+    CHECK(RW_OK == rw_world_set(w,&parent.unit));
+    CHECK(RW_OK == rw_world_set_height(w,1,999995));
+    for (int step=0; step<2; ++step) {
+        CHECK(RW_INVALID == (step ? rw_world_step(w,0):rw_world_update_attachments(w,1)));
+        for (uint32_t id=2; id<=3; ++id) {
+            float height;
+            CHECK(RW_OK == rw_world_get_object(w,id,&after) && !memcmp(&before[id-2],&after,sizeof(after)));
+            CHECK(RW_OK == rw_world_get_height(w,id,&height) && height==(id==2 ? 10:0));
+        }
+        rw_attachment_state state; rw_attachment_slot slots[2];
+        CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,2) && state.parent_heading==90);
+        int32_t ms,tick;
+        CHECK(RW_OK == rw_world_clock(w,&ms,&tick) && ms==-1 && tick==0);
+    }
+    rw_world_destroy(w);
     return 0;
 }
 
@@ -603,6 +725,7 @@ int main(void) {
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
+    CHECK(!attachment_transforms() && !attachment_transform_boundaries());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

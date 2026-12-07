@@ -67,7 +67,17 @@ fn main() {
             assert_eq!(0, rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1));
         }
         assert_eq!(0, rw_world_configure_attachments(world, 3, [0].as_ptr(), 1, 1));
+        assert_eq!(size_of::<AttachmentTransform>(), rw_attachment_transform_size() as usize);
+        let transforms = [AttachmentTransform { height: 10., ..Default::default() }];
+        assert_eq!(0, rw_world_set_attachment_transforms(world, 3, transforms.as_ptr(), 1));
+        assert_eq!(0, rw_world_set_height(world, 3, 5.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
+        assert_eq!(0, rw_world_update_attachments(world, 3));
+        let mut height = 0.;
+        assert_eq!(0, rw_world_get_height(world, 4, &mut height));
+        assert_eq!(15., height);
+        assert_eq!(0, rw_world_get_object(world, 4, &mut state));
+        assert_eq!((unit.motion.x, unit.motion.y), (state.unit.motion.x, state.unit.motion.y));
         let mut attachment = AttachmentState::default();
         let mut slots = [AttachmentSlot::default(); 1];
         assert_eq!(0, rw_world_get_attachments(world, 4, &mut attachment, std::ptr::null_mut(), 0));

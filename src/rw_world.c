@@ -23,6 +23,8 @@ typedef struct rw_world_entry {
     uint32_t *turret_targets;
     rw_attachment_state attachment;
     rw_attachment_slot *attachments;
+    rw_attachment_transform *attachment_transforms;
+    float height;
     rw_event_state events;
     rw_event_listener *listeners;
     uint32_t has_health;
@@ -130,6 +132,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->turret_targets = NULL;
     free(entry->attachments);
     entry->attachments = NULL;
+    free(entry->attachment_transforms);
+    entry->attachment_transforms = NULL;
     free(entry->listeners);
     entry->listeners = NULL;
 }
@@ -561,9 +565,107 @@ int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t 
     for (uint32_t i = 0; i < count; ++i) copy[i].keep_alive_when_parent_dies = keep_alive[i];
     free(e->attachments);
     e->attachments = copy;
+    free(e->attachment_transforms);
+    e->attachment_transforms = NULL;
     e->attachment.slot_count = count;
     e->attachment.collidable_on_detach = collidable;
     return RW_OK;
+}
+
+uint32_t rw_attachment_transform_size(void) { return (uint32_t)sizeof(rw_attachment_transform); }
+
+int32_t rw_world_set_attachment_transforms(rw_world *w, uint32_t id,
+                                          const rw_attachment_transform *transforms, uint32_t count) {
+    if (!w || !count || !transforms) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    rw_world_entry *e = &w->current.entries[slot];
+    if (!e->listed || e->health.dead || e->attachment.stored_slot_count ||
+        count != e->attachment.slot_count) return RW_INVALID;
+    for (uint32_t i=0; i<count; ++i) {
+        const rw_attachment_transform *t=&transforms[i];
+        if (!rw_finite_game_value(t->x) || !rw_finite_game_value(t->y) || !rw_finite_game_value(t->height) ||
+            !rw_finite_game_value(t->idle_dir) || !rw_finite_game_value(t->idle_dir_reversing) ||
+            !isfinite(t->blend_duration_ms) || t->blend_duration_ms < 0 ||
+            t->rotate_with_parent > 1 || t->lock_rotation > 1) return RW_INVALID;
+    }
+    size_t bytes=(size_t)count*sizeof(*transforms);
+    rw_attachment_transform *copy=malloc(bytes);
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy,transforms,bytes);
+    free(e->attachment_transforms);
+    e->attachment_transforms=copy;
+    return RW_OK;
+}
+
+int32_t rw_world_set_height(rw_world *w, uint32_t id, float height) {
+    if (!w || !rw_finite_game_value(height)) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    w->current.entries[slot].height=height;
+    return RW_OK;
+}
+
+int32_t rw_world_get_height(const rw_world *w, uint32_t id, float *height) {
+    if (!w || !height) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    *height=w->current.entries[slot].height;
+    return RW_OK;
+}
+
+static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, int32_t time_ms) {
+    if (!parent->attachment_transforms || !parent->attachment.stored_slot_count || parent->health.dead)
+        return RW_OK;
+    const rw_motion *p=&parent->unit.motion;
+    float rotation=p->heading-parent->attachment.parent_heading;
+    parent->attachment.parent_heading=p->heading;
+    float cosine=rw_cos_deg(p->heading), sine=rw_sin_deg(p->heading);
+    /* 槽按末尾优先；嵌套父何时更新由世界创建顺序决定，不能改为拓扑遍历。 */
+    for (uint32_t i=parent->attachment.stored_slot_count; i; --i) {
+        uint32_t id=parent->attachments[i-1].unit_id;
+        if (!id) continue;
+        rw_world_entry *child=&w->pending.entries[find_slot(w,id)];
+        const rw_attachment_transform *t=&parent->attachment_transforms[i-1];
+        rw_motion *m=&child->unit.motion;
+        float x=cosine*t->y-sine*t->x;
+        float y=sine*t->y+cosine*t->x;
+        x=x+p->x; y=y+p->y;
+        float height=parent->height+t->height;
+        int32_t start=child->attachment.attached_ms;
+        /* 原版时限含两端且 int 加法可回绕，混合系数不乘帧步长。 */
+        if (start >= 0 && add_java_int(start,rw_java_int(t->blend_duration_ms)) >= time_ms && start <= time_ms) {
+            m->x+=(x-m->x)*0.05f; m->y+=(y-m->y)*0.05f;
+            child->height+=(height-child->height)*0.05f;
+        } else { m->x=x; m->y=y; child->height=height; }
+        if (child->footprint.kind != RW_FOOTPRINT_BUILDING) {
+            float turn=rotation;
+            int rotate=t->rotate_with_parent && rotation != 0.0f;
+            if (t->lock_rotation) {
+                float target=p->heading+(p->reversing ? t->idle_dir_reversing:t->idle_dir);
+                turn=rw_angle_delta(m->heading,target,360.0f);
+                rotate=(double)rw_abs(turn) > 0.01;
+            }
+            if (rotate) {
+                m->heading+=turn;
+                if (m->heading > 180.0f) m->heading-=360.0f;
+                if (m->heading < -180.0f) m->heading+=360.0f;
+            }
+        }
+        if (!rw_valid_motion(m) || !rw_finite_game_value(child->height)) return RW_INVALID;
+    }
+    return RW_OK;
+}
+
+int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
+    if (!w) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].attachment_transforms) return RW_NOT_FOUND;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    begin_step(w);
+    int32_t result=update_attachments_pending(w,&w->pending.entries[slot],w->config.time_ms);
+    if (result == RW_OK) commit_step(w,w->config.time_ms,w->config.tick);
+    return result;
 }
 
 int32_t rw_world_attach(rw_world *w, uint32_t parent_id, uint32_t child_id, uint32_t index) {
@@ -2142,7 +2244,12 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick) {
         u->motion.moved = 0;
         if (entry->terrain.ignore_time != 0.0f)
             entry->terrain.ignore_time = rw_approach_zero(entry->terrain.ignore_time, delta);
-        if ((u->flags & (RW_UNIT_DEAD | RW_UNIT_TRANSPORTED)) || !(u->flags & RW_UNIT_ACTIVE)) continue;
+        if (u->flags & RW_UNIT_DEAD) continue;
+        if ((u->flags & RW_UNIT_TRANSPORTED) || !(u->flags & RW_UNIT_ACTIVE)) {
+            int32_t result=update_attachments_pending(world,entry,world->frame->time_ms);
+            if (result != RW_OK) return result;
+            continue;
+        }
         int moving = entry->order_control && update_order(world,entry,delta);
         if (entry->incoming && entry->incoming->job->timing.readable) {
             entry->route = entry->incoming;
@@ -2184,6 +2291,8 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick) {
             u->flags &= ~(uint32_t)RW_UNIT_REFRESH_POSITION;
             u->motion.moved = 1;
         }
+        result=update_attachments_pending(world,entry,world->frame->time_ms);
+        if (result != RW_OK) return result;
     }
     return RW_OK;
 }

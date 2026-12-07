@@ -91,8 +91,10 @@ static void attachment_rollback(void) {
             {RW_EVENT_ATTACHMENT_REMOVED,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_SELF,1},
             {RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,2}};
         rw_event_state events={1,0,3};
+        rw_attachment_transform transforms[3]={{.y=10},{.height=5},{.blend_duration_ms=500}};
         for (uint32_t id=1;id<=6;++id) {
             REQUIRE(RW_OK == rw_world_configure_attachments(w,id,keep,3,1));
+            REQUIRE(RW_OK == rw_world_set_attachment_transforms(w,id,transforms,3));
             REQUIRE(RW_OK == rw_world_set_events(w,id,&events,listeners));
         }
         REQUIRE(RW_OK == rw_world_emit_event(w,root,RW_EVENT_NEW_MESSAGE,outer));
@@ -326,6 +328,26 @@ int main(void) {
     rw_world_destroy(w);
     REQUIRE(!live_allocations);
     puts("Building kill/damage preserve state, output, occupancy and quotas on allocation failure");
+    w=fixture(RW_DEATH_KEEP_WRECK,&leader);
+    uint32_t keep=1;
+    rw_attachment_transform transform={.height=15};
+    REQUIRE(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
+    REQUIRE(RW_OK == rw_world_set_attachment_transforms(w,1,&transform,1));
+    rw_world_entry saved=w->current.entries[0];
+    initial_live=live_allocations;
+    allocation_calls=0; fail_at=1;
+    transform.height=30;
+    REQUIRE(RW_ALLOCATION == rw_world_set_attachment_transforms(w,1,&transform,1));
+    fail_at=0;
+    REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)));
+    REQUIRE(15 == w->current.entries[0].attachment_transforms[0].height && live_allocations==initial_live);
+    REQUIRE(RW_OK == rw_world_attach(w,1,2,0));
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_OK == rw_world_update_attachments(w,1) && allocation_calls==0);
+    fail_at=0;
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    puts("Attachment transforms: replacement failure rolls back, updates allocate nothing, lifecycle releases definitions");
     attachment_rollback();
     event_rollback();
     return 0;

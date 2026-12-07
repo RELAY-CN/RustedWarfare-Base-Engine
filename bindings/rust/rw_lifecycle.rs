@@ -46,6 +46,15 @@ pub struct AttachmentState {
 #[derive(Default, Clone, Copy)]
 pub struct AttachmentSlot { pub unit_id: u32, pub keep_alive_when_parent_dies: u32 }
 
+/// 挂载槽的空间偏移、混合时限与朝向策略。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct AttachmentTransform {
+    pub x: f32, pub y: f32, pub height: f32, pub blend_duration_ms: f32,
+    pub idle_dir: f32, pub idle_dir_reversing: f32,
+    pub rotate_with_parent: u32, pub lock_rotation: u32,
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct EventListener {
@@ -81,6 +90,12 @@ unsafe extern "C" {
     pub fn rw_lifecycle_state_size() -> u32;
     pub fn rw_object_state_size() -> u32;
     pub fn rw_attachment_state_size() -> u32;
+    pub fn rw_attachment_transform_size() -> u32;
+    pub fn rw_world_set_attachment_transforms(world: *mut c_void, id: u32,
+        transforms: *const AttachmentTransform, count: u32) -> i32;
+    pub fn rw_world_update_attachments(world: *mut c_void, id: u32) -> i32;
+    pub fn rw_world_set_height(world: *mut c_void, id: u32, height: f32) -> i32;
+    pub fn rw_world_get_height(world: *const c_void, id: u32, height: *mut f32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;
     pub fn rw_world_attach(world: *mut c_void, parent_id: u32, child_id: u32, slot: u32) -> i32;

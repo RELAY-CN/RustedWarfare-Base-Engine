@@ -36,6 +36,13 @@ class AttachmentSlot(C.Structure):
     _fields_ = [("unit_id", C.c_uint32), ("keep_alive_when_parent_dies", C.c_uint32)]
 
 
+class AttachmentTransform(C.Structure):
+    """挂载槽的空间偏移、混合时限与朝向策略。"""
+    _fields_ = [(name, C.c_float) for name in
+                ("x", "y", "height", "blend_duration_ms", "idle_dir", "idle_dir_reversing")] + [
+                ("rotate_with_parent", C.c_uint32), ("lock_rotation", C.c_uint32)]
+
+
 class EventListener(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
 
@@ -52,6 +59,7 @@ def load(path):
     lib = load_combat(path)
     for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState),
                          ("rw_attachment_state_size", AttachmentState), ("rw_event_state_size", EventState),
+                         ("rw_attachment_transform_size", AttachmentTransform),
                          ("rw_event_listener_size", EventListener), ("rw_queued_event_size", QueuedEvent)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -72,6 +80,10 @@ def load(path):
         "attach": [C.c_uint32, C.c_uint32, C.c_uint32],
         "detach": [C.c_uint32],
         "get_attachments": [C.c_uint32, C.POINTER(AttachmentState), C.POINTER(AttachmentSlot), C.c_uint32],
+        "set_attachment_transforms": [C.c_uint32, C.POINTER(AttachmentTransform), C.c_uint32],
+        "update_attachments": [C.c_uint32],
+        "set_height": [C.c_uint32, C.c_float],
+        "get_height": [C.c_uint32, C.POINTER(C.c_float)],
         "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
         "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],
         "event_count": [],

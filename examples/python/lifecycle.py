@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
-from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot,
+from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
                           load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING)
 from rw_combat import HealthState, DamageResult, TargetState
@@ -65,7 +65,15 @@ try:
         assert lib.rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1) == 0
     keep = (C.c_uint32 * 1)(0)
     assert lib.rw_world_configure_attachments(world, 3, keep, 1, 1) == 0
+    transforms = (AttachmentTransform * 1)(AttachmentTransform(height=10))
+    assert lib.rw_world_set_attachment_transforms(world, 3, transforms, 1) == 0
+    assert lib.rw_world_set_height(world, 3, 5) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
+    assert lib.rw_world_update_attachments(world, 3) == 0
+    height = C.c_float()
+    assert lib.rw_world_get_height(world, 4, C.byref(height)) == 0 and height.value == 15
+    assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0
+    assert (state.unit.motion.x, state.unit.motion.y) == (unit.motion.x, unit.motion.y)
     attachment, slots = AttachmentState(), (AttachmentSlot * 1)()
     assert lib.rw_world_get_attachments(world, 4, C.byref(attachment), None, 0) == 0
     assert attachment.parent_id == 3 and attachment.attached_ms == -1

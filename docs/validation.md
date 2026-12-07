@@ -407,4 +407,26 @@ MSVC Release
 
 实际 HPS 1v1 游戏线程运行 `LocalAttachmentProbe` 的事件模式，正常创建 `modularSpider` 及六个子单位，执行真实消息、解绑、子死亡和父死亡入口，采样 **19 个快照、11,643 个状态字**，Gradle/JUnit 退出 0；宿主状态、事件队列、对象和投射物均恢复。事件输出回放到当前 C DLL 后零差异（`.local/hps-events-replay.json`）。私有宿主探针和原始输出只保留在 `.local`。
 
-自定义事件动作的支持范围目前是 ABI 暴露的能量增量和无载荷自身/事件源消息；货舱、挂载逐帧变换、完整类型副作用及整局验收仍待推进。
+自定义事件动作的支持范围目前是 ABI 暴露的能量增量和无载荷自身/事件源消息；货舱、完整类型副作用及整局验收仍待推进。
+
+## 挂载空间变换与真实宿主（2026-12-07）
+
+`--attachment-transforms --scenes 96 --seed 115` 调用真实挂载组件，覆盖两层嵌套、槽中空洞、正负及回绕时间、混合窗口两端、父角差、锁定旋转、倒车和父更新顺序。最新 Clang 构建在桌面、HPS 随包运行库和 APK 字节码上各比较 **1,344 个快照、348,096 个状态字，零差异**。桌面与 HPS 随包 JAR 的 SHA-256 相同，属于两个来源的同版库验证；APK 在 JVM 上执行，未覆盖 Android ART。
+
+```sh
+python tools/build.py --test --build-dir build-current
+python tools/run_examples.py --build-dir build-current
+python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --asm-jar C:/LIbs/asm.jar --apk-jar .local/reference/apk.jar --library build-current/rw_engine.dll --attachment-transforms --scenes 96 --output .local/attachment-transform-verified
+```
+
+C 契约测试覆盖零步长混合、窗口切换、普通非移动单位旋转、建筑不旋转、空间变换中途越界及帧末事件失败的完整回滚；父方向历史、子位置、高度和时钟均参与断言。新增分配测试验证替换配置失败保留旧值、更新无分配及生命周期释放定义，另通过 40 次挂载与 8 次事件分配失败注入。三语言共 15 个示例实际运行通过，新增空间接口的断言和既有 raw-bit 输出一致。
+
+真实 HPS 1v1 游戏线程正常创建 `modularSpider` 与六个子单位，保留真实槽配置，调用原版挂载组件并刷新探针的空间索引。测试断言父货舱为空、运输父与主攻击目标为空，采样位置、高度、方向、倒车及既有生命周期状态；六次空间更新后继续执行解绑和死亡流程。Gradle/JUnit 退出 0，宿主列表、事件、投射物、队伍计数和 ID 分配器恢复。**19 个快照、8,330 个状态字**回放到 C 库后零差异，报告位于 `.local/hps-attachment-transforms-replay.json`。
+
+参考夹具只选择空间行为，真实 HPS 槽仍启用绘制层、货舱补槽和父目标优先配置，但后两项在上述状态下没有触发。当前比较不覆盖非空货舱、非空父目标、建造进度传播、炮塔/腿状态或完整对局；参考核爆断言也不代表 C 已实现类型核爆。
+
+本次验证库 SHA-256：
+
+```text
+9c375f859e13bf020ef2e47bf3491c81d777d08244fc6c2f96ef6a5d368f7e62
+```

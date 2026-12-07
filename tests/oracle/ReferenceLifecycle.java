@@ -15,6 +15,7 @@ public final class ReferenceLifecycle {
     final Object unitType;
     boolean includeTargets;
     boolean includeAttachments;
+    boolean includeTransforms;
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
     final IdentityHashMap<Object,Integer> eventTypes=new IdentityHashMap<>();
@@ -57,6 +58,7 @@ public final class ReferenceLifecycle {
         world.create(config);
         objects.clear(); created.clear();
         includeTargets=false; includeAttachments=false; mapCells=0;
+        includeTransforms=false;
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
@@ -165,6 +167,28 @@ public final class ReferenceLifecycle {
             slots.add(slot);
         }
         includeAttachments=true;
+    }
+
+    void attachmentTransforms(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()); int count=in.nextInt();
+        List<?> slots=(List<?>)ReferenceUnits.get(ReferenceUnits.get(u,"x"),"aA");
+        if (count!=slots.size()) throw new IllegalArgumentException("Transform count mismatch");
+        for (Object slot:slots) {
+            int[] values=ReferenceUnits.read(in,8);
+            String[] fields={"c","d","e","G","f","g"};
+            for (int i=0;i<6;++i) ReferenceUnits.set(slot,fields[i],Float.intBitsToFloat(values[i]));
+            ReferenceUnits.set(slot,"r",values[6]!=0); ReferenceUnits.set(slot,"u",values[7]!=0);
+            // 此组夹具只选择空间变换；其余组件副作用分别验收。
+            for (String name:new String[]{"h","x","A","B","J","K","L","s"}) ReferenceUnits.set(slot,name,false);
+        }
+        includeTransforms=true;
+    }
+
+    void pose(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()); int[] values=ReferenceUnits.read(in,5);
+        String[] fields=ref.apk ? new String[]{"eq","er","es","ci"}:new String[]{"eo","ep","eq","cg"};
+        for (int i=0;i<4;++i) ReferenceUnits.set(u,fields[i],Float.intBitsToFloat(values[i]));
+        ReferenceUnits.set(u,ref.apk ? "ck":"ci",values[4]!=0);
     }
 
     Object eventKind(int kind) throws Exception {
@@ -317,6 +341,7 @@ public final class ReferenceLifecycle {
     }
 
     void dump(PrintWriter out) throws Exception {
+        if (includeTransforms) world.index.getClass().getMethod("a").invoke(world.index);
         ReferenceUnits.bits(out,world.time);
         ReferenceUnits.bits(out,world.units.size());
         for (Object u:world.units) ReferenceUnits.bits(out,world.id(u));
@@ -371,6 +396,10 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,ReferenceUnits.get(definitions.get(i),"v"));
             }
         }
+        if (includeTransforms) for (Object u:created) {
+            String[] fields=ref.apk ? new String[]{"eq","er","es","ci","ck"}:new String[]{"eo","ep","eq","cg","ci"};
+            for (String field:fields) ReferenceUnits.bits(out,ReferenceUnits.get(u,field));
+        }
         if (includeEvents) {
             for (Object u:created) {
                 boolean custom=customType.isInstance(u);
@@ -414,6 +443,14 @@ public final class ReferenceLifecycle {
                     case "add" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt());
                     case "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt(),true);
                     case "attachments" -> attachmentConfig(in);
+                    case "transforms" -> attachmentTransforms(in);
+                    case "pose" -> pose(in);
+                    case "updateAttachments" -> {
+                        Object parent=world.reference(in.nextInt()); time(in.nextInt());
+                        float delta=Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]);
+                        Class<?> component=Class.forName(ref.prefix+"game.units.custom.b.m");
+                        component.getMethod("b",customType,float.class).invoke(ReferenceUnits.field(component,"a").get(null),parent,delta);
+                    }
                     case "events" -> events(in);
                     case "emit" -> emit(in);
                     case "process" -> processEvents();

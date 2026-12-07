@@ -48,6 +48,23 @@ typedef struct rw_attachment_slot {
     uint32_t unit_id, keep_alive_when_parent_dies;
 } rw_attachment_slot;
 
+/* 类型槽的空间变换；平滑时限使用 Java float 到 int 语义。 */
+typedef struct rw_attachment_transform {
+    float x, y, height, blend_duration_ms, idle_dir, idle_dir_reversing;
+    uint32_t rotate_with_parent, lock_rotation;
+} rw_attachment_transform;
+
+RW_API uint32_t rw_attachment_transform_size(void);
+/* 为全部已定义槽装入空间变换；首次挂载前调用，count 必须等于槽数。 */
+RW_API int32_t rw_world_set_attachment_transforms(rw_world *world, uint32_t id,
+    const rw_attachment_transform *transforms, uint32_t count);
+/* 高度由世界唯一持有；初始为零，残骸也可读取。 */
+RW_API int32_t rw_world_set_height(rw_world *world, uint32_t id, float height);
+RW_API int32_t rw_world_get_height(const rw_world *world, uint32_t id, float *height);
+/* 按当前世界时间更新一个父单位的空间变换，失败整批回滚，不推进时钟或空间桶。
+ * step 在每个父单位的移动阶段之后自动调用；宿主使用 step 时不要再次调用。 */
+RW_API int32_t rw_world_update_attachments(rw_world *world, uint32_t parent_id);
+
 RW_API uint32_t rw_attachment_state_size(void);
 /* 装入类型的槽定义和解绑碰撞能力；首次挂载之后不能替换槽定义。 */
 RW_API int32_t rw_world_configure_attachments(rw_world *world, uint32_t id,

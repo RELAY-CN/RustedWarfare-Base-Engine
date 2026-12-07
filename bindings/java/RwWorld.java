@@ -30,6 +30,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout TEAM_UNIT_COUNTS=MemoryLayout.sequenceLayout(3,JAVA_INT);
     public static final MemoryLayout ATTACHMENT=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout ATTACHMENT_SLOT=MemoryLayout.sequenceLayout(2,JAVA_INT);
+    public static final MemoryLayout ATTACHMENT_TRANSFORM=MemoryLayout.sequenceLayout(8,JAVA_INT);
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
     public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
@@ -53,6 +54,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTargets,getTargets;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
+    private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
 
@@ -112,6 +114,7 @@ public final class RwWorld implements AutoCloseable {
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
+                (int)bind("rw_attachment_transform_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT_TRANSFORM.byteSize() ||
                 (int)bind("rw_event_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_STATE.byteSize() ||
                 (int)bind("rw_event_listener_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_LISTENER.byteSize() ||
                 (int)bind("rw_queued_event_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=QUEUED_EVENT.byteSize())
@@ -130,6 +133,10 @@ public final class RwWorld implements AutoCloseable {
             attach=bind("rw_world_attach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
             detach=bind("rw_world_detach",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             getAttachments=bind("rw_world_get_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            setAttachmentTransforms=bind("rw_world_set_attachment_transforms",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            updateAttachments=bind("rw_world_update_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
+            setHeight=bind("rw_world_set_height",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
+            getHeight=bind("rw_world_get_height",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             eventCount=bind("rw_world_event_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
@@ -265,6 +272,21 @@ public final class RwWorld implements AutoCloseable {
     }
     /** 处理全部延迟轮次；失败时 C 世界保留处理前状态。 */
     public void processEvents() throws Throwable { check((int)processEvents.invokeExact(handle())); }
+    /** 在首次挂载前装入全部槽的空间变换。 */
+    public void setAttachmentTransforms(int id,MemorySegment transforms) throws Throwable {
+        if (transforms.byteSize()%ATTACHMENT_TRANSFORM.byteSize()!=0) throw new IllegalArgumentException("Partial transform");
+        int count=Math.toIntExact(transforms.byteSize()/ATTACHMENT_TRANSFORM.byteSize());
+        RwCombat.sized(transforms,MemoryLayout.sequenceLayout(count,ATTACHMENT_TRANSFORM),false);
+        check((int)setAttachmentTransforms.invokeExact(handle(),id,transforms,count));
+    }
+    /** 按当前时钟更新一个父单位；step 已自动调用，不应重复执行。 */
+    public void updateAttachments(int id) throws Throwable { check((int)updateAttachments.invokeExact(handle(),id)); }
+    /** 设置世界持有的单位高度。 */
+    public void setHeight(int id,float height) throws Throwable { check((int)setHeight.invokeExact(handle(),id,height)); }
+    /** 读取单位高度，包括仍被引用的残骸。 */
+    public void getHeight(int id,MemorySegment height) throws Throwable {
+        check((int)getHeight.invokeExact(handle(),id,RwCombat.sized(height,JAVA_FLOAT,true)));
+    }
     public void setTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
         RwCombat.sized(state,RwCombat.TARGETS,false);
         long count=Integer.toUnsignedLong(state.get(JAVA_INT,8));
