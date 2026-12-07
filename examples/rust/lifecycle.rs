@@ -72,6 +72,7 @@ fn main() {
         assert_eq!(0, rw_world_set_attachment_transforms(world, 3, transforms.as_ptr(), 1));
         assert_eq!(0, rw_world_set_height(world, 3, 5.));
         assert_eq!(0, rw_world_set_attachment_targets(world, 3, [ONLY_PARENT_TARGET].as_ptr(), 1));
+        assert_eq!(0, rw_world_set_attachment_cargo(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
         assert_eq!(0, rw_world_set_transport_parent(world, 3, 0));
@@ -93,7 +94,15 @@ fn main() {
         assert_eq!(0, rw_world_get_attachments(world, 4, &mut attachment, std::ptr::null_mut(), 0));
         assert_eq!(3, attachment.parent_id); assert_eq!(-1, attachment.attached_ms);
         assert_eq!(0, rw_world_detach(world, 4));
-        assert_eq!(0, rw_world_attach(world, 3, 4, 0));
+        let mut cargo = [4];
+        let mut cargo_count = 0;
+        assert_eq!(0, rw_world_set_cargo(world, 3, cargo.as_ptr(), 1));
+        assert_eq!(0, rw_world_set_transport_parent(world, 4, 3));
+        assert_eq!(0, rw_world_update_attachments(world, 3));
+        assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
+        assert_eq!(1, cargo_count); assert_eq!([4], cargo);
+        assert_eq!(0, rw_world_get_transport_parent(world, 4, &mut carrier)); assert_eq!(0, carrier);
+        assert_eq!(0, rw_world_set_cargo(world, 3, std::ptr::null(), 0));
         assert_eq!(0, rw_world_kill(world, 3));
         assert_eq!(0, rw_world_get_attachments(world, 3, &mut attachment, slots.as_mut_ptr(), 1));
         assert_eq!(1, attachment.stored_slot_count); assert_eq!(0, slots[0].unit_id);

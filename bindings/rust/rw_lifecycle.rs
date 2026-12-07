@@ -10,6 +10,8 @@ pub const BUILDING: u32 = 4;
 pub const DESTROYED: u32 = 1;
 pub const ATTACHMENT_REMOVED: u32 = 2;
 pub const NEW_MESSAGE: u32 = 3;
+pub const TRANSPORT_UNLOADED_OR_REMOVED: u32 = 4;
+pub const LEFT_TRANSPORT: u32 = 5;
 pub const ADD_ENERGY: u32 = 1;
 pub const MESSAGE_NONE: u32 = 0;
 pub const MESSAGE_SELF: u32 = 1;
@@ -103,6 +105,10 @@ unsafe extern "C" {
     pub fn rw_world_get_height(world: *const c_void, id: u32, height: *mut f32) -> i32;
     pub fn rw_world_set_transport_parent(world: *mut c_void, id: u32, parent_id: u32) -> i32;
     pub fn rw_world_get_transport_parent(world: *const c_void, id: u32, parent_id: *mut u32) -> i32;
+    /// 复制有序货舱快照；不改变运输引用，不执行装卸动作。
+    pub fn rw_world_set_cargo(world: *mut c_void, id: u32, ids: *const u32, count: u32) -> i32;
+    pub fn rw_world_get_cargo(world: *const c_void, id: u32, count: *mut u32, ids: *mut u32, capacity: u32) -> i32;
+    pub fn rw_world_set_attachment_cargo(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;
     pub fn rw_world_attach(world: *mut c_void, parent_id: u32, child_id: u32, slot: u32) -> i32;

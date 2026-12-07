@@ -33,6 +33,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout ATTACHMENT_TRANSFORM=MemoryLayout.sequenceLayout(8,JAVA_INT);
     public static final int ONLY_PARENT_TARGET=1, INHERIT_TARGET_IF_EMPTY=2;
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
+    public static final int TRANSPORT_UNLOADED_OR_REMOVED=4, LEFT_TRANSPORT=5;
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
     public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout EVENT_LISTENER=MemoryLayout.structLayout(
@@ -58,6 +59,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
     private final MethodHandle setTransportParent,getTransportParent;
+    private final MethodHandle setCargo,getCargo,setAttachmentCargo;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
 
@@ -145,6 +147,9 @@ public final class RwWorld implements AutoCloseable {
             getTargetTimer=bind("rw_world_get_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setTransportParent=bind("rw_world_set_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             getTransportParent=bind("rw_world_get_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getCargo=bind("rw_world_get_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             eventCount=bind("rw_world_event_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
@@ -307,6 +312,27 @@ public final class RwWorld implements AutoCloseable {
     /** 读取已装入的运输父引用，未装入时返回 NOT_FOUND 错误。 */
     public void getTransportParent(int id,MemorySegment parentId) throws Throwable {
         check((int)getTransportParent.invokeExact(handle(),id,RwCombat.sized(parentId,JAVA_INT,true)));
+    }
+    /** 复制有序货舱快照，不改变运输引用或派发装卸事件。 */
+    public void setCargo(int id,MemorySegment ids) throws Throwable {
+        if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo ID");
+        int count=Math.toIntExact(ids.byteSize()/4);
+        if (count>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(count,JAVA_INT),false);
+        check((int)setCargo.invokeExact(handle(),id,ids,count));
+    }
+    /** 读取有序货舱；容量不足时 count 写入实际数量，随后抛出状态异常。 */
+    public void getCargo(int id,MemorySegment count,MemorySegment ids) throws Throwable {
+        if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo ID");
+        int capacity=Math.toIntExact(ids.byteSize()/4);
+        if (capacity>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(capacity,JAVA_INT),true);
+        check((int)getCargo.invokeExact(handle(),id,RwCombat.sized(count,JAVA_INT,true),ids,capacity));
+    }
+    /** 首次挂载前设置每槽是否从货舱自动补槽。 */
+    public void setAttachmentCargo(int id,MemorySegment enabled) throws Throwable {
+        if (enabled.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo slot flag");
+        int count=Math.toIntExact(enabled.byteSize()/4);
+        RwCombat.sized(enabled,MemoryLayout.sequenceLayout(count,JAVA_INT),false);
+        check((int)setAttachmentCargo.invokeExact(handle(),id,enabled,count));
     }
     /** 按当前时钟更新一个父单位；step 已自动调用，不应重复执行。 */
     public void updateAttachments(int id) throws Throwable { check((int)updateAttachments.invokeExact(handle(),id)); }

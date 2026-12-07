@@ -69,6 +69,7 @@ public final class Lifecycle {
                 transforms.set(JAVA_FLOAT,8,10);
                 world.setAttachmentTransforms(3,transforms); world.setHeight(3,5);
                 world.setAttachmentTargets(3,arena.allocateFrom(JAVA_INT,RwWorld.ONLY_PARENT_TARGET));
+                world.setAttachmentCargo(3,arena.allocateFrom(JAVA_INT,1));
                 world.setTargetTimer(4,9);
                 world.attach(3,4,0);
                 world.setTransportParent(3,0); world.setTransportParent(4,3);
@@ -88,7 +89,13 @@ public final class Lifecycle {
                 world.getAttachments(4,attachment,MemorySegment.NULL);
                 if (attachment.get(JAVA_INT,0)!=3 || attachment.get(JAVA_INT,8)!=-1)
                     throw new AssertionError("Attachment parent and timestamp");
-                world.detach(4); world.attach(3,4,0); world.kill(3);
+                world.detach(4);
+                var cargo=arena.allocateFrom(JAVA_INT,4); var cargoCount=arena.allocate(JAVA_INT);
+                world.setCargo(3,cargo); world.setTransportParent(4,3); world.updateAttachments(3);
+                world.getCargo(3,cargoCount,cargo); world.getTransportParent(4,carrier);
+                if (cargoCount.get(JAVA_INT,0)!=1 || cargo.get(JAVA_INT,0)!=4 || carrier.get(JAVA_INT,0)!=0)
+                    throw new AssertionError("Cargo attachment must keep membership and clear transport");
+                world.setCargo(3,MemorySegment.NULL); world.kill(3);
                 world.getAttachments(3,attachment,slots); world.getObject(4,state);
                 if (attachment.get(JAVA_INT,16)!=1 || slots.get(JAVA_INT,0)!=0 ||
                     state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=1 || life.get(JAVA_INT,16)!=1 ||

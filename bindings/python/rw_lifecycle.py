@@ -7,6 +7,7 @@ from rw_terrain import FormationState, MoveStatus, UnitPathState
 
 KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING = 1, 2, 4
 DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
+TRANSPORT_UNLOADED_OR_REMOVED, LEFT_TRANSPORT = 4, 5
 ADD_ENERGY = 1
 MESSAGE_NONE, MESSAGE_SELF, MESSAGE_EVENT_SOURCE = 0, 1, 2
 
@@ -90,6 +91,9 @@ def load(path):
         "get_height": [C.c_uint32, C.POINTER(C.c_float)],
         "set_transport_parent": [C.c_uint32, C.c_uint32],
         "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
+        "get_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.c_uint32],
+        "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
         "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],
         "event_count": [],

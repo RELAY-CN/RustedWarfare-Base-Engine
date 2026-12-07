@@ -539,6 +539,92 @@ static int attachment_transport(void) {
     return 0;
 }
 
+static int attachment_cargo(void) {
+    rw_world_config cfg={6,64,64,20,20,123,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=6; ++id) {
+        rw_unit_state u=world_unit(id);
+        if (id==6) u.flags=0;
+        if (id==5) u.flags|=RW_UNIT_TRANSPORTED;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    uint32_t keep[]={1,1,1}, enabled[]={1,0,1}, count=99, cargo[]={6,4,3,2,4}, output[5]={99};
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,NULL,0) && count==0);
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,3,1));
+    CHECK(RW_INVALID == rw_world_attach(w,1,5,1));
+    CHECK(RW_OK == rw_world_set_attachment_cargo(w,1,enabled,3));
+    CHECK(RW_INVALID == rw_world_set_attachment_cargo(w,1,enabled,2));
+    CHECK(RW_NOT_FOUND == rw_world_set_cargo(w,1,(uint32_t[]){99},1));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,cargo,5));
+    CHECK(RW_CAPACITY == rw_world_get_cargo(w,1,&count,output,1) && count==5 && output[0]==99);
+    CHECK(RW_OK == rw_world_set_transport_parent(w,1,0));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,4,1));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,3,5));
+    /* 自动补槽按货舱顺序跳过非可下令单位，允许运输引用不同于挂载父。 */
+    CHECK(RW_OK == rw_world_step(w,0));
+    rw_attachment_state state;
+    rw_attachment_slot slots[3];
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,3));
+    CHECK(state.stored_slot_count==3 && slots[0].unit_id==4 && slots[1].unit_id==0 && slots[2].unit_id==3);
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,output,5) && count==5 && !memcmp(cargo,output,sizeof(cargo)));
+    uint32_t carrier=99;
+    CHECK(RW_OK == rw_world_get_transport_parent(w,4,&carrier) && carrier==0);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,3,&carrier) && carrier==0);
+    rw_event_listener listeners[]={
+        {RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,0,0,0,0},
+        {RW_EVENT_LEFT_TRANSPORT,0,0,0,0},
+        {RW_EVENT_ATTACHMENT_REMOVED,0,0,0,0}};
+    rw_event_state events={1,0,3};
+    CHECK(RW_OK == rw_world_set_events(w,1,&events,listeners));
+    CHECK(RW_OK == rw_world_set_events(w,4,&events,listeners));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,4,5));
+    CHECK(RW_OK == rw_world_detach(w,4));
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,output,5) && count==4);
+    CHECK(output[0]==6 && output[1]==3 && output[2]==2 && output[3]==4);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,4,&carrier) && carrier==5);
+    CHECK(3 == rw_world_event_count(w));
+    rw_queued_event event;
+    CHECK(RW_OK == rw_world_event_at(w,0,&event) && event.receiver_id==1 && event.source_id==4 && event.listener.event==4);
+    CHECK(RW_OK == rw_world_event_at(w,1,&event) && event.receiver_id==4 && event.source_id==1 && event.listener.event==5);
+    CHECK(RW_OK == rw_world_event_at(w,2,&event) && event.receiver_id==1 && event.source_id==1 && event.listener.event==2);
+    CHECK(RW_OK == rw_world_process_events(w));
+    /* 补槽完成后帧末错误必须撤销槽数组、子引用及时间；重试从同一货物开始。 */
+    rw_event_listener bad={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,0,FLT_MAX};
+    events=(rw_event_state){2,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&events,&bad));
+    CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+    CHECK(RW_INVALID == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,3) && slots[0].unit_id==0);
+    CHECK(RW_OK == rw_world_get_attachments(w,2,&state,NULL,0) && state.parent_id==0 && state.attached_ms==-9999);
+    events.energy=0;
+    CHECK(RW_OK == rw_world_set_events(w,1,&events,&bad));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_attachments(w,1,&state,slots,3) && slots[0].unit_id==2);
+    /* 显式挂载允许已装入的真实运输引用，但不承担自动补槽的清空动作。 */
+    CHECK(RW_OK == rw_world_attach(w,1,4,1));
+    CHECK(RW_OK == rw_world_get_transport_parent(w,4,&carrier) && carrier==5);
+    /* 独占货舱引用保活已移除对象；清空后允许下一次容量回收释放。 */
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){6},1));
+    CHECK(RW_OK == rw_world_remove(w,6));
+    rw_unit_state unit=world_unit(7);
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_add(w,&unit));
+    CHECK(RW_OK == rw_world_get_object(w,6,&object));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,NULL,0));
+    for (uint32_t id=8; id<=14; ++id) {
+        CHECK(RW_OK == rw_world_remove(w,id-1));
+        unit.id=id;
+        CHECK(RW_OK == rw_world_add(w,&unit));
+    }
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,6,&object));
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_lifecycle(void) {
     rw_world_config cfg={6,64,64,20,20,-17,0};
     rw_world *w=NULL;
@@ -855,6 +941,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
+    CHECK(!attachment_cargo());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

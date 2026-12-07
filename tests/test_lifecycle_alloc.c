@@ -106,14 +106,18 @@ static void attachment_rollback(void) {
         REQUIRE(RW_OK == rw_world_attach(w,root,nested,2));
         REQUIRE(RW_OK == rw_world_attach(w,nested,leaf,2));
         REQUIRE(RW_OK == rw_world_attach(w,root,survivor,0));
+        REQUIRE(RW_OK == rw_world_set_cargo(w,outer,&root,1));
+        REQUIRE(RW_OK == rw_world_set_cargo(w,root,(uint32_t[]){nested,survivor},2));
+        REQUIRE(RW_OK == rw_world_set_cargo(w,nested,&leaf,1));
         rw_world_entry before[6];
         rw_attachment_slot slots[6][3];
-        uint32_t targets[6][3],order[6];
+        uint32_t targets[6][3],order[6],cargo[6][2];
         memcpy(before,w->current.entries,sizeof(before));
         memcpy(order,w->order,sizeof(order));
         for (unsigned i=0;i<6;++i) {
             memcpy(slots[i],before[i].attachments,sizeof(slots[i]));
             memcpy(targets[i],before[i].turret_targets,sizeof(targets[i]));
+            if (before[i].cargo_count) memcpy(cargo[i],before[i].cargo,before[i].cargo_count*sizeof(uint32_t));
         }
         size_t live=live_allocations;
         uint64_t group=w->last_group;
@@ -133,6 +137,8 @@ static void attachment_rollback(void) {
             for (unsigned i=0;i<6;++i) {
                 REQUIRE(!memcmp(slots[i],w->current.entries[i].attachments,sizeof(slots[i])));
                 REQUIRE(!memcmp(targets[i],w->current.entries[i].turret_targets,sizeof(targets[i])));
+                if (before[i].cargo_count)
+                    REQUIRE(!memcmp(cargo[i],w->current.entries[i].cargo,before[i].cargo_count*sizeof(uint32_t)));
             }
             REQUIRE(RW_OK == attachment_operation(w,mode,root,&damage));
         } else REQUIRE(RW_OK == result);
@@ -150,6 +156,59 @@ static void attachment_rollback(void) {
     }
     REQUIRE(failures>=10);
     printf("Attachment allocation rollback: %u injected failures, kill/damage/remove/detach, no retained allocations\n",failures);
+}
+
+static void cargo_rollback(void) {
+    unsigned failures=0;
+    for (unsigned mode=0; mode<4; ++mode) for (size_t nth=1;; ++nth) {
+        fail_at=0;
+        rw_world *w=NULL;
+        rw_world_config cfg={3,32,32,20,20,123,0};
+        REQUIRE(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=3; ++id) {
+            rw_unit_state u={.id=id,.mass=100,.radius=5,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+                .motion={.x=100,.y=100,.y_scale=1}};
+            rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+            REQUIRE(RW_OK == rw_world_add(w,&u));
+            REQUIRE(RW_OK == rw_world_set_health(w,id,&h));
+            REQUIRE(RW_OK == rw_world_enable_lifecycle(w,id,1,0));
+        }
+        uint32_t keep[]={1,1}, cargo[]={3,2}, flags[]={1,1};
+        REQUIRE(RW_OK == rw_world_configure_attachments(w,1,keep,2,1));
+        REQUIRE(RW_OK == rw_world_set_attachment_cargo(w,1,flags,2));
+        REQUIRE(RW_OK == rw_world_set_cargo(w,1,cargo,2));
+        REQUIRE(RW_OK == rw_world_set_transport_parent(w,2,1));
+        REQUIRE(RW_OK == rw_world_set_transport_parent(w,3,1));
+        rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,0,2};
+        rw_event_state events={1,0,1};
+        REQUIRE(RW_OK == rw_world_set_events(w,1,&events,&listener));
+        REQUIRE(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+        rw_world_entry before[3];
+        memcpy(before,w->current.entries,sizeof(before));
+        rw_attachment_slot slots[2];
+        memcpy(slots,before[0].attachments,sizeof(slots));
+        rw_queued_event queued=w->current.events[0];
+        size_t live=live_allocations;
+        allocation_calls=0; fail_at=nth;
+        int32_t result=mode==0 ? rw_world_set_cargo(w,1,cargo,1) :
+            mode==1 ? rw_world_set_attachment_cargo(w,1,flags,2) :
+            mode==2 ? rw_world_update_attachments(w,1) : rw_world_step(w,1);
+        fail_at=0;
+        if (result==RW_ALLOCATION) {
+            ++failures;
+            REQUIRE(live==live_allocations && !memcmp(before,w->current.entries,sizeof(before)));
+            REQUIRE(!memcmp(cargo,w->current.entries[0].cargo,sizeof(cargo)));
+            REQUIRE(!memcmp(slots,w->current.entries[0].attachments,sizeof(slots)));
+            REQUIRE(!memcmp(&queued,w->current.events,sizeof(queued)));
+            REQUIRE(w->config.time_ms==123 && w->config.tick==0 && w->current.event_count==1);
+            REQUIRE(RW_OK == rw_world_step(w,1));
+        } else REQUIRE(RW_OK == result);
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (result==RW_OK) break;
+    }
+    REQUIRE(failures>=5);
+    printf("Cargo allocation rollback: %u injected failures, set/rules/update/step, no retained allocations\n",failures);
 }
 
 static int32_t event_operation(rw_world *w, unsigned mode) {
@@ -360,6 +419,7 @@ int main(void) {
     REQUIRE(!live_allocations);
     puts("Attachment transforms: replacement failure rolls back, updates allocate nothing, lifecycle releases definitions");
     attachment_rollback();
+    cargo_rollback();
     event_rollback();
     return 0;
 }

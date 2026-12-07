@@ -73,7 +73,15 @@ RW_API int32_t rw_world_get_height(const rw_world *world, uint32_t id, float *he
  * 首次装入之前 get 返回 RW_NOT_FOUND；挂载传播要求已有非空运输标志的子单位先装入真实引用。 */
 RW_API int32_t rw_world_set_transport_parent(rw_world *world, uint32_t id, uint32_t parent_id);
 RW_API int32_t rw_world_get_transport_parent(const rw_world *world, uint32_t id, uint32_t *parent_id);
-/* 按当前世界时间更新一个父单位已配置的空间、目标及运输传播，失败整批回滚，不推进时钟或空间桶。
+/* 复制有序货舱快照，不修改运输/挂载引用、不派发装卸事件；成员须为保留对象。
+ * get 容量不足只写 count；未装入时为空列表。重复成员按输入原序保留。 */
+RW_API int32_t rw_world_set_cargo(rw_world *world, uint32_t id, const uint32_t *ids, uint32_t count);
+RW_API int32_t rw_world_get_cargo(const rw_world *world, uint32_t id, uint32_t *count,
+    uint32_t *ids, uint32_t capacity);
+/* 首次挂载前装入各槽 addTransportedUnits（0/1），数量须等于定义槽数。 */
+RW_API int32_t rw_world_set_attachment_cargo(rw_world *world, uint32_t id,
+    const uint32_t *enabled, uint32_t count);
+/* 按当前世界时间执行货舱补槽及已配置的空间、目标和运输传播，失败整批回滚，不推进时钟或空间桶。
  * step 在每个父单位的移动阶段之后自动调用；宿主使用 step 时不要再次调用。 */
 RW_API int32_t rw_world_update_attachments(rw_world *world, uint32_t parent_id);
 
@@ -81,7 +89,8 @@ RW_API uint32_t rw_attachment_state_size(void);
 /* 装入类型的槽定义和解绑碰撞能力；首次挂载之后不能替换槽定义。 */
 RW_API int32_t rw_world_configure_attachments(rw_world *world, uint32_t id,
     const uint32_t *keep_alive_when_parent_dies, uint32_t slot_count, uint32_t collidable_on_detach);
-/* 双方须已启用生命周期且存活；拒绝占槽、重复挂载与循环关系。 */
+/* 双方须已启用生命周期且存活；拒绝占槽、重复挂载与循环关系。
+ * 允许并保留真实运输引用，只有裸 TRANSPORTED 标志的子单位须先装入引用。 */
 RW_API int32_t rw_world_attach(rw_world *world, uint32_t parent_id, uint32_t child_id, uint32_t slot);
 /* 解绑并按类型能力和当前死亡状态重算碰撞，不恢复挂载前的标志。 */
 RW_API int32_t rw_world_detach(rw_world *world, uint32_t child_id);
@@ -115,7 +124,9 @@ RW_API int32_t rw_world_remove_object(rw_world *world, uint32_t id);
 enum rw_unit_event {
     RW_EVENT_DESTROYED = 1,
     RW_EVENT_ATTACHMENT_REMOVED = 2,
-    RW_EVENT_NEW_MESSAGE = 3
+    RW_EVENT_NEW_MESSAGE = 3,
+    RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED = 4,
+    RW_EVENT_LEFT_TRANSPORT = 5
 };
 enum rw_event_action_flags { RW_EVENT_ADD_ENERGY = 1u << 0 };
 enum rw_message_target { RW_MESSAGE_NONE = 0, RW_MESSAGE_SELF = 1, RW_MESSAGE_EVENT_SOURCE = 2 };

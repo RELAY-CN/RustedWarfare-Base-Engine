@@ -26,6 +26,8 @@ typedef struct rw_world_entry {
     rw_attachment_slot *attachments;
     rw_attachment_transform *attachment_transforms;
     uint32_t *attachment_targets;
+    uint32_t *attachment_cargo;
+    uint32_t *cargo, cargo_count;
     uint32_t transport_parent_id, transport_configured;
     float height;
     rw_event_state events;
@@ -94,6 +96,8 @@ struct rw_world {
 static void begin_step(rw_world *w);
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick);
 static int32_t remove_active_object(rw_world *w, uint32_t slot);
+static int32_t detach_pending(rw_world *w, uint32_t slot);
+static void discard_event_changes(rw_world *w);
 
 static void link_job(rw_path_job **head, rw_path_job *job) {
     job->next = *head;
@@ -139,6 +143,11 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->attachment_transforms = NULL;
     free(entry->attachment_targets);
     entry->attachment_targets = NULL;
+    free(entry->attachment_cargo);
+    entry->attachment_cargo = NULL;
+    free(entry->cargo);
+    entry->cargo = NULL;
+    entry->cargo_count = 0;
     free(entry->listeners);
     entry->listeners = NULL;
 }
@@ -268,6 +277,7 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         mark_reference(w,e->targets.attack_target_id,&length);
         mark_reference(w,e->attachment.parent_id,&length);
         mark_reference(w,e->transport_parent_id,&length);
+        for (uint32_t j = 0; j < e->cargo_count; ++j) mark_reference(w,e->cargo[j],&length);
         for (uint32_t j = 0; j < e->attachment.stored_slot_count; ++j)
             mark_reference(w,e->attachments[j].unit_id,&length);
         /* 数组尾部超出实际炮塔数量的槽位仍是原版对象引用。 */
@@ -593,6 +603,8 @@ int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t 
     e->attachment_transforms = NULL;
     free(e->attachment_targets);
     e->attachment_targets = NULL;
+    free(e->attachment_cargo);
+    e->attachment_cargo = NULL;
     e->attachment.slot_count = count;
     e->attachment.collidable_on_detach = collidable;
     return RW_OK;
@@ -680,10 +692,109 @@ int32_t rw_world_get_transport_parent(const rw_world *w, uint32_t id, uint32_t *
     return RW_OK;
 }
 
+int32_t rw_world_set_cargo(rw_world *w, uint32_t id, const uint32_t *ids, uint32_t count) {
+    if (!w || count > INT32_MAX || (count && (!ids || SIZE_MAX/count < sizeof(*ids)))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    for (uint32_t i=0; i<count; ++i) if (find_slot(w,ids[i]) < 0) return RW_NOT_FOUND;
+    uint32_t *copy=count ? malloc((size_t)count*sizeof(*copy)) : NULL;
+    if (count && !copy) return RW_ALLOCATION;
+    if (count) memcpy(copy,ids,(size_t)count*sizeof(*copy));
+    rw_world_entry *e=&w->current.entries[slot];
+    free(e->cargo);
+    e->cargo=copy;
+    e->cargo_count=count;
+    return RW_OK;
+}
+
+int32_t rw_world_get_cargo(const rw_world *w, uint32_t id, uint32_t *count,
+                          uint32_t *ids, uint32_t capacity) {
+    if (!w || !count || (capacity && (!ids || SIZE_MAX/capacity < sizeof(*ids))) ||
+        rw_ranges_overlap(count,sizeof(*count),ids,(size_t)capacity*sizeof(*ids))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e=&w->current.entries[slot];
+    *count=e->cargo_count;
+    if (capacity < e->cargo_count) return RW_CAPACITY;
+    if (e->cargo_count) memcpy(ids,e->cargo,(size_t)e->cargo_count*sizeof(*ids));
+    return RW_OK;
+}
+
+int32_t rw_world_set_attachment_cargo(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
+    if (!w || !count || !enabled) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    rw_world_entry *e=&w->current.entries[slot];
+    if (!e->listed || e->health.dead || e->attachment.stored_slot_count ||
+        count != e->attachment.slot_count) return RW_INVALID;
+    for (uint32_t i=0; i<count; ++i) if (enabled[i]>1) return RW_INVALID;
+    uint32_t *copy=malloc((size_t)count*sizeof(*copy));
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy,enabled,(size_t)count*sizeof(*copy));
+    free(e->attachment_cargo);
+    e->attachment_cargo=copy;
+    return RW_OK;
+}
+
+static int32_t copy_attachment_slots(rw_world *w, rw_world_entry *parent) {
+    if (parent->attachments != w->current.entries[find_slot(w,parent->unit.id)].attachments) return RW_OK;
+    size_t bytes=(size_t)parent->attachment.slot_count*sizeof(*parent->attachments);
+    rw_attachment_slot *copy=malloc(bytes);
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy,parent->attachments,bytes);
+    parent->attachments=copy;
+    return RW_OK;
+}
+
+static void finish_attachment_changes(rw_world *w, int32_t result) {
+    /* 自动补槽、解绑与整帧共用写时复制；失败只释放新数组。 */
+    for (uint32_t i=0; i<w->used; ++i) {
+        rw_world_entry *old=&w->current.entries[i], *next=&w->pending.entries[i];
+        rw_world_entry *discard=result==RW_OK ? old:next;
+        if (old->attachments!=next->attachments) free(discard->attachments);
+        if (old->cargo!=next->cargo) free(discard->cargo);
+    }
+}
+
+static int attachment_cycle(const rw_world *w, const rw_world_bank *bank,
+                            const rw_world_entry *parent, uint32_t child_id) {
+    for (const rw_world_entry *ancestor=parent;;) {
+        if (ancestor->unit.id==child_id) return 1;
+        if (!ancestor->attachment.parent_id) return 0;
+        ancestor=&bank->entries[find_slot(w,ancestor->attachment.parent_id)];
+    }
+}
+
+static void attach_to_slot(rw_world_entry *parent, rw_world_entry *child, uint32_t index, int32_t time_ms) {
+    if (!parent->attachment.stored_slot_count) parent->attachment.parent_heading=parent->unit.motion.heading;
+    if (parent->attachment.stored_slot_count<=index) parent->attachment.stored_slot_count=index+1;
+    parent->attachments[index].unit_id=child->unit.id;
+    child->attachment.parent_id=parent->unit.id;
+    child->attachment.slot=(int32_t)index;
+    child->attachment.attached_ms=time_ms;
+    child->unit.flags=(child->unit.flags|RW_UNIT_ATTACHED)&~(uint32_t)RW_UNIT_COLLIDABLE;
+}
+
 static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, int32_t time_ms) {
-    if ((!parent->attachment_transforms && !parent->attachment_targets && !parent->transport_configured) ||
-        !parent->attachment.stored_slot_count || parent->health.dead)
+    if ((!parent->attachment_transforms && !parent->attachment_targets && !parent->transport_configured &&
+         !parent->attachment_cargo) || parent->health.dead)
         return RW_OK;
+    /* 补槽按定义正序，每个空槽都从有序货舱头部找；成功后货舱成员仍保留。 */
+    if (parent->attachment_cargo) for (uint32_t i=0; i<parent->attachment.slot_count; ++i) {
+        if (!parent->attachment_cargo[i] || parent->attachments[i].unit_id) continue;
+        for (uint32_t j=0; j<parent->cargo_count; ++j) {
+            rw_world_entry *child=&w->pending.entries[find_slot(w,parent->cargo[j])];
+            if (!(child->unit.flags&RW_UNIT_ORDERABLE) || child->attachment.parent_id || child==parent) continue;
+            if (!child->lifecycle_enabled) return RW_NOT_FOUND;
+            if (attachment_cycle(w,&w->pending,parent,child->unit.id)) return RW_INVALID;
+            int32_t result=copy_attachment_slots(w,parent);
+            if (result!=RW_OK) return result;
+            attach_to_slot(parent,child,i,time_ms);
+            set_transport_parent(child,0);
+            break;
+        }
+    }
+    if (!parent->attachment.stored_slot_count) return RW_OK;
     const rw_motion *p=&parent->unit.motion;
     float rotation=p->heading-parent->attachment.parent_heading;
     parent->attachment.parent_heading=p->heading;
@@ -693,6 +804,11 @@ static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, i
         uint32_t id=parent->attachments[i-1].unit_id;
         if (!id) continue;
         rw_world_entry *child=&w->pending.entries[find_slot(w,id)];
+        if (child->health.dead) {
+            int32_t result=detach_pending(w,(uint32_t)find_slot(w,id));
+            if (result!=RW_OK) return result;
+            continue;
+        }
         if (parent->transport_configured) {
             /* 旧裸标志不携带对象身份，要求宿主装入真实引用，不能把它猜成自身或挂载父。 */
             if (!child->transport_configured && (child->unit.flags & RW_UNIT_TRANSPORTED)) return RW_INVALID;
@@ -750,11 +866,14 @@ int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
     int32_t slot=find_slot(w,id);
     if (slot < 0 || (!w->current.entries[slot].attachment_transforms &&
                     !w->current.entries[slot].attachment_targets &&
+                    !w->current.entries[slot].attachment_cargo &&
                     !w->current.entries[slot].transport_configured)) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
     int32_t result=update_attachments_pending(w,&w->pending.entries[slot],w->config.time_ms);
+    finish_attachment_changes(w,result);
     if (result == RW_OK) commit_step(w,w->config.time_ms,w->config.tick);
+    else discard_event_changes(w);
     return result;
 }
 
@@ -767,19 +886,11 @@ int32_t rw_world_attach(rw_world *w, uint32_t parent_id, uint32_t child_id, uint
     if (!parent->listed || !child->listed || parent->health.dead || child->health.dead ||
         !(parent->unit.flags & RW_UNIT_ORDERABLE) || !(child->unit.flags & RW_UNIT_ORDERABLE) ||
         index >= parent->attachment.slot_count || parent->attachments[index].unit_id ||
-        child->attachment.parent_id || (child->unit.flags & RW_UNIT_TRANSPORTED)) return RW_INVALID;
+        child->attachment.parent_id ||
+        ((child->unit.flags & RW_UNIT_TRANSPORTED) && !child->transport_configured)) return RW_INVALID;
     /* 公共入口维护无环双向关系，级联可用世界预分配栈，避免深挂载耗尽 C 调用栈。 */
-    for (const rw_world_entry *ancestor = parent; ancestor->attachment.parent_id;) {
-        if (ancestor->attachment.parent_id == child_id) return RW_INVALID;
-        ancestor = &w->current.entries[find_slot(w,ancestor->attachment.parent_id)];
-    }
-    if (!parent->attachment.stored_slot_count) parent->attachment.parent_heading = parent->unit.motion.heading;
-    if (parent->attachment.stored_slot_count <= index) parent->attachment.stored_slot_count = index+1;
-    parent->attachments[index].unit_id = child_id;
-    child->attachment.parent_id = parent_id;
-    child->attachment.slot = (int32_t)index;
-    child->attachment.attached_ms = w->config.time_ms;
-    child->unit.flags = (child->unit.flags | RW_UNIT_ATTACHED) & ~(uint32_t)RW_UNIT_COLLIDABLE;
+    if (attachment_cycle(w,&w->current,parent,child_id)) return RW_INVALID;
+    attach_to_slot(parent,child,index,w->config.time_ms);
     return RW_OK;
 }
 
@@ -1434,7 +1545,7 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
 }
 
 static int valid_event(uint32_t event) {
-    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_NEW_MESSAGE;
+    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_LEFT_TRANSPORT;
 }
 
 int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
@@ -1584,12 +1695,22 @@ static int32_t detach_pending(rw_world *w, uint32_t slot) {
     if (!child->attachment.parent_id) return RW_OK;
     int32_t parent_slot = find_slot(w,child->attachment.parent_id);
     rw_world_entry *parent = &w->pending.entries[parent_slot];
-    if (parent->attachments == w->current.entries[parent_slot].attachments) {
-        size_t bytes = (size_t)parent->attachment.slot_count*sizeof(*parent->attachments);
-        rw_attachment_slot *copy = malloc(bytes);
-        if (!copy) return RW_ALLOCATION;
-        memcpy(copy,parent->attachments,bytes);
-        parent->attachments = copy;
+    int32_t result=copy_attachment_slots(w,parent);
+    if (result!=RW_OK) return result;
+    for (uint32_t i=0; i<parent->cargo_count; ++i) if (parent->cargo[i]==child->unit.id) {
+        if (parent->cargo==w->current.entries[parent_slot].cargo) {
+            size_t bytes=(size_t)parent->cargo_count*sizeof(*parent->cargo);
+            uint32_t *copy=malloc(bytes);
+            if (!copy) return RW_ALLOCATION;
+            memcpy(copy,parent->cargo,bytes);
+            parent->cargo=copy;
+        }
+        --parent->cargo_count;
+        memmove(parent->cargo+i,parent->cargo+i+1,(size_t)(parent->cargo_count-i)*sizeof(*parent->cargo));
+        result=emit_event_pending(w,(uint32_t)parent_slot,RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,child->unit.id);
+        if (result==RW_OK) result=emit_event_pending(w,slot,RW_EVENT_LEFT_TRANSPORT,parent->unit.id);
+        if (result!=RW_OK) return result;
+        break;
     }
     parent->attachments[child->attachment.slot].unit_id = 0;
     child->attachment.parent_id = 0;
@@ -1698,12 +1819,12 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
 }
 
 static int32_t finish_lifecycle(rw_world *w, uint64_t last_group, int32_t result) {
+    finish_attachment_changes(w,result);
     /* 一个事务可能解绑外层父和杀死多级子：按整个写集回收，失败只释放新资源。 */
     for (uint32_t i = 0; i < w->used; ++i) {
         rw_world_entry *old = &w->current.entries[i], *next = &w->pending.entries[i];
         rw_world_entry *discard = result == RW_OK ? old : next;
         if (old->turret_targets != next->turret_targets) free(discard->turret_targets);
-        if (old->attachments != next->attachments) free(discard->attachments);
         if (old->orders != next->orders) free(discard->orders);
         if (old->route != next->route) free_route(discard->route);
         if (old->incoming != next->incoming) free_route(discard->incoming);
@@ -2426,6 +2547,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
         }
         release_unused(old,next);
     }
+    finish_attachment_changes(world,result);
     if (result != RW_OK) {
         discard_event_changes(world);
         memcpy(world->object_refresh_tick,frame.refresh_ticks,sizeof(frame.refresh_ticks));

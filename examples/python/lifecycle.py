@@ -69,6 +69,7 @@ try:
     assert lib.rw_world_set_attachment_transforms(world, 3, transforms, 1) == 0
     assert lib.rw_world_set_height(world, 3, 5) == 0
     assert lib.rw_world_set_attachment_targets(world, 3, (C.c_uint32 * 1)(1), 1) == 0
+    assert lib.rw_world_set_attachment_cargo(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
     assert lib.rw_world_set_transport_parent(world, 3, 0) == 0
@@ -86,7 +87,14 @@ try:
     assert lib.rw_world_get_attachments(world, 4, C.byref(attachment), None, 0) == 0
     assert attachment.parent_id == 3 and attachment.attached_ms == -1
     assert lib.rw_world_detach(world, 4) == 0
-    assert lib.rw_world_attach(world, 3, 4, 0) == 0
+    cargo, cargo_count = (C.c_uint32 * 1)(4), C.c_uint32()
+    assert lib.rw_world_set_cargo(world, 3, cargo, 1) == 0
+    assert lib.rw_world_set_transport_parent(world, 4, 3) == 0
+    assert lib.rw_world_update_attachments(world, 3) == 0
+    assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0
+    assert cargo_count.value == 1 and cargo[0] == 4
+    assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 0
+    assert lib.rw_world_set_cargo(world, 3, None, 0) == 0
     assert lib.rw_world_kill(world, 3) == 0
     assert lib.rw_world_get_attachments(world, 3, C.byref(attachment), slots, 1) == 0
     assert attachment.stored_slot_count == 1 and not slots[0].unit_id
