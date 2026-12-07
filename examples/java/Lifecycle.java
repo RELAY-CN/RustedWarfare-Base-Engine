@@ -68,6 +68,8 @@ public final class Lifecycle {
                 var transforms=arena.allocate(RwWorld.ATTACHMENT_TRANSFORM);
                 transforms.set(JAVA_FLOAT,8,10);
                 world.setAttachmentTransforms(3,transforms); world.setHeight(3,5);
+                world.setAttachmentTargets(3,arena.allocateFrom(JAVA_INT,RwWorld.ONLY_PARENT_TARGET));
+                world.setTargetTimer(4,9);
                 world.attach(3,4,0);
                 world.updateAttachments(3);
                 var height=arena.allocate(JAVA_FLOAT); world.getHeight(4,height);
@@ -75,6 +77,8 @@ public final class Lifecycle {
                 if (height.get(JAVA_FLOAT,0)!=15 || RwWorld.word(state,RwWorld.X)!=RwWorld.word(unit,RwWorld.X) ||
                     RwWorld.word(state,RwWorld.Y)!=RwWorld.word(unit,RwWorld.Y))
                     throw new AssertionError("Attachment transform must update position and height");
+                world.getTargetTimer(4,height);
+                if (height.get(JAVA_FLOAT,0)!=5) throw new AssertionError("Parent target rule must reset timer");
                 var attachment=arena.allocate(RwWorld.ATTACHMENT);
                 var slots=arena.allocate(RwWorld.ATTACHMENT_SLOT);
                 world.getAttachments(4,attachment,MemorySegment.NULL);

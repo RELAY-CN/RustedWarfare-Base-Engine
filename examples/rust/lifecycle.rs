@@ -71,11 +71,15 @@ fn main() {
         let transforms = [AttachmentTransform { height: 10., ..Default::default() }];
         assert_eq!(0, rw_world_set_attachment_transforms(world, 3, transforms.as_ptr(), 1));
         assert_eq!(0, rw_world_set_height(world, 3, 5.));
+        assert_eq!(0, rw_world_set_attachment_targets(world, 3, [ONLY_PARENT_TARGET].as_ptr(), 1));
+        assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
         assert_eq!(0, rw_world_update_attachments(world, 3));
         let mut height = 0.;
         assert_eq!(0, rw_world_get_height(world, 4, &mut height));
         assert_eq!(15., height);
+        assert_eq!(0, rw_world_get_target_timer(world, 4, &mut height));
+        assert_eq!(5., height);
         assert_eq!(0, rw_world_get_object(world, 4, &mut state));
         assert_eq!((unit.motion.x, unit.motion.y), (state.unit.motion.x, state.unit.motion.y));
         let mut attachment = AttachmentState::default();

@@ -59,6 +59,9 @@ RW_API int32_t rw_world_set_targets(rw_world *world, uint32_t id, const rw_targe
 /* 容量不足只写出 state，返回 RW_CAPACITY；成功时复制全部已存储槽位。 */
 RW_API int32_t rw_world_get_targets(const rw_world *world, uint32_t id, rw_target_state *state,
                                     uint32_t *turret_target_ids, uint32_t capacity);
+/* 索敌计时由世界持有，初始为零；只装入/读取，尚不执行武器阶段的递减和索敌。 */
+RW_API int32_t rw_world_set_target_timer(rw_world *world, uint32_t id, float timer);
+RW_API int32_t rw_world_get_target_timer(const rw_world *world, uint32_t id, float *timer);
 
 #ifdef __cplusplus
 }

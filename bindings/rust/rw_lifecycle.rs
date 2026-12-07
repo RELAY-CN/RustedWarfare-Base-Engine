@@ -55,6 +55,9 @@ pub struct AttachmentTransform {
     pub rotate_with_parent: u32, pub lock_rotation: u32,
 }
 
+pub const ONLY_PARENT_TARGET: u32 = 1;
+pub const INHERIT_TARGET_IF_EMPTY: u32 = 2;
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct EventListener {
@@ -93,6 +96,8 @@ unsafe extern "C" {
     pub fn rw_attachment_transform_size() -> u32;
     pub fn rw_world_set_attachment_transforms(world: *mut c_void, id: u32,
         transforms: *const AttachmentTransform, count: u32) -> i32;
+    pub fn rw_world_set_attachment_targets(world: *mut c_void, id: u32,
+        flags: *const u32, count: u32) -> i32;
     pub fn rw_world_update_attachments(world: *mut c_void, id: u32) -> i32;
     pub fn rw_world_set_height(world: *mut c_void, id: u32, height: f32) -> i32;
     pub fn rw_world_get_height(world: *const c_void, id: u32, height: *mut f32) -> i32;

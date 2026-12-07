@@ -46,6 +46,8 @@ def load(path):
         "health_repair": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors)],
         "set_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32)],
         "get_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32), C.c_uint32],
+        "set_target_timer": [C.c_void_p, C.c_uint32, C.c_float],
+        "get_target_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

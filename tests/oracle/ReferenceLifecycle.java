@@ -16,6 +16,7 @@ public final class ReferenceLifecycle {
     boolean includeTargets;
     boolean includeAttachments;
     boolean includeTransforms;
+    boolean includeTargetTimers;
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
     final IdentityHashMap<Object,Integer> eventTypes=new IdentityHashMap<>();
@@ -59,6 +60,7 @@ public final class ReferenceLifecycle {
         objects.clear(); created.clear();
         includeTargets=false; includeAttachments=false; mapCells=0;
         includeTransforms=false;
+        includeTargetTimers=false;
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
@@ -182,6 +184,20 @@ public final class ReferenceLifecycle {
             for (String name:new String[]{"h","x","A","B","J","K","L","s"}) ReferenceUnits.set(slot,name,false);
         }
         includeTransforms=true;
+    }
+
+    void attachmentTargets(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()); int count=in.nextInt();
+        List<?> slots=(List<?>)ReferenceUnits.get(ReferenceUnits.get(u,"x"),"aA");
+        if (count!=slots.size()) throw new IllegalArgumentException("Target rule count mismatch");
+        for (Object slot:slots) {
+            int flags=in.nextInt();
+            ReferenceUnits.set(slot,"K",(flags&1)!=0);
+            ReferenceUnits.set(slot,"L",(flags&2)!=0);
+            // 优先父目标需完整武器资格判断，本组只执行强制覆盖与补空两条真实分支。
+            ReferenceUnits.set(slot,"J",false);
+        }
+        includeTargetTimers=true;
     }
 
     void pose(Scanner in) throws Exception {
@@ -400,6 +416,8 @@ public final class ReferenceLifecycle {
             String[] fields=ref.apk ? new String[]{"eq","er","es","ci","ck"}:new String[]{"eo","ep","eq","cg","ci"};
             for (String field:fields) ReferenceUnits.bits(out,ReferenceUnits.get(u,field));
         }
+        if (includeTargetTimers) for (Object u:created)
+            ReferenceUnits.bits(out,worldValue(u,ref.apk ? "U":"S"));
         if (includeEvents) {
             for (Object u:created) {
                 boolean custom=customType.isInstance(u);
@@ -444,6 +462,12 @@ public final class ReferenceLifecycle {
                     case "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt(),true);
                     case "attachments" -> attachmentConfig(in);
                     case "transforms" -> attachmentTransforms(in);
+                    case "attachmentTargets" -> attachmentTargets(in);
+                    case "targetTimer" -> {
+                        Object u=world.reference(in.nextInt());
+                        world.set(u,ref.apk ? "U":"S",Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
+                        includeTargetTimers=true;
+                    }
                     case "pose" -> pose(in);
                     case "updateAttachments" -> {
                         Object parent=world.reference(in.nextInt()); time(in.nextInt());

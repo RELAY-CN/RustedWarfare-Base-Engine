@@ -95,6 +95,8 @@ static void attachment_rollback(void) {
         for (uint32_t id=1;id<=6;++id) {
             REQUIRE(RW_OK == rw_world_configure_attachments(w,id,keep,3,1));
             REQUIRE(RW_OK == rw_world_set_attachment_transforms(w,id,transforms,3));
+            uint32_t target_rules[]={1,2,3};
+            REQUIRE(RW_OK == rw_world_set_attachment_targets(w,id,target_rules,3));
             REQUIRE(RW_OK == rw_world_set_events(w,id,&events,listeners));
         }
         REQUIRE(RW_OK == rw_world_emit_event(w,root,RW_EVENT_NEW_MESSAGE,outer));
@@ -341,6 +343,15 @@ int main(void) {
     fail_at=0;
     REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)));
     REQUIRE(15 == w->current.entries[0].attachment_transforms[0].height && live_allocations==initial_live);
+    uint32_t target_rule=RW_ATTACHMENT_ONLY_PARENT_TARGET;
+    REQUIRE(RW_OK == rw_world_set_attachment_targets(w,1,&target_rule,1));
+    saved=w->current.entries[0]; initial_live=live_allocations;
+    allocation_calls=0; fail_at=1;
+    target_rule=RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY;
+    REQUIRE(RW_ALLOCATION == rw_world_set_attachment_targets(w,1,&target_rule,1));
+    fail_at=0;
+    REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)) && live_allocations==initial_live);
+    REQUIRE(RW_ATTACHMENT_ONLY_PARENT_TARGET == w->current.entries[0].attachment_targets[0]);
     REQUIRE(RW_OK == rw_world_attach(w,1,2,0));
     allocation_calls=0; fail_at=1;
     REQUIRE(RW_OK == rw_world_update_attachments(w,1) && allocation_calls==0);

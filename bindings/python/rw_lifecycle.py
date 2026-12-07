@@ -43,6 +43,9 @@ class AttachmentTransform(C.Structure):
                 ("rotate_with_parent", C.c_uint32), ("lock_rotation", C.c_uint32)]
 
 
+ONLY_PARENT_TARGET, INHERIT_TARGET_IF_EMPTY = 1, 2
+
+
 class EventListener(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
 
@@ -81,6 +84,7 @@ def load(path):
         "detach": [C.c_uint32],
         "get_attachments": [C.c_uint32, C.POINTER(AttachmentState), C.POINTER(AttachmentSlot), C.c_uint32],
         "set_attachment_transforms": [C.c_uint32, C.POINTER(AttachmentTransform), C.c_uint32],
+        "set_attachment_targets": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "update_attachments": [C.c_uint32],
         "set_height": [C.c_uint32, C.c_float],
         "get_height": [C.c_uint32, C.POINTER(C.c_float)],

@@ -58,10 +58,18 @@ RW_API uint32_t rw_attachment_transform_size(void);
 /* 为全部已定义槽装入空间变换；首次挂载前调用，count 必须等于槽数。 */
 RW_API int32_t rw_world_set_attachment_transforms(rw_world *world, uint32_t id,
     const rw_attachment_transform *transforms, uint32_t count);
+/* 只描述挂载阶段的赋值规则，不替代武器阶段的目标资格与射程判断。 */
+enum rw_attachment_target_flags {
+    RW_ATTACHMENT_ONLY_PARENT_TARGET = 1u << 0,
+    RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY = 1u << 1
+};
+/* 首次挂载前复制全部槽的目标规则；数量必须非零且等于定义槽数。 */
+RW_API int32_t rw_world_set_attachment_targets(rw_world *world, uint32_t id,
+    const uint32_t *flags, uint32_t count);
 /* 高度由世界唯一持有；初始为零，残骸也可读取。 */
 RW_API int32_t rw_world_set_height(rw_world *world, uint32_t id, float height);
 RW_API int32_t rw_world_get_height(const rw_world *world, uint32_t id, float *height);
-/* 按当前世界时间更新一个父单位的空间变换，失败整批回滚，不推进时钟或空间桶。
+/* 按当前世界时间更新一个父单位已配置的空间与目标规则，失败整批回滚，不推进时钟或空间桶。
  * step 在每个父单位的移动阶段之后自动调用；宿主使用 step 时不要再次调用。 */
 RW_API int32_t rw_world_update_attachments(rw_world *world, uint32_t parent_id);
 

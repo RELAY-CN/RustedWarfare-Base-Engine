@@ -430,3 +430,21 @@ C 契约测试覆盖零步长混合、窗口切换、普通非移动单位旋转
 ```text
 9c375f859e13bf020ef2e47bf3491c81d777d08244fc6c2f96ef6a5d368f7e62
 ```
+
+## 挂载目标赋值与真实宿主（2026-12-07）
+
+`--attachment-targets --scenes 96 --seed 115` 在空间场景中调用原版 K/L 分支，比较四种规则组合、父子空/非空目标、自引用、嵌套顺序及索敌计时。最终 Clang 构建对桌面、HPS 随包运行库、APK 字节码各比较 **1,344 个快照、353,472 个状态字，零差异**，报告位于 `.local/attachment-targets-final/report.json`。桌面与随包 HPS JAR 相同；APK 仍在 JVM 执行，未覆盖 ART。
+
+```sh
+python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --asm-jar C:/LIbs/asm.jar --apk-jar .local/reference/apk.jar --library build-current/rw_engine.dll --attachment-targets --scenes 96 --output .local/attachment-targets-final
+```
+
+真实 HPS 1v1 游戏线程正常创建 `modularSpider` 及六个子单位，将真实槽的 K/L 标志依次设为 `0/1/2/3/0/0`，临时关闭 J，保留真实炮塔配置和类型方法。六次组件调用覆盖目标复制/清空/保留、负零与负计时，并继续执行子移除、子死亡和父死亡。**19 个快照、8,463 个状态字**回放到当前 C 库后零差异。JUnit 1 项、0 failures/errors，Gradle 退出 0；探针断言宿主状态恢复，以及六个槽的原 K/L/J 定义恢复。报告位于 `.local/hps-attachment-targets-replay.json`。
+
+`python tools/build.py --test --build-dir build-current` 和 `python tools/run_examples.py --build-dir build-current` 退出 0。C 测试覆盖只有目标配置时的更新、K 清空目标仍置计时 5、L 保留计时、成功整帧自动继承、帧末错误回滚、替换配置分配失败和无分配更新。40 个挂载与 8 个事件分配失败点通过；15 个三语言示例实际运行一致。独立只读审查核对双缓冲、配置所有权、引用回收和绑定，补齐了成功整帧断言及公开文档契约。
+
+当前实现只覆盖 K/L 的挂载赋值，不包括 J 的完整攻击资格、L 在武器阶段的豁免或索敌计时递减；真实 HPS 结果也限定在上述受控槽配置。完整生命周期和完整对局验收仍未完成。本次验证库 SHA-256：
+
+```text
+1de1d57e0334ac8aa7511742f6e629ff0bc881591e90ab83ab7a8d3c00bf3a5b
+```

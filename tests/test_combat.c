@@ -410,6 +410,70 @@ static int attachment_transform_boundaries(void) {
     return 0;
 }
 
+static int attachment_targets(void) {
+    rw_world_config cfg={4,64,64,20,20,-1,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=4; ++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    uint32_t keep[]={1,1}, rules[]={RW_ATTACHMENT_ONLY_PARENT_TARGET,RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY};
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,2,1));
+    CHECK(RW_INVALID == rw_world_set_attachment_targets(w,1,rules,1));
+    rules[0]=4;
+    CHECK(RW_INVALID == rw_world_set_attachment_targets(w,1,rules,2));
+    rules[0]=RW_ATTACHMENT_ONLY_PARENT_TARGET;
+    CHECK(RW_OK == rw_world_set_attachment_targets(w,1,rules,2));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(RW_OK == rw_world_attach(w,1,3,1));
+    CHECK(RW_INVALID == rw_world_set_attachment_targets(w,1,rules,2));
+    rw_target_state target={4,0,0}, state;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,NULL));
+    CHECK(RW_OK == rw_world_set_target_timer(w,3,7));
+    CHECK(RW_INVALID == rw_world_set_target_timer(w,3,NAN));
+    /* 未配置空间变换也能独立继承目标；空目标继承不能重置原索敌计时。 */
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    float timer;
+    CHECK(RW_OK == rw_world_get_targets(w,2,&state,NULL,0) && state.attack_target_id==4);
+    CHECK(RW_OK == rw_world_get_target_timer(w,2,&timer) && timer==5);
+    CHECK(RW_OK == rw_world_get_targets(w,3,&state,NULL,0) && state.attack_target_id==4);
+    CHECK(RW_OK == rw_world_get_target_timer(w,3,&timer) && timer==7);
+    target.attack_target_id=0;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,NULL));
+    CHECK(RW_OK == rw_world_set_target_timer(w,2,-0.0f));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_targets(w,2,&state,NULL,0) && !state.attack_target_id);
+    CHECK(RW_OK == rw_world_get_target_timer(w,2,&timer) && timer==5);
+    CHECK(RW_OK == rw_world_get_targets(w,3,&state,NULL,0) && state.attack_target_id==4);
+    CHECK(RW_OK == rw_world_get_target_timer(w,3,&timer) && timer==7);
+    /* 正常帧必须自动执行目标更新，且不额外递减武器阶段才维护的计时。 */
+    target.attack_target_id=4;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,NULL));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_targets(w,2,&state,NULL,0) && state.attack_target_id==4);
+    CHECK(RW_OK == rw_world_get_target_timer(w,2,&timer) && timer==5);
+    CHECK(RW_OK == rw_world_get_target_timer(w,3,&timer) && timer==7);
+    target.attack_target_id=0;
+    CHECK(RW_OK == rw_world_set_targets(w,2,&target,NULL));
+    /* 帧末失败不能提交更早的目标复制和计时重置。 */
+    target.attack_target_id=4;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,NULL));
+    CHECK(RW_OK == rw_world_set_target_timer(w,2,9));
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,FLT_MAX};
+    rw_event_state event={1,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&event,&listener));
+    CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+    CHECK(RW_INVALID == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_targets(w,2,&state,NULL,0) && !state.attack_target_id);
+    CHECK(RW_OK == rw_world_get_target_timer(w,2,&timer) && timer==9);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_lifecycle(void) {
     rw_world_config cfg={6,64,64,20,20,-17,0};
     rw_world *w=NULL;
@@ -725,7 +789,7 @@ int main(void) {
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
-    CHECK(!attachment_transforms() && !attachment_transform_boundaries());
+    CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

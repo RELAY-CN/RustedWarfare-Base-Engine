@@ -21,9 +21,11 @@ typedef struct rw_world_entry {
     rw_health_state health;
     rw_target_state targets;
     uint32_t *turret_targets;
+    float target_timer;
     rw_attachment_state attachment;
     rw_attachment_slot *attachments;
     rw_attachment_transform *attachment_transforms;
+    uint32_t *attachment_targets;
     float height;
     rw_event_state events;
     rw_event_listener *listeners;
@@ -134,6 +136,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->attachments = NULL;
     free(entry->attachment_transforms);
     entry->attachment_transforms = NULL;
+    free(entry->attachment_targets);
+    entry->attachment_targets = NULL;
     free(entry->listeners);
     entry->listeners = NULL;
 }
@@ -534,6 +538,22 @@ int32_t rw_world_get_targets(const rw_world *w, uint32_t id, rw_target_state *st
     return RW_OK;
 }
 
+int32_t rw_world_set_target_timer(rw_world *w, uint32_t id, float timer) {
+    if (!w || !rw_finite_game_value(timer)) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    w->current.entries[slot].target_timer=timer;
+    return RW_OK;
+}
+
+int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) {
+    if (!w || !timer) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    *timer=w->current.entries[slot].target_timer;
+    return RW_OK;
+}
+
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
     const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING;
     if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
@@ -567,6 +587,8 @@ int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t 
     e->attachments = copy;
     free(e->attachment_transforms);
     e->attachment_transforms = NULL;
+    free(e->attachment_targets);
+    e->attachment_targets = NULL;
     e->attachment.slot_count = count;
     e->attachment.collidable_on_detach = collidable;
     return RW_OK;
@@ -598,6 +620,23 @@ int32_t rw_world_set_attachment_transforms(rw_world *w, uint32_t id,
     return RW_OK;
 }
 
+int32_t rw_world_set_attachment_targets(rw_world *w, uint32_t id, const uint32_t *flags, uint32_t count) {
+    if (!w || !count || !flags) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
+    rw_world_entry *e=&w->current.entries[slot];
+    if (!e->listed || e->health.dead || e->attachment.stored_slot_count ||
+        count != e->attachment.slot_count) return RW_INVALID;
+    const uint32_t allowed=RW_ATTACHMENT_ONLY_PARENT_TARGET|RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY;
+    for (uint32_t i=0; i<count; ++i) if (flags[i] & ~allowed) return RW_INVALID;
+    uint32_t *copy=malloc((size_t)count*sizeof(*copy));
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy,flags,(size_t)count*sizeof(*copy));
+    free(e->attachment_targets);
+    e->attachment_targets=copy;
+    return RW_OK;
+}
+
 int32_t rw_world_set_height(rw_world *w, uint32_t id, float height) {
     if (!w || !rw_finite_game_value(height)) return RW_INVALID;
     int32_t slot=find_slot(w,id);
@@ -615,7 +654,8 @@ int32_t rw_world_get_height(const rw_world *w, uint32_t id, float *height) {
 }
 
 static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, int32_t time_ms) {
-    if (!parent->attachment_transforms || !parent->attachment.stored_slot_count || parent->health.dead)
+    if ((!parent->attachment_transforms && !parent->attachment_targets) ||
+        !parent->attachment.stored_slot_count || parent->health.dead)
         return RW_OK;
     const rw_motion *p=&parent->unit.motion;
     float rotation=p->heading-parent->attachment.parent_heading;
@@ -626,33 +666,45 @@ static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, i
         uint32_t id=parent->attachments[i-1].unit_id;
         if (!id) continue;
         rw_world_entry *child=&w->pending.entries[find_slot(w,id)];
-        const rw_attachment_transform *t=&parent->attachment_transforms[i-1];
-        rw_motion *m=&child->unit.motion;
-        float x=cosine*t->y-sine*t->x;
-        float y=sine*t->y+cosine*t->x;
-        x=x+p->x; y=y+p->y;
-        float height=parent->height+t->height;
-        int32_t start=child->attachment.attached_ms;
-        /* 原版时限含两端且 int 加法可回绕，混合系数不乘帧步长。 */
-        if (start >= 0 && add_java_int(start,rw_java_int(t->blend_duration_ms)) >= time_ms && start <= time_ms) {
-            m->x+=(x-m->x)*0.05f; m->y+=(y-m->y)*0.05f;
-            child->height+=(height-child->height)*0.05f;
-        } else { m->x=x; m->y=y; child->height=height; }
-        if (child->footprint.kind != RW_FOOTPRINT_BUILDING) {
-            float turn=rotation;
-            int rotate=t->rotate_with_parent && rotation != 0.0f;
-            if (t->lock_rotation) {
-                float target=p->heading+(p->reversing ? t->idle_dir_reversing:t->idle_dir);
-                turn=rw_angle_delta(m->heading,target,360.0f);
-                rotate=(double)rw_abs(turn) > 0.01;
+        if (parent->attachment_transforms) {
+            const rw_attachment_transform *t=&parent->attachment_transforms[i-1];
+            rw_motion *m=&child->unit.motion;
+            float x=cosine*t->y-sine*t->x;
+            float y=sine*t->y+cosine*t->x;
+            x=x+p->x; y=y+p->y;
+            float height=parent->height+t->height;
+            int32_t start=child->attachment.attached_ms;
+            /* 原版时限含两端且 int 加法可回绕，混合系数不乘帧步长。 */
+            if (start >= 0 && add_java_int(start,rw_java_int(t->blend_duration_ms)) >= time_ms && start <= time_ms) {
+                m->x+=(x-m->x)*0.05f; m->y+=(y-m->y)*0.05f;
+                child->height+=(height-child->height)*0.05f;
+            } else { m->x=x; m->y=y; child->height=height; }
+            if (child->footprint.kind != RW_FOOTPRINT_BUILDING) {
+                float turn=rotation;
+                int rotate=t->rotate_with_parent && rotation != 0.0f;
+                if (t->lock_rotation) {
+                    float target=p->heading+(p->reversing ? t->idle_dir_reversing:t->idle_dir);
+                    turn=rw_angle_delta(m->heading,target,360.0f);
+                    rotate=(double)rw_abs(turn) > 0.01;
+                }
+                if (rotate) {
+                    m->heading+=turn;
+                    if (m->heading > 180.0f) m->heading-=360.0f;
+                    if (m->heading < -180.0f) m->heading+=360.0f;
+                }
             }
-            if (rotate) {
-                m->heading+=turn;
-                if (m->heading > 180.0f) m->heading-=360.0f;
-                if (m->heading < -180.0f) m->heading+=360.0f;
-            }
+            if (!rw_valid_motion(m) || !rw_finite_game_value(child->height)) return RW_INVALID;
         }
-        if (!rw_valid_motion(m) || !rw_finite_game_value(child->height)) return RW_INVALID;
+        if (parent->attachment_targets) {
+            uint32_t flags=parent->attachment_targets[i-1];
+            /* 原版先强制覆盖，再补空目标；只有强制覆盖将索敌计时置为 5，即使父目标为空。 */
+            if (flags & RW_ATTACHMENT_ONLY_PARENT_TARGET) {
+                child->targets.attack_target_id=parent->targets.attack_target_id;
+                child->target_timer=5.0f;
+            }
+            if ((flags & RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY) && !child->targets.attack_target_id)
+                child->targets.attack_target_id=parent->targets.attack_target_id;
+        }
     }
     return RW_OK;
 }
@@ -660,7 +712,8 @@ static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, i
 int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
     if (!w) return RW_INVALID;
     int32_t slot=find_slot(w,id);
-    if (slot < 0 || !w->current.entries[slot].attachment_transforms) return RW_NOT_FOUND;
+    if (slot < 0 || (!w->current.entries[slot].attachment_transforms &&
+                    !w->current.entries[slot].attachment_targets)) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
     int32_t result=update_attachments_pending(w,&w->pending.entries[slot],w->config.time_ms);

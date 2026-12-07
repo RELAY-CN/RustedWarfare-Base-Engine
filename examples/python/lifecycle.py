@@ -68,10 +68,13 @@ try:
     transforms = (AttachmentTransform * 1)(AttachmentTransform(height=10))
     assert lib.rw_world_set_attachment_transforms(world, 3, transforms, 1) == 0
     assert lib.rw_world_set_height(world, 3, 5) == 0
+    assert lib.rw_world_set_attachment_targets(world, 3, (C.c_uint32 * 1)(1), 1) == 0
+    assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
     assert lib.rw_world_update_attachments(world, 3) == 0
     height = C.c_float()
     assert lib.rw_world_get_height(world, 4, C.byref(height)) == 0 and height.value == 15
+    assert lib.rw_world_get_target_timer(world, 4, C.byref(height)) == 0 and height.value == 5
     assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0
     assert (state.unit.motion.x, state.unit.motion.y) == (unit.motion.x, unit.motion.y)
     attachment, slots = AttachmentState(), (AttachmentSlot * 1)()
