@@ -71,7 +71,12 @@ try:
     assert lib.rw_world_set_attachment_targets(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
+    assert lib.rw_world_set_transport_parent(world, 3, 0) == 0
+    assert lib.rw_world_set_transport_parent(world, 4, 3) == 0
     assert lib.rw_world_update_attachments(world, 3) == 0
+    carrier = C.c_uint32()
+    assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 3
+    assert lib.rw_world_set_transport_parent(world, 4, 0) == 0
     height = C.c_float()
     assert lib.rw_world_get_height(world, 4, C.byref(height)) == 0 and height.value == 15
     assert lib.rw_world_get_target_timer(world, 4, C.byref(height)) == 0 and height.value == 5

@@ -57,6 +57,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
+    private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
 
@@ -142,6 +143,8 @@ public final class RwWorld implements AutoCloseable {
             setAttachmentTargets=bind("rw_world_set_attachment_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setTargetTimer=bind("rw_world_set_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             getTargetTimer=bind("rw_world_get_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setTransportParent=bind("rw_world_set_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            getTransportParent=bind("rw_world_get_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             eventCount=bind("rw_world_event_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
@@ -296,6 +299,14 @@ public final class RwWorld implements AutoCloseable {
     /** 读取世界持有的索敌计时。 */
     public void getTargetTimer(int id,MemorySegment timer) throws Throwable {
         check((int)getTargetTimer.invokeExact(handle(),id,RwCombat.sized(timer,JAVA_FLOAT,true)));
+    }
+    /** 装入真实运输父引用，0 清空；不会改变货舱或挂载关系。 */
+    public void setTransportParent(int id,int parentId) throws Throwable {
+        check((int)setTransportParent.invokeExact(handle(),id,parentId));
+    }
+    /** 读取已装入的运输父引用，未装入时返回 NOT_FOUND 错误。 */
+    public void getTransportParent(int id,MemorySegment parentId) throws Throwable {
+        check((int)getTransportParent.invokeExact(handle(),id,RwCombat.sized(parentId,JAVA_INT,true)));
     }
     /** 按当前时钟更新一个父单位；step 已自动调用，不应重复执行。 */
     public void updateAttachments(int id) throws Throwable { check((int)updateAttachments.invokeExact(handle(),id)); }

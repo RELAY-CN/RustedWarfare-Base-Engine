@@ -448,3 +448,17 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 ```text
 1de1d57e0334ac8aa7511742f6e629ff0bc881591e90ab83ab7a8d3c00bf3a5b
 ```
+
+## 运输引用与挂载传播（2026-12-07）
+
+`--attachment-transport --scenes 96 --seed 115` 调用原版组件，组合运输引用、空间和 K/L 目标更新。覆盖父引用非空时补空而保留子原引用、父退出运输后清除其他引用但保留直接父引用、嵌套和更新顺序。桌面、HPS 随包运行库、APK 字节码各 **1,344 个快照、358,848 个状态字，零差异**。最终 DLL 重新回放同组参考输出后仍零差异，报告在 `.local/attachment-transport-full/` 和 `.local/attachment-transport-final-replay.json`。
+
+真实 HPS 1v1 游戏线程在原有七个探针对象上直接装入 `cN`，执行六次组件更新和后续死亡流程，保持货舱为空。JUnit 1 项、0 failures/errors，Gradle 增量运行 `BUILD SUCCESSFUL in 3m 21s`；宿主状态和六个共享槽规则恢复。C 回放 **19 个快照、8,596 个状态字，零差异**，见 `.local/hps-attachment-transport-replay.json`。这验证运输引用传播，不包含真实装载、卸载或货舱补槽。
+
+C 新测试首先因缺少两个运输 API 得到链接失败，实施后构建和全部契约/分配测试通过。新增断言包含仅运输配置的整帧更新、裸标志拒绝及单父部分更新回滚、帧末错误回滚、标志投影约束和独占运输引用的回收。15 个三语言示例通过；独立只读审查未发现实现缺陷，文档已同步接口条件。桌面与随包 HPS JAR 相同，APK 在 JVM 执行；未将本组验证扩展为完整对局声明。
+
+最终 DLL SHA-256：
+
+```text
+2cf636058d810fcedb4874282912336c382276092170516228900c1932a8a375
+```

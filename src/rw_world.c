@@ -26,6 +26,7 @@ typedef struct rw_world_entry {
     rw_attachment_slot *attachments;
     rw_attachment_transform *attachment_transforms;
     uint32_t *attachment_targets;
+    uint32_t transport_parent_id, transport_configured;
     float height;
     rw_event_state events;
     rw_event_listener *listeners;
@@ -266,6 +267,7 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
         mark_reference(w,e->targets.attack_target_id,&length);
         mark_reference(w,e->attachment.parent_id,&length);
+        mark_reference(w,e->transport_parent_id,&length);
         for (uint32_t j = 0; j < e->attachment.stored_slot_count; ++j)
             mark_reference(w,e->attachments[j].unit_id,&length);
         /* 数组尾部超出实际炮塔数量的槽位仍是原版对象引用。 */
@@ -429,6 +431,8 @@ int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
     if (e->lifecycle_enabled && ((unit->flags & RW_UNIT_ATTACHED) != 0) != (e->attachment.parent_id != 0))
         return RW_INVALID;
     if (e->attachment.parent_id && (unit->flags & RW_UNIT_COLLIDABLE)) return RW_INVALID;
+    if (e->transport_configured && ((unit->flags & RW_UNIT_TRANSPORTED) != 0) != (e->transport_parent_id != 0))
+        return RW_INVALID;
     world->current.entries[slot].unit = *unit;
     return RW_OK;
 }
@@ -653,8 +657,31 @@ int32_t rw_world_get_height(const rw_world *w, uint32_t id, float *height) {
     return RW_OK;
 }
 
+static void set_transport_parent(rw_world_entry *entry, uint32_t parent_id) {
+    entry->transport_parent_id=parent_id;
+    entry->transport_configured=1;
+    entry->unit.flags &= ~(uint32_t)RW_UNIT_TRANSPORTED;
+    if (parent_id) entry->unit.flags |= RW_UNIT_TRANSPORTED;
+}
+
+int32_t rw_world_set_transport_parent(rw_world *w, uint32_t id, uint32_t parent_id) {
+    if (!w) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0 || (parent_id && find_slot(w,parent_id) < 0)) return RW_NOT_FOUND;
+    set_transport_parent(&w->current.entries[slot],parent_id);
+    return RW_OK;
+}
+
+int32_t rw_world_get_transport_parent(const rw_world *w, uint32_t id, uint32_t *parent_id) {
+    if (!w || !parent_id) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0 || !w->current.entries[slot].transport_configured) return RW_NOT_FOUND;
+    *parent_id=w->current.entries[slot].transport_parent_id;
+    return RW_OK;
+}
+
 static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, int32_t time_ms) {
-    if ((!parent->attachment_transforms && !parent->attachment_targets) ||
+    if ((!parent->attachment_transforms && !parent->attachment_targets && !parent->transport_configured) ||
         !parent->attachment.stored_slot_count || parent->health.dead)
         return RW_OK;
     const rw_motion *p=&parent->unit.motion;
@@ -666,6 +693,15 @@ static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, i
         uint32_t id=parent->attachments[i-1].unit_id;
         if (!id) continue;
         rw_world_entry *child=&w->pending.entries[find_slot(w,id)];
+        if (parent->transport_configured) {
+            /* 旧裸标志不携带对象身份，要求宿主装入真实引用，不能把它猜成自身或挂载父。 */
+            if (!child->transport_configured && (child->unit.flags & RW_UNIT_TRANSPORTED)) return RW_INVALID;
+            uint32_t transport=child->transport_parent_id;
+            if (parent->transport_parent_id) {
+                if (!transport) transport=parent->transport_parent_id;
+            } else if (transport != parent->unit.id) transport=0;
+            set_transport_parent(child,transport);
+        }
         if (parent->attachment_transforms) {
             const rw_attachment_transform *t=&parent->attachment_transforms[i-1];
             rw_motion *m=&child->unit.motion;
@@ -713,7 +749,8 @@ int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
     if (!w) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || (!w->current.entries[slot].attachment_transforms &&
-                    !w->current.entries[slot].attachment_targets)) return RW_NOT_FOUND;
+                    !w->current.entries[slot].attachment_targets &&
+                    !w->current.entries[slot].transport_configured)) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
     int32_t result=update_attachments_pending(w,&w->pending.entries[slot],w->config.time_ms);

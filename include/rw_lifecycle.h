@@ -69,7 +69,11 @@ RW_API int32_t rw_world_set_attachment_targets(rw_world *world, uint32_t id,
 /* 高度由世界唯一持有；初始为零，残骸也可读取。 */
 RW_API int32_t rw_world_set_height(rw_world *world, uint32_t id, float height);
 RW_API int32_t rw_world_get_height(const rw_world *world, uint32_t id, float *height);
-/* 按当前世界时间更新一个父单位已配置的空间与目标规则，失败整批回滚，不推进时钟或空间桶。
+/* 装入真实运输父引用（0 为空），不修改货舱或挂载关系；此后 TRANSPORTED 是引用的只读投影。
+ * 首次装入之前 get 返回 RW_NOT_FOUND；挂载传播要求已有非空运输标志的子单位先装入真实引用。 */
+RW_API int32_t rw_world_set_transport_parent(rw_world *world, uint32_t id, uint32_t parent_id);
+RW_API int32_t rw_world_get_transport_parent(const rw_world *world, uint32_t id, uint32_t *parent_id);
+/* 按当前世界时间更新一个父单位已配置的空间、目标及运输传播，失败整批回滚，不推进时钟或空间桶。
  * step 在每个父单位的移动阶段之后自动调用；宿主使用 step 时不要再次调用。 */
 RW_API int32_t rw_world_update_attachments(rw_world *world, uint32_t parent_id);
 

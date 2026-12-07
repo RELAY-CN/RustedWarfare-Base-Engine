@@ -71,7 +71,11 @@ public final class Lifecycle {
                 world.setAttachmentTargets(3,arena.allocateFrom(JAVA_INT,RwWorld.ONLY_PARENT_TARGET));
                 world.setTargetTimer(4,9);
                 world.attach(3,4,0);
+                world.setTransportParent(3,0); world.setTransportParent(4,3);
                 world.updateAttachments(3);
+                var carrier=arena.allocate(JAVA_INT); world.getTransportParent(4,carrier);
+                if (carrier.get(JAVA_INT,0)!=3) throw new AssertionError("Keep direct parent transport");
+                world.setTransportParent(4,0);
                 var height=arena.allocate(JAVA_FLOAT); world.getHeight(4,height);
                 world.getObject(4,state);
                 if (height.get(JAVA_FLOAT,0)!=15 || RwWorld.word(state,RwWorld.X)!=RwWorld.word(unit,RwWorld.X) ||

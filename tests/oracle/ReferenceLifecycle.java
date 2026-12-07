@@ -17,6 +17,7 @@ public final class ReferenceLifecycle {
     boolean includeAttachments;
     boolean includeTransforms;
     boolean includeTargetTimers;
+    boolean includeTransport;
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
     final IdentityHashMap<Object,Integer> eventTypes=new IdentityHashMap<>();
@@ -61,6 +62,7 @@ public final class ReferenceLifecycle {
         includeTargets=false; includeAttachments=false; mapCells=0;
         includeTransforms=false;
         includeTargetTimers=false;
+        includeTransport=false;
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
@@ -418,6 +420,10 @@ public final class ReferenceLifecycle {
         }
         if (includeTargetTimers) for (Object u:created)
             ReferenceUnits.bits(out,worldValue(u,ref.apk ? "U":"S"));
+        if (includeTransport) for (Object u:created) {
+            Object parent=world.get(u,"cN");
+            ReferenceUnits.bits(out,world.id(parent));
+        }
         if (includeEvents) {
             for (Object u:created) {
                 boolean custom=customType.isInstance(u);
@@ -463,6 +469,11 @@ public final class ReferenceLifecycle {
                     case "attachments" -> attachmentConfig(in);
                     case "transforms" -> attachmentTransforms(in);
                     case "attachmentTargets" -> attachmentTargets(in);
+                    case "transport" -> {
+                        Object u=world.reference(in.nextInt());
+                        world.set(u,"cN",world.reference(in.nextInt()));
+                        includeTransport=true;
+                    }
                     case "targetTimer" -> {
                         Object u=world.reference(in.nextInt());
                         world.set(u,ref.apk ? "U":"S",Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));

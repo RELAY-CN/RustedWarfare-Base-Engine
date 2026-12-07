@@ -88,6 +88,8 @@ def load(path):
         "update_attachments": [C.c_uint32],
         "set_height": [C.c_uint32, C.c_float],
         "get_height": [C.c_uint32, C.POINTER(C.c_float)],
+        "set_transport_parent": [C.c_uint32, C.c_uint32],
+        "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
         "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
         "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],
         "event_count": [],

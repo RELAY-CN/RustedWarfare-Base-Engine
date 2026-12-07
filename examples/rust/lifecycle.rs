@@ -74,7 +74,13 @@ fn main() {
         assert_eq!(0, rw_world_set_attachment_targets(world, 3, [ONLY_PARENT_TARGET].as_ptr(), 1));
         assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
+        assert_eq!(0, rw_world_set_transport_parent(world, 3, 0));
+        assert_eq!(0, rw_world_set_transport_parent(world, 4, 3));
         assert_eq!(0, rw_world_update_attachments(world, 3));
+        let mut carrier = 0;
+        assert_eq!(0, rw_world_get_transport_parent(world, 4, &mut carrier));
+        assert_eq!(3, carrier);
+        assert_eq!(0, rw_world_set_transport_parent(world, 4, 0));
         let mut height = 0.;
         assert_eq!(0, rw_world_get_height(world, 4, &mut height));
         assert_eq!(15., height);

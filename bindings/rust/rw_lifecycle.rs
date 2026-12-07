@@ -101,6 +101,8 @@ unsafe extern "C" {
     pub fn rw_world_update_attachments(world: *mut c_void, id: u32) -> i32;
     pub fn rw_world_set_height(world: *mut c_void, id: u32, height: f32) -> i32;
     pub fn rw_world_get_height(world: *const c_void, id: u32, height: *mut f32) -> i32;
+    pub fn rw_world_set_transport_parent(world: *mut c_void, id: u32, parent_id: u32) -> i32;
+    pub fn rw_world_get_transport_parent(world: *const c_void, id: u32, parent_id: *mut u32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;
     pub fn rw_world_attach(world: *mut c_void, parent_id: u32, child_id: u32, slot: u32) -> i32;

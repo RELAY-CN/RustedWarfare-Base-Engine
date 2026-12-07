@@ -474,6 +474,71 @@ static int attachment_targets(void) {
     return 0;
 }
 
+static int attachment_transport(void) {
+    rw_world_config cfg={5,64,64,20,20,-1,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=5; ++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    uint32_t keep[]={1,1}, transport=77;
+    CHECK(RW_NOT_FOUND == rw_world_get_transport_parent(w,1,&transport) && transport==77);
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,2,1));
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    CHECK(RW_OK == rw_world_attach(w,1,3,1));
+    CHECK(RW_NOT_FOUND == rw_world_set_transport_parent(w,1,99));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,1,4));
+    rw_object_state state;
+    CHECK(RW_OK == rw_world_get_object(w,2,&state));
+    state.unit.flags |= RW_UNIT_TRANSPORTED;
+    CHECK(RW_OK == rw_world_set(w,&state.unit));
+    /* 裸运输标志无法恢复身份；末槽更新后遇到它也必须整体回滚。 */
+    CHECK(RW_INVALID == rw_world_update_attachments(w,1));
+    CHECK(RW_NOT_FOUND == rw_world_get_transport_parent(w,3,&transport) && transport==77);
+    CHECK(RW_OK == rw_world_set_transport_parent(w,2,0));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,3,5));
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&transport) && transport==4);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,3,&transport) && transport==5);
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && (state.unit.flags&RW_UNIT_TRANSPORTED));
+    state.unit.flags &= ~(uint32_t)RW_UNIT_TRANSPORTED;
+    CHECK(RW_INVALID == rw_world_set(w,&state.unit));
+    /* 父退出运输时，保留直接由挂载父运输的子单位，清理其他运输引用。 */
+    CHECK(RW_OK == rw_world_set_transport_parent(w,1,0));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,3,1));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&transport) && !transport);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,3,&transport) && transport==1);
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && !(state.unit.flags&RW_UNIT_TRANSPORTED));
+    /* 帧末失败不能留下较早的运输引用及标志投影。 */
+    CHECK(RW_OK == rw_world_set_transport_parent(w,1,4));
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,FLT_MAX};
+    rw_event_state event={1,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&event,&listener));
+    CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+    CHECK(RW_INVALID == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&transport) && !transport);
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && !(state.unit.flags&RW_UNIT_TRANSPORTED));
+    /* 独占运输引用保留已移除对象，清空后在后续容量回收中释放。 */
+    CHECK(RW_OK == rw_world_remove(w,4));
+    rw_unit_state unit=world_unit(6);
+    CHECK(RW_OK == rw_world_add(w,&unit));
+    CHECK(RW_OK == rw_world_get_object(w,4,&state));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,1,0));
+    for (uint32_t id=7; id<=12; ++id) {
+        CHECK(RW_OK == rw_world_remove(w,id-1));
+        unit.id=id;
+        CHECK(RW_OK == rw_world_add(w,&unit));
+    }
+    CHECK(RW_NOT_FOUND == rw_world_get_object(w,4,&state));
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_lifecycle(void) {
     rw_world_config cfg={6,64,64,20,20,-17,0};
     rw_world *w=NULL;
@@ -789,7 +854,7 @@ int main(void) {
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
-    CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets());
+    CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};
