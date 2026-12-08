@@ -62,7 +62,7 @@ public final class Lifecycle {
                 for (int identity=3;identity<=4;++identity) {
                     RwWorld.putInt(unit,RwWorld.ID,identity);
                     world.add(unit); world.setHealth(identity,health);
-                    world.enableLifecycle(identity,RwWorld.KEEP_WRECK,true);
+                    world.enableLifecycle(identity,RwWorld.KEEP_WRECK|RwWorld.IGNORE_HEALTH,true);
                 }
                 world.configureAttachments(3,arena.allocateFrom(JAVA_INT,0),true);
                 var transforms=arena.allocate(RwWorld.ATTACHMENT_TRANSFORM);
@@ -95,7 +95,7 @@ public final class Lifecycle {
                 world.getCargo(3,cargoCount,cargo); world.getTransportParent(4,carrier);
                 if (cargoCount.get(JAVA_INT,0)!=1 || cargo.get(JAVA_INT,0)!=4 || carrier.get(JAVA_INT,0)!=0)
                     throw new AssertionError("Cargo attachment must keep membership and clear transport");
-                world.clearCargo(3,true); world.getCargo(3,cargoCount,cargo); world.getObject(4,state);
+                world.clearCargo(3,true); world.checkDeath(4); world.getCargo(3,cargoCount,cargo); world.getObject(4,state);
                 if (cargoCount.get(JAVA_INT,0)!=0 || state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=-1 ||
                     state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=0 || life.get(JAVA_INT,8)!=1)
                     throw new AssertionError("Cargo clear must defer passenger death");

@@ -17,7 +17,9 @@ enum rw_death_policy {
     RW_DEATH_CLEAR_CARGO = 1u << 3,
     RW_DEATH_KILL_CARGO = 1u << 4,
     /* 对应坠落死亡：建成载具死亡时保留货舱，普通/强制移除仍清舱。 */
-    RW_DEATH_DEFER_CARGO = 1u << 5
+    RW_DEATH_DEFER_CARGO = 1u << 5,
+    /* 自定义类型 bs：生命检查不触发死亡，低于 -1 时收敛到 -1；强制死亡不受影响。 */
+    RW_DEATH_IGNORE_HEALTH = 1u << 6
 };
 
 typedef struct rw_lifecycle_state {
@@ -118,9 +120,9 @@ RW_API int32_t rw_world_object_id_at(const rw_world *world, uint32_t ordinal, ui
 RW_API int32_t rw_world_team_unit_counts(const rw_world *world, int32_t team, rw_team_unit_counts *counts);
 /* 执行强制死亡；直接重复调用仍按原版更新死亡时间。 */
 RW_API int32_t rw_world_kill(rw_world *world, uint32_t id);
-/* 仅在尚未死亡且生命值不大于零时执行死亡入口。 */
+/* 按类型检查生命；IGNORE_HEALTH 收敛负生命，其余类型仅在未死且生命不大于零时死亡。 */
 RW_API int32_t rw_world_check_death(rw_world *world, uint32_t id);
-/* 受击与致死清理在一个事务中提交；保留基础方法对已死亡对象的语义。 */
+/* 受击、类型生命检查及致死清理一起提交；death_requested 报告类型策略后的实际请求。 */
 RW_API int32_t rw_world_damage(rw_world *world, uint32_t id, float amount,
                              const rw_damage_factors *factors, uint32_t attacker_id,
                              rw_damage_result *result);

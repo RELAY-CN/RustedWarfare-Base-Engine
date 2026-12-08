@@ -64,7 +64,7 @@ fn main() {
             unit.id = identity;
             assert_eq!(0, rw_world_add(world, &unit));
             assert_eq!(0, rw_world_set_health(world, identity, &health));
-            assert_eq!(0, rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1));
+            assert_eq!(0, rw_world_enable_lifecycle(world, identity, KEEP_WRECK | IGNORE_HEALTH, 1));
         }
         assert_eq!(0, rw_world_configure_attachments(world, 3, [0].as_ptr(), 1, 1));
         assert_eq!(size_of::<AttachmentTransform>(), rw_attachment_transform_size() as usize);
@@ -105,6 +105,7 @@ fn main() {
         assert_eq!(0, rw_world_clear_cargo(world, 3, 1));
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(0, cargo_count);
+        assert_eq!(0, rw_world_check_death(world, 4));
         assert_eq!(0, rw_world_get_object(world, 4, &mut state));
         assert_eq!(-1., state.health.health); assert_eq!(0, state.health.dead); assert_eq!(1, state.lifecycle.listed);
         assert_eq!(0, rw_world_kill(world, 3));

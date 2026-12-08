@@ -570,7 +570,7 @@ int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) 
 
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
     const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING |
-        RW_DEATH_CLEAR_CARGO | RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO;
+        RW_DEATH_CLEAR_CARGO | RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO | RW_DEATH_IGNORE_HEALTH;
     if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
     if ((policy & (RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO)) && !(policy & RW_DEATH_CLEAR_CARGO))
         return RW_INVALID;
@@ -1917,12 +1917,21 @@ int32_t rw_world_kill(rw_world *w, uint32_t id) {
     return result;
 }
 
+static uint32_t health_death_requested(uint32_t policy, rw_health_state *health) {
+    /* 原版类型分支先于 dead 检查；显式强制死亡和基础数值接口不经过这里。 */
+    if (policy & RW_DEATH_IGNORE_HEALTH) {
+        if (health->health<=-1.0f) health->health=-1.0f;
+        return 0;
+    }
+    return !health->dead && health->health<=0;
+}
+
 int32_t rw_world_check_death(rw_world *w, uint32_t id) {
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
-    const rw_health_state *health = &w->current.entries[slot].health;
-    return !health->dead && health->health <= 0 ? rw_world_kill(w,id) : RW_OK;
+    rw_world_entry *e=&w->current.entries[slot];
+    return health_death_requested(e->death_policy,&e->health) ? rw_world_kill(w,id):RW_OK;
 }
 
 int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors,
@@ -1935,6 +1944,7 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
     rw_damage_result damage;
     int32_t status = rw_health_damage(&health,amount,factors,attacker_id,w->config.time_ms,&damage);
     if (status != RW_OK) return status;
+    damage.death_requested=health_death_requested(w->current.entries[slot].death_policy,&health);
     begin_step(w);
     w->pending.entries[slot].health = health;
     uint64_t last_group = w->last_group;

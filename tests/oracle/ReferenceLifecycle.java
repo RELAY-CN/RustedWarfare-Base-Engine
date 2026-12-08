@@ -103,6 +103,7 @@ public final class ReferenceLifecycle {
             ((List<Object>)ReferenceUnits.get(definition,"h")).add(component);
             boolean cargoLifecycle=(keep&8)!=0;
             ReferenceUnits.set(definition,"fi",cargoLifecycle ? (keep&32)!=0:(keep&1)!=0);
+            ReferenceUnits.set(definition,"bs",(keep&64)!=0);
             Class<?> logic=Class.forName(ref.prefix+"game.units.custom.logicBooleans.LogicBoolean");
             ReferenceUnits.set(definition,"eV",ReferenceUnits.field(logic,(keep&16)!=0 ? "trueBoolean":"falseBoolean").get(null));
             if (cargoLifecycle && (keep&1)!=0 && (keep&32)==0) {

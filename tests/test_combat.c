@@ -625,6 +625,69 @@ static int attachment_cargo(void) {
     return 0;
 }
 
+static int health_death_policy(void) {
+    const float values[]={100.0f,0.0f,-0.0f,-.5f,-1.0f,-1.00000011920928955078125f,-1000000.0f};
+    rw_world_config cfg={1,64,64,20,20,123,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    rw_unit_state unit=world_unit(1);
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_add(w,&unit));
+    CHECK(RW_OK == rw_world_set_health(w,1,&health));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_KEEP_WRECK|RW_DEATH_IGNORE_HEALTH,1));
+    rw_event_listener listener={RW_EVENT_DESTROYED,0,0,0,0};
+    rw_event_state events={1,0,1};
+    CHECK(RW_OK == rw_world_set_events(w,1,&events,&listener));
+    for (size_t i=0; i<sizeof(values)/sizeof(*values); ++i) {
+        health.health=values[i];
+        CHECK(RW_OK == rw_world_set_health(w,1,&health));
+        rw_damage_result result;
+        rw_object_state state;
+        /* 基础受击只报告数值死亡请求，不执行自定义类型检查。 */
+        CHECK(RW_OK == rw_world_health_damage(w,1,0,NULL,0,&result));
+        CHECK((values[i]<=0)==result.death_requested);
+        CHECK(RW_OK == rw_world_get_object(w,1,&state));
+        CHECK(rw_float_bits(values[i])==rw_float_bits(state.health.health) && !state.health.dead);
+        CHECK(RW_OK == rw_world_check_death(w,1));
+        CHECK(RW_OK == rw_world_get_object(w,1,&state));
+        float expected=values[i]<=-1.0f ? -1.0f:values[i];
+        CHECK(rw_float_bits(expected)==rw_float_bits(state.health.health));
+        CHECK(!state.health.dead && state.lifecycle.listed && state.lifecycle.team_registered);
+        CHECK(!rw_world_event_count(w));
+        /* 受击入口即使没有正伤害也执行类型检查，结果应报告实际死亡请求。 */
+        CHECK(RW_OK == rw_world_set_health(w,1,&health));
+        CHECK(RW_OK == rw_world_damage(w,1,0,NULL,0,&result));
+        CHECK(!result.death_requested);
+        CHECK(RW_OK == rw_world_get_object(w,1,&state));
+        CHECK(rw_float_bits(expected)==rw_float_bits(state.health.health) && !state.health.dead);
+    }
+    health.health=100;
+    CHECK(RW_OK == rw_world_set_health(w,1,&health));
+    rw_damage_result result;
+    CHECK(RW_OK == rw_world_damage(w,1,200,NULL,0,&result));
+    CHECK(!result.death_requested && result.remaining==100);
+    CHECK(RW_OK == rw_world_get_health(w,1,&health) && health.health==0 && !health.dead);
+    health.health=-2;
+    CHECK(RW_OK == rw_world_set_health(w,1,&health));
+    CHECK(0 == fesetround(FE_DOWNWARD));
+    int32_t status=rw_world_check_death(w,1);
+    CHECK(0 == fesetround(FE_TONEAREST));
+    CHECK(RW_FLOAT_ENV == status);
+    CHECK(RW_OK == rw_world_get_health(w,1,&health) && health.health==-2);
+    CHECK(RW_OK == rw_world_kill(w,1));
+    CHECK(1 == rw_world_event_count(w));
+    rw_object_state state;
+    CHECK(RW_OK == rw_world_get_object(w,1,&state) && state.health.dead && state.health.health==-2);
+    /* 类型分支先于 dead 判断：已死对象也规范负生命，不重复发死亡事件。 */
+    CHECK(RW_OK == rw_world_check_death(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&state) && state.health.health==-1 && state.health.dead);
+    CHECK(RW_OK == rw_world_damage(w,1,0,NULL,0,&result) && !result.death_requested);
+    CHECK(RW_OK == rw_world_get_object(w,1,&state) && state.health.health==-1 && state.health.dead);
+    CHECK(1 == rw_world_event_count(w));
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int cargo_lifecycle(void) {
     /* 死亡先解绑，普通移除先清舱；两条路径的卸载事件和保活子状态不同。 */
     for (unsigned mode=0; mode<5; ++mode) for (unsigned kill=0; kill<2; ++kill) {
@@ -693,7 +756,7 @@ static int cargo_lifecycle(void) {
             CHECK(RW_OK == rw_world_add(w,&u));
             CHECK(RW_OK == rw_world_set_health(w,id,&h));
             CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|
-                RW_DEATH_CLEAR_CARGO|RW_DEATH_DEFER_CARGO|(kill ? RW_DEATH_KILL_CARGO:0),1));
+                RW_DEATH_CLEAR_CARGO|RW_DEATH_DEFER_CARGO|RW_DEATH_IGNORE_HEALTH|(kill ? RW_DEATH_KILL_CARGO:0),1));
         }
         uint32_t keep=0, parent, count;
         CHECK(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
@@ -1068,7 +1131,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
-    CHECK(!attachment_cargo() && !cargo_lifecycle());
+    CHECK(!attachment_cargo() && !cargo_lifecycle() && !health_death_policy());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

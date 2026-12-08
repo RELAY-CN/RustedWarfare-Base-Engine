@@ -233,6 +233,34 @@ def cargo_cases(seed, scenes):
     return lines
 
 
+def health_death_cases(seed, scenes):
+    """对照类型生命检查、受击与绕过检查的强制死亡，包括 binary32 邻界。"""
+    rng = random.Random(seed)
+    lines = []
+    health_bits = [bits(100), bits(0.0), bits(-0.0), bits(-.5), bits(-1), 0xbf800001, bits(-1000000)]
+    for scene in range(scenes):
+        now = (-1, 0, 123, 2147483647)[scene % 4]
+        lines.append("new " + hexwords(words(WorldConfig(4, 64, 64, 20, 20, now, 0))))
+        for identity in range(1, 5):
+            unit = UnitState(id=identity, team=0, flags=1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = rng.uniform(100, 300), 200, 1
+            health = HealthState(health=struct.unpack('<f', struct.pack('<I', health_bits[scene % len(health_bits)]))[0],
+                                 max_health=100, build_progress=1, last_damage_ms=-9999)
+            policy = 3 | (64 if identity != 4 else 0) | (24 if identity == 1 else 0)
+            lines.append("custom " + hexwords(words(unit) + words(health)) + f" {policy} 1")
+            lines.append(f"transport {identity} 0")
+            listener = EventListener(1, 1, 0, 0, 7)
+            lines.append(f"events {identity} " + hexwords(words(EventState(identity, 0, 1))+words(listener)))
+        # 清舱会重定位货物；两端均在空间刷新后采样，并比较坐标原始位。
+        lines += ["attachments 1 1 1 0", "transforms 1 1 " + hexwords(words(AttachmentTransform())),
+                  "dump", f"check 1 {now}", "dump", f"damage 2 4 00000000 {now}", "dump",
+                  f"kill 3 {now}", "dump", f"check 3 {now}", "dump", f"check 4 {now}", "dump",
+                  f"damage 1 4 {bits(150):08x} {now}", "dump",
+                  "cargo 1 1 2", "transport 2 1", "clearCargo 1 1", "dump", f"check 2 {now}", "dump",
+                  f"attach 1 2 0 {now}", f"kill 1 {now}", "dump", "process", "dump"]
+    return lines
+
+
 def cargo_death_cases(seed, scenes):
     """保留非空货舱执行真实死亡/移除，并区分待死亡与后续死亡检查。"""
     rng = random.Random(seed)
@@ -594,7 +622,9 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    if args.cargo_death:
+    if args.health_death:
+        lines = health_death_cases(args.seed, args.scenes)
+    elif args.cargo_death:
         lines = cargo_death_cases(args.seed, args.scenes)
     elif args.attachment_cargo:
         lines = cargo_cases(args.seed, args.scenes)
@@ -650,9 +680,10 @@ def main():
     parser.add_argument("--attachment-transport", action="store_true", help="Compare real transport parent propagation with attachment space and target updates")
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
+    parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
-    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death)) > 1: parser.error("Choose one lifecycle scenario family")
+    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death, args.health_death)) > 1: parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
@@ -664,6 +695,7 @@ def main():
               "attachment_transport": args.attachment_transport,
               "attachment_cargo": args.attachment_cargo,
               "cargo_death": args.cargo_death,
+              "health_death": args.health_death,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

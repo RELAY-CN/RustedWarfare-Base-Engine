@@ -25,6 +25,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout FORMATION=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,VEC2,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     public static final int KEEP_WRECK=1, CLEAR_COLLIDABLE=2, DEATH_BUILDING=4;
     public static final int CLEAR_CARGO=8, KILL_CARGO=16, DEFER_CARGO=32;
+    public static final int IGNORE_HEALTH=64;
     public static final MemoryLayout LIFECYCLE=MemoryLayout.structLayout(JAVA_LONG,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout OBJECT=MemoryLayout.structLayout(UNIT,COLLISION,RwCombat.HEALTH,
         LIFECYCLE,FORMATION,MOVE_STATUS,PATH_STATE);

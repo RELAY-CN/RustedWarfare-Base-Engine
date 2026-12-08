@@ -10,6 +10,7 @@ pub const BUILDING: u32 = 4;
 pub const CLEAR_CARGO: u32 = 8;
 pub const KILL_CARGO: u32 = 16;
 pub const DEFER_CARGO: u32 = 32;
+pub const IGNORE_HEALTH: u32 = 64;
 pub const DESTROYED: u32 = 1;
 pub const ATTACHMENT_REMOVED: u32 = 2;
 pub const NEW_MESSAGE: u32 = 3;

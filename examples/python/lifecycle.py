@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
-                          load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING)
+                          load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
 from rw_terrain import Footprint, TileCost, load as load_terrain
@@ -62,7 +62,7 @@ try:
         unit.id = identity
         assert lib.rw_world_add(world, C.byref(unit)) == 0
         assert lib.rw_world_set_health(world, identity, C.byref(health)) == 0
-        assert lib.rw_world_enable_lifecycle(world, identity, KEEP_WRECK, 1) == 0
+        assert lib.rw_world_enable_lifecycle(world, identity, KEEP_WRECK | IGNORE_HEALTH, 1) == 0
     keep = (C.c_uint32 * 1)(0)
     assert lib.rw_world_configure_attachments(world, 3, keep, 1, 1) == 0
     transforms = (AttachmentTransform * 1)(AttachmentTransform(height=10))
@@ -96,6 +96,7 @@ try:
     assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 0
     assert lib.rw_world_clear_cargo(world, 3, 1) == 0
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0 and cargo_count.value == 0
+    assert lib.rw_world_check_death(world, 4) == 0
     assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0
     assert state.health.health == -1 and not state.health.dead and state.lifecycle.listed
     assert lib.rw_world_kill(world, 3) == 0
