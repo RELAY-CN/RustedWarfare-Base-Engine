@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+/**
+ * 世界的不透明句柄，由 rw_world_create 创建并由 rw_world_destroy 释放。
+ * 同一实例及其路径任务的并发访问由宿主串行协调，销毁后所有关联句柄失效。
+ */
 typedef struct rw_world rw_world;
 
 /* 世界按创建顺序更新单位；空间桶保持进入顺序，不能按 ID 重排。 */
@@ -26,12 +30,22 @@ enum rw_unit_flags {
     RW_UNIT_REFRESH_POSITION = 1u << 11
 };
 
+/**
+ * 世界容量、地图格尺寸与初始时钟；创建成功后世界保存该结构的副本。
+ * map_width/map_height 以格为单位，tile_width/tile_height 是每格的世界坐标尺寸。
+ * time_ms 是毫秒时钟，tick 是离散更新计数，两者不要求从零开始。
+ */
 typedef struct rw_world_config {
     uint32_t capacity; /* 同时在世界中的单位上限；已移除但被引用的对象由世界继续保留。 */
     int32_t map_width, map_height, tile_width, tile_height;
     int32_t time_ms, tick;
 } rw_world_config;
 
+/**
+ * 单位的运动、身份和碰撞输入快照。id 非零且在世界保留对象中唯一。
+ * 修改已加入单位时，MOBILE/ORDERABLE 等结构性标志不能通过 rw_world_set 改变；
+ * 已装入生命值或生命周期关系时，相关状态投影必须与其保持一致。
+ */
 typedef struct rw_unit_state {
     rw_motion motion;
     float radius, mass, formation_age, moving_time;
@@ -46,29 +60,105 @@ typedef struct rw_unit_state {
     uint32_t collision_dirty;
 } rw_unit_state;
 
+/**
+ * 碰撞候选和空间桶状态的只读导出；桶位置由世界更新阶段维护。
+ */
 typedef struct rw_collision_state {
     rw_neighbors neighbors;
     int32_t layer, cell_x, cell_y, cell_team;
 } rw_collision_state;
 
+/**
+ * 世界操作的附加错误码：容量不足、目标不存在或内存分配失败。
+ */
 enum rw_world_status { RW_CAPACITY = -3, RW_NOT_FOUND = -4, RW_ALLOCATION = -5 };
 
+/**
+ * @return 当前库中 rw_unit_state 的字节数，供语言绑定验证 ABI 布局。
+ */
 RW_API uint32_t rw_unit_state_size(void);
+/**
+ * @return 当前库中 rw_collision_state 的字节数，供语言绑定验证 ABI 布局。
+ */
 RW_API uint32_t rw_collision_state_size(void);
+/**
+ * 创建空世界并复制配置；失败时不写 result。
+ * @param config 非空配置；容量为 1..1048576，地图与格尺寸为正，尺寸乘积须处于支持范围。
+ * @param result 非空可写输出，仅成功时获得需由调用方销毁的句柄。
+ * @return RW_OK，或 RW_INVALID、RW_FLOAT_ENV、RW_ALLOCATION。
+ */
 RW_API int32_t rw_world_create(const rw_world_config *config, rw_world **result);
+/**
+ * 释放世界、单位资源与全部路径任务；NULL 为空操作。
+ * @param world 本库创建且尚未销毁的句柄；返回后禁止再使用其路径任务或再次销毁。
+ */
 RW_API void rw_world_destroy(rw_world *world);
+/**
+ * 复制单位状态并追加到世界顺序；空间索引留待相应帧阶段更新。
+ * @param world 有效世界。
+ * @param unit 合法且 ID 尚未被世界保留对象占用的单位状态，调用后无需保留此输入缓冲。
+ * @return RW_OK；非法或重复 ID 为 RW_INVALID，满容量为 RW_CAPACITY，另可返回浮点环境或分配错误。
+ */
 RW_API int32_t rw_world_add(rw_world *world, const rw_unit_state *unit);
+/**
+ * 替换仍在活列表中的单位状态，不直接刷新空间索引。
+ * @param world 有效世界。
+ * @param unit 含已有 ID 的完整状态；须保持单位类别和生命值、附着、运输关系的投影一致。
+ * @return RW_OK、RW_INVALID 或 RW_NOT_FOUND；失败保留原单位状态。
+ */
 RW_API int32_t rw_world_set(rw_world *world, const rw_unit_state *unit);
+/**
+ * 复制活列表单位及其碰撞状态；失败时保留两个输出。
+ * @param world 有效世界。
+ * @param id 目标单位 ID。
+ * @param unit 非空且可写的单位输出。
+ * @param collision 非空且可写的碰撞输出，不能与 unit 缓冲重叠。
+ * @return RW_OK、RW_INVALID 或 RW_NOT_FOUND。
+ */
 RW_API int32_t rw_world_get(const rw_world *world, uint32_t id,
                             rw_unit_state *unit, rw_collision_state *collision);
+/**
+ * 从世界活列表移除单位；仍被世界关系引用的对象可能继续保留。
+ * @param world 有效世界。
+ * @param id 要移除的活列表单位 ID。
+ * @return RW_OK 或负错误码；重复移除已不在活列表中的单位返回 RW_NOT_FOUND。
+ */
 RW_API int32_t rw_world_remove(rw_world *world, uint32_t id);
+/**
+ * @param world 世界句柄，可为 NULL。
+ * @return 当前活列表长度；NULL 返回 0，不包含仅因引用而保留的对象。
+ */
 RW_API uint32_t rw_world_count(const rw_world *world);
+/**
+ * 按活列表的创建顺序读取单位 ID，不按 ID 数值排序。
+ * @param world 有效世界。
+ * @param ordinal 从零起的活列表下标。
+ * @param id 非空可写输出，失败时保持原值。
+ * @return RW_OK；越界为 RW_NOT_FOUND，空指针为 RW_INVALID。
+ */
 RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t *id);
+/**
+ * 读取当前世界时钟，不推进模拟。
+ * @param world 有效世界。
+ * @param time_ms 非空可写毫秒时钟输出。
+ * @param tick 非空可写更新计数输出，不能与 time_ms 重叠。
+ * @return RW_OK 或 RW_INVALID；失败不写输出。
+ */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-/* 仅调度碰撞，不推进时钟或运动；供宿主明确控制原版帧阶段。 */
+/** 调度碰撞并提交宿主给定的时钟，不执行运动；供宿主明确控制原版帧阶段。
+ * @param world 有效世界，同实例调用由宿主串行化。
+ * @param delta 原版帧步长，不能按毫秒时钟直接替代。
+ * @param time_ms 本阶段使用的宿主毫秒时间。
+ * @param tick 本阶段使用的宿主更新计数。
+ * @return RW_OK 或负错误码。
+ */
 RW_API int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick);
-/* 推进时钟、移动、已装入的地形阻挡、空间索引与两遍碰撞。 */
+/** 推进时钟、移动、已装入的地形阻挡、空间索引与两遍碰撞。
+ * @param world 有效世界，同实例调用由宿主串行化。
+ * @param delta 原版帧步长，单位与 rw_motion_step 保持一致。
+ * @return RW_OK 或负错误码。
+ */
 RW_API int32_t rw_world_step(rw_world *world, float delta);
 
 #ifdef __cplusplus
