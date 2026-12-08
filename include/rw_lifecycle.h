@@ -12,7 +12,12 @@ enum rw_death_policy {
     RW_DEATH_KEEP_WRECK = 1u << 0,
     RW_DEATH_CLEAR_COLLIDABLE = 1u << 1,
     /* 原版基础建筑回调：刷新阻挡/净空；未建成时跳过完成回调且不留残骸。 */
-    RW_DEATH_BUILDING = 1u << 2
+    RW_DEATH_BUILDING = 1u << 2,
+    /* 自定义载具：死亡及普通移除清舱；KILL 仅将货物生命设为 -1。 */
+    RW_DEATH_CLEAR_CARGO = 1u << 3,
+    RW_DEATH_KILL_CARGO = 1u << 4,
+    /* 对应坠落死亡：建成载具死亡时保留货舱，普通/强制移除仍清舱。 */
+    RW_DEATH_DEFER_CARGO = 1u << 5
 };
 
 typedef struct rw_lifecycle_state {
@@ -78,6 +83,10 @@ RW_API int32_t rw_world_get_transport_parent(const rw_world *world, uint32_t id,
 RW_API int32_t rw_world_set_cargo(rw_world *world, uint32_t id, const uint32_t *ids, uint32_t count);
 RW_API int32_t rw_world_get_cargo(const rw_world *world, uint32_t id, uint32_t *count,
     uint32_t *ids, uint32_t capacity);
+/* 原版 h(bool)：按舱序清运输引用并移到父朝向后 9 单位，随后清舱；不解绑或派发卸载事件。
+ * kill_contents 只接受 0/1；为 1 时货物须已有生命值，仅设为 -1，等待独立死亡检查。
+ * 失败整体回滚，不刷新空间桶或推进时钟；可用于宿主已判定的延后清舱阶段。 */
+RW_API int32_t rw_world_clear_cargo(rw_world *world, uint32_t id, uint32_t kill_contents);
 /* 首次挂载前装入各槽 addTransportedUnits（0/1），数量须等于定义槽数。 */
 RW_API int32_t rw_world_set_attachment_cargo(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);

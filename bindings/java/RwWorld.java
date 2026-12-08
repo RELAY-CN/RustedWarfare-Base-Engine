@@ -24,6 +24,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout MOVE_STATUS=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     public static final MemoryLayout FORMATION=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,VEC2,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT);
     public static final int KEEP_WRECK=1, CLEAR_COLLIDABLE=2, DEATH_BUILDING=4;
+    public static final int CLEAR_CARGO=8, KILL_CARGO=16, DEFER_CARGO=32;
     public static final MemoryLayout LIFECYCLE=MemoryLayout.structLayout(JAVA_LONG,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout OBJECT=MemoryLayout.structLayout(UNIT,COLLISION,RwCombat.HEALTH,
         LIFECYCLE,FORMATION,MOVE_STATUS,PATH_STATE);
@@ -59,7 +60,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
     private final MethodHandle setTransportParent,getTransportParent;
-    private final MethodHandle setCargo,getCargo,setAttachmentCargo;
+    private final MethodHandle setCargo,getCargo,clearCargo,setAttachmentCargo;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
 
@@ -149,6 +150,7 @@ public final class RwWorld implements AutoCloseable {
             getTransportParent=bind("rw_world_get_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCargo=bind("rw_world_get_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            clearCargo=bind("rw_world_clear_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
@@ -326,6 +328,15 @@ public final class RwWorld implements AutoCloseable {
         int capacity=Math.toIntExact(ids.byteSize()/4);
         if (capacity>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(capacity,JAVA_INT),true);
         check((int)getCargo.invokeExact(handle(),id,RwCombat.sized(count,JAVA_INT,true),ids,capacity));
+    }
+    /**
+     * 按货舱顺序清运输引用并重定位；不会同步执行货物死亡或卸载事件。
+     * @param id 载具 ID
+     * @param killContents 是否仅将货物生命值设为 -1，等待死亡检查
+     * @throws Throwable C 状态错误或 FFM 调用失败；C 状态错误时整批回滚
+     */
+    public void clearCargo(int id,boolean killContents) throws Throwable {
+        check((int)clearCargo.invokeExact(handle(),id,killContents ? 1:0));
     }
     /** 首次挂载前设置每槽是否从货舱自动补槽。 */
     public void setAttachmentCargo(int id,MemorySegment enabled) throws Throwable {

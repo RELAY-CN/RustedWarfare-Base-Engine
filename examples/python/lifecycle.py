@@ -94,7 +94,10 @@ try:
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0
     assert cargo_count.value == 1 and cargo[0] == 4
     assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 0
-    assert lib.rw_world_set_cargo(world, 3, None, 0) == 0
+    assert lib.rw_world_clear_cargo(world, 3, 1) == 0
+    assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0 and cargo_count.value == 0
+    assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0
+    assert state.health.health == -1 and not state.health.dead and state.lifecycle.listed
     assert lib.rw_world_kill(world, 3) == 0
     assert lib.rw_world_get_attachments(world, 3, C.byref(attachment), slots, 1) == 0
     assert attachment.stored_slot_count == 1 and not slots[0].unit_id

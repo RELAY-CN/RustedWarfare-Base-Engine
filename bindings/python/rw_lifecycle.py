@@ -6,6 +6,7 @@ from rw_world import CollisionState, UnitState
 from rw_terrain import FormationState, MoveStatus, UnitPathState
 
 KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING = 1, 2, 4
+CLEAR_CARGO, KILL_CARGO, DEFER_CARGO = 8, 16, 32
 DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
 TRANSPORT_UNLOADED_OR_REMOVED, LEFT_TRANSPORT = 4, 5
 ADD_ENERGY = 1
@@ -93,6 +94,7 @@ def load(path):
         "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
         "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "get_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.c_uint32],
+        "clear_cargo": [C.c_uint32, C.c_uint32],
         "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
         "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],

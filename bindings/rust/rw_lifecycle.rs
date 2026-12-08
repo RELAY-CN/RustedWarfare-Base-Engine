@@ -7,6 +7,9 @@ use std::ffi::c_void;
 pub const KEEP_WRECK: u32 = 1;
 pub const CLEAR_COLLIDABLE: u32 = 2;
 pub const BUILDING: u32 = 4;
+pub const CLEAR_CARGO: u32 = 8;
+pub const KILL_CARGO: u32 = 16;
+pub const DEFER_CARGO: u32 = 32;
 pub const DESTROYED: u32 = 1;
 pub const ATTACHMENT_REMOVED: u32 = 2;
 pub const NEW_MESSAGE: u32 = 3;
@@ -108,6 +111,8 @@ unsafe extern "C" {
     /// 复制有序货舱快照；不改变运输引用，不执行装卸动作。
     pub fn rw_world_set_cargo(world: *mut c_void, id: u32, ids: *const u32, count: u32) -> i32;
     pub fn rw_world_get_cargo(world: *const c_void, id: u32, count: *mut u32, ids: *mut u32, capacity: u32) -> i32;
+    /// 按舱序清运输引用及重定位；kill_contents 为 1 时只置生命 -1，失败整体回滚。
+    pub fn rw_world_clear_cargo(world: *mut c_void, id: u32, kill_contents: u32) -> i32;
     pub fn rw_world_set_attachment_cargo(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;

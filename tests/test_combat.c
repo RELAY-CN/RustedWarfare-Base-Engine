@@ -625,6 +625,133 @@ static int attachment_cargo(void) {
     return 0;
 }
 
+static int cargo_lifecycle(void) {
+    /* 死亡先解绑，普通移除先清舱；两条路径的卸载事件和保活子状态不同。 */
+    for (unsigned mode=0; mode<5; ++mode) for (unsigned kill=0; kill<2; ++kill) {
+        rw_world_config cfg={4,64,64,20,20,123,0};
+        rw_world *w=NULL;
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=4; ++id) {
+            rw_unit_state u=world_unit(id);
+            u.motion.x=100; u.motion.y=200; u.motion.heading=0;
+            rw_health_state h={.health=100,.max_health=100,.build_progress=mode==4 && id==1 ? .5f:1};
+            uint32_t policy=RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|
+                (kill ? RW_DEATH_KILL_CARGO:0)|(mode==3 ? RW_DEATH_DEFER_CARGO:0);
+            CHECK(RW_OK == rw_world_add(w,&u));
+            CHECK(RW_OK == rw_world_set_health(w,id,&h));
+            CHECK(RW_INVALID == rw_world_enable_lifecycle(w,id,RW_DEATH_KILL_CARGO,0));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,policy,1));
+            CHECK(RW_OK == rw_world_set_transport_parent(w,id,id==1 ? 0:1));
+            rw_event_listener listeners[]={{RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,0,0,0,0},
+                {RW_EVENT_LEFT_TRANSPORT,0,0,0,0},{RW_EVENT_ATTACHMENT_REMOVED,0,0,0,0}};
+            rw_event_state events={id,0,3};
+            CHECK(RW_OK == rw_world_set_events(w,id,&events,listeners));
+        }
+        uint32_t keep=1;
+        CHECK(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
+        CHECK(RW_OK == rw_world_attach(w,1,2,0));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){3,2,4,3},4));
+        rw_damage_result damage;
+        CHECK(RW_OK == (mode==0 ? rw_world_remove_object(w,1) : mode==2 ?
+            rw_world_damage(w,1,200,NULL,0,&damage) : rw_world_kill(w,1)));
+        rw_object_state state;
+        CHECK(RW_OK == rw_world_get_object(w,1,&state));
+        CHECK(state.health.dead==(mode!=0) && state.lifecycle.present==(mode!=0 && mode!=4));
+        uint32_t count, ids[4], parent;
+        CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,4));
+        CHECK(count==(mode==3 ? 3u:0u));
+        CHECK((mode==0 ? 1u:3u) == rw_world_event_count(w));
+        CHECK(RW_OK == rw_world_get_object(w,2,&state));
+        CHECK(!state.health.dead && state.lifecycle.listed);
+        CHECK(state.health.health==(mode==0 && kill ? -1.0f:100.0f));
+        CHECK(state.unit.motion.x==(mode==0 ? 91.0f:100.0f));
+        for (uint32_t id=3; id<=4; ++id) {
+            CHECK(RW_OK == rw_world_get_object(w,id,&state));
+            CHECK(!state.health.dead && state.lifecycle.listed && state.lifecycle.team_registered);
+            CHECK(state.health.health==(mode!=3 && kill ? -1.0f:100.0f));
+            CHECK(state.unit.motion.x==(mode==3 ? 100.0f:91.0f));
+            CHECK(state.unit.motion.y==(mode==3 ? 200.0f:200.0f+rw_sin_deg(0)*-9.0f));
+            CHECK(RW_OK == rw_world_get_transport_parent(w,id,&parent) && parent==(mode==3 ? 1u:0u));
+        }
+        if (mode==3) {
+            CHECK(RW_OK == rw_world_remove_wreck(w,1));
+            CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,4) && !count);
+        }
+        CHECK(RW_OK == rw_world_check_death(w,3));
+        CHECK(RW_OK == rw_world_get_object(w,3,&state) && state.health.dead==kill);
+        rw_world_destroy(w);
+    }
+    /* 强制移除嵌套载具必须清未挂载货物，不能被子载具的延后死亡策略跳过。 */
+    for (unsigned kill=0; kill<2; ++kill) {
+        rw_world_config cfg={3,64,64,20,20,0,0};
+        rw_world *w=NULL;
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=3; ++id) {
+            rw_unit_state u=world_unit(id);
+            u.motion.x=100.0f*id; u.motion.y=200; u.motion.heading=90;
+            rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&u));
+            CHECK(RW_OK == rw_world_set_health(w,id,&h));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|
+                RW_DEATH_CLEAR_CARGO|RW_DEATH_DEFER_CARGO|(kill ? RW_DEATH_KILL_CARGO:0),1));
+        }
+        uint32_t keep=0, parent, count;
+        CHECK(RW_OK == rw_world_configure_attachments(w,1,&keep,1,1));
+        CHECK(RW_OK == rw_world_attach(w,1,2,0));
+        CHECK(RW_OK == rw_world_set_cargo(w,2,(uint32_t[]){3},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,3,2));
+        CHECK(RW_OK == rw_world_kill(w,1));
+        rw_object_state state;
+        CHECK(RW_OK == rw_world_get_object(w,2,&state) && state.health.dead && state.lifecycle.removed);
+        CHECK(RW_OK == rw_world_get_cargo(w,2,&count,NULL,0) && !count);
+        CHECK(RW_OK == rw_world_get_transport_parent(w,3,&parent) && !parent);
+        CHECK(RW_OK == rw_world_get_object(w,3,&state));
+        CHECK(!state.health.dead && state.health.health==(kill ? -1.0f:100.0f));
+        CHECK(state.unit.motion.x==200.0f+rw_cos_deg(90)*-9.0f);
+        CHECK(state.unit.motion.y==200.0f+rw_sin_deg(90)*-9.0f);
+        rw_world_destroy(w);
+    }
+    /* 原版支持重复及自引用快照：自货物改变父位置后，后续成员读取新位置。 */
+    rw_world *w=NULL;
+    rw_world_config cfg={2,64,64,20,20,0,0};
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=2; ++id) {
+        rw_unit_state u=world_unit(id);
+        u.motion.x=100; u.motion.y=200;
+        CHECK(RW_OK == rw_world_add(w,&u));
+    }
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){1,2,1},3));
+    CHECK(RW_NOT_FOUND == rw_world_clear_cargo(w,1,1));
+    CHECK(RW_INVALID == rw_world_clear_cargo(w,1,2));
+    CHECK(RW_OK == rw_world_clear_cargo(w,1,0));
+    rw_object_state state;
+    CHECK(RW_OK == rw_world_get_object(w,1,&state) && state.unit.motion.x==82);
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && state.unit.motion.x==82);
+    CHECK(RW_OK == rw_world_clear_cargo(w,1,1));
+    rw_unit_state u=state.unit;
+    u.id=1; u.motion.x=-1000000;
+    CHECK(RW_OK == rw_world_set(w,&u));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+    CHECK(RW_INVALID == rw_world_clear_cargo(w,1,0));
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && state.unit.motion.x==82);
+    /* 首个成员已改写、后一个缺生命值时，位置、血量、运输和舱序均撤销。 */
+    u.motion.x=100;
+    CHECK(RW_OK == rw_world_set(w,&u));
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_set_health(w,2,&health));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2,1},2));
+    rw_object_state before;
+    CHECK(RW_OK == rw_world_get_object(w,2,&before));
+    CHECK(RW_NOT_FOUND == rw_world_clear_cargo(w,1,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&state) && !memcmp(&before,&state,sizeof(state)));
+    uint32_t parent, count, ids[2];
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && parent==1);
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,2) && count==2 && ids[0]==2 && ids[1]==1);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_lifecycle(void) {
     rw_world_config cfg={6,64,64,20,20,-17,0};
     rw_world *w=NULL;
@@ -941,7 +1068,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
-    CHECK(!attachment_cargo());
+    CHECK(!attachment_cargo() && !cargo_lifecycle());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

@@ -67,7 +67,7 @@
 
 ## 世界基础生命周期
 
-先为活列表中的单位装入生命值，再调用 `rw_world_enable_lifecycle(world,id,policy,team_registered)`。`RW_DEATH_KEEP_WRECK` 决定是否保留在全对象列表，`RW_DEATH_CLEAR_COLLIDABLE` 清除碰撞标志，`RW_DEATH_BUILDING` 选择基础建筑死亡与地图通知；三个策略位可以组合。宿主需要从单位定义提供这些能力，它们不代表任意具体类型的完整死亡回调。初始队伍登记值必须为 0 或 1。
+先为活列表中的单位装入生命值，再调用 `rw_world_enable_lifecycle(world,id,policy,team_registered)`。`RW_DEATH_KEEP_WRECK` 决定是否保留在全对象列表，`RW_DEATH_CLEAR_COLLIDABLE` 清除碰撞标志，`RW_DEATH_BUILDING` 选择基础建筑死亡与地图通知；载具清舱的三个策略位见下节。宿主需要从单位定义提供这些能力，它们不代表任意具体类型的完整死亡回调。初始队伍登记值必须为 0 或 1。
 
 启用操作拒绝重复启用、已死亡和带裸 ATTACHED 标志的单位。建筑必须先装入 `RW_FOOTPRINT_BUILDING` 足迹，同时选择 `RW_DEATH_BUILDING`，并属于 ORDERABLE、非 MOBILE 类别；足迹与策略不匹配返回 `RW_INVALID`。启用后不能通过装入生命值改写 `dead`，也不能改变建筑类别；ATTACHED 由下述双向挂载关系维护。
 
@@ -145,7 +145,21 @@
 
 解绑时若货舱含该子单位，只移除首个匹配项，保持其余顺序；依次向父入队 `RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED`（源为子）、向子入队 `RW_EVENT_LEFT_TRANSPORT`（源为父），再执行原有父 `RW_EVENT_ATTACHMENT_REMOVED`（源为父）。独立运输引用不随解绑清空。这些成员与事件变更共用生命周期或帧事务。
 
-这里尚不包含真实装入/卸出入口、容量及资格判断、空舱退回中立队伍、载具死亡或移除时的清舱与货物重定位。调用方不能把快照 setter 当作完整运输行为。
+这里尚不包含真实装入/卸出入口、容量及资格判断、空舱退回中立队伍。调用方不能把快照 setter 当作完整运输行为。
+
+### 载具清舱与死亡顺序
+
+`rw_world_clear_cargo(world,id,kill_contents)` 按舱序清除货物运输父，并写入父朝向后方 9 单位的 XY，保持高度与朝向，最后清空舱单。重复成员逐次处理；自身引用改变父位置后，后续成员使用改变后的位置。清舱不解绑、不派发卸载事件、不推进时间或刷新空间桶。`kill_contents` 只接受 0/1；为 1 时只将每个成员生命设为 -1，不立即执行死亡。未知对象或需要生命值但尚未装入时返回 `RW_NOT_FOUND`；坐标越过支持域返回 `RW_INVALID`。任何错误均回滚整次清舱。
+
+| 策略 | 生命周期行为 |
+| --- | --- |
+| `RW_DEATH_CLEAR_CARGO` | 死亡及普通移除自动清舱，未建成载具直接移除 |
+| `RW_DEATH_KILL_CARGO` | 清舱时将货物生命设为 -1，要求同时启用 CLEAR_CARGO |
+| `RW_DEATH_DEFER_CARGO` | 建成载具死亡时保留货舱，要求 CLEAR_CARGO 与 KEEP_WRECK |
+
+载具策略暂不与基础 BUILDING 回调组合。普通移除先清舱，再逆序清理挂载；死亡先清理挂载，再清剩余货物，因此两条路径的卸载事件、保活子生命和位置可能不同。非保活子载具的强制移除仍清舱，忽略其 DEFER_CARGO。清舱与全部父子生命周期副作用共用事务，分配失败也整体回滚。管理移除 `rw_world_remove` 保持原有契约，不自动清根对象货舱。
+
+KILL_CARGO 是宿主提供的已判定结果，尚未接入原版以父为上下文求值的动态逻辑表达式。DEFER_CARGO 只保留死亡时货舱，落地判断与自动触发清舱仍待实现；宿主可在已判定的阶段调用清舱入口。完整类型死亡检查（如自定义 `bs` 抑制生命耗尽死亡）、核爆及其他创建副作用也仍待实现，不能把基础 `check_death` 用于这些类型并宣称一致。
 
 ### 基础建筑死亡
 
@@ -186,3 +200,5 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 加 `--attachment-transport` 在同一场景中装入真实运输引用，比较嵌套、保留已有引用、父退出运输及空间/目标组合更新。真实 HPS 直接装入 `cN` 后调用原版组件，这验证引用传播，不代表货舱装卸行为。
 
 加 `--attachment-cargo` 比较货舱顺序、空槽选择、非可下令/已挂载成员跳过、重复及死亡货物、运输引用清空、解绑事件与处理顺序。真实 HPS 在正常创建的七个对象上装入货舱并控制补槽开关，调用真实组件与解绑入口，最后恢复共享配置；完整装卸及载具死亡清舱另行验收。
+
+加 `--cargo-death` 保留非空货舱执行普通移除、死亡、致死受击、延后清舱和直接清舱，覆盖未建成、无残骸、重复/自身成员、挂载保活与待死亡检查。夹具调用桌面真实 `h(bool)` 或 APK 内联后的 `di()`；未建成场景配置原版 NONE 效果，不替换死亡/移除方法。真实 HPS 另采样十组清舱场景；其原生附属件的 `bs` 抑制生命检查，因此对待死亡附属件后续使用显式强制死亡。计数与未覆盖项见[验证记录](validation.md)。

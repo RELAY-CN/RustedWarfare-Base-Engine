@@ -233,6 +233,50 @@ def cargo_cases(seed, scenes):
     return lines
 
 
+def cargo_death_cases(seed, scenes):
+    """保留非空货舱执行真实死亡/移除，并区分待死亡与后续死亡检查。"""
+    rng = random.Random(seed)
+    lines = []
+    for scene in range(scenes):
+        mode, kill = scene % 9, (scene // 9) % 2
+        now = (-1, 0, 123, 2147483647)[scene % 4]
+        lines.append("new " + hexwords(words(WorldConfig(5, 64, 64, 20, 20, now, 0))))
+        policy = (0 if mode == 7 else 1) | 2 | 8 | (16 if kill else 0) | (32 if mode in (3, 8) else 0)
+        for identity in range(1, 6):
+            unit = UnitState(id=identity, team=identity % 2, flags=1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y = rng.uniform(100, 300), rng.uniform(100, 300)
+            unit.motion.heading, unit.motion.y_scale = rng.choice([0, -0.0, 90, -135, 720, 13.25]), 1
+            health = HealthState(health=100, max_health=100,
+                                 build_progress=.5 if mode in (6, 8) and identity == 1 else 1,
+                                 last_damage_ms=-9999)
+            lines.append("custom " + hexwords(words(unit) + words(health)) + f" {policy if identity==1 else 3} 1")
+            listeners = [EventListener(kind, 1, 0, 0, kind) for kind in (1, 2, 4, 5)]
+            lines.append(f"events {identity} " + hexwords(words(EventState(identity, 0, 4)) +
+                         [v for listener in listeners for v in words(listener)]))
+            lines.append(f"transport {identity} {1 if identity>1 else 0}")
+        lines += ["attachments 1 1 2 1 0", "transforms 1 2 " + hexwords(words(AttachmentTransform())*2),
+                  f"attach 1 2 0 {now}", f"attach 1 5 1 {now}"]
+        members = [3, 2, 4, 3, 5]
+        if mode == 5: members = [3, 1, 4, 1, 3]
+        lines += [f"cargo 1 {len(members)} " + " ".join(map(str, members)), "dump"]
+        if mode in (4, 5):
+            lines += [f"clearCargo 1 {kill}", "dump"]
+        else:
+            operation = "remove" if mode == 0 else "kill"
+            if mode == 2:
+                lines.append(f"damage 1 0 {bits(150):08x} {now}")
+            else:
+                lines.append(f"{operation} 1 {now}")
+            lines.append("dump")
+        lines += ["process", "dump"]
+        if mode == 3:
+            lines += [f"erase 1 {now}", "dump"]
+        for identity in (3, 4):
+            lines += [f"check {identity} {now}", "dump"]
+        lines += ["process", "dump"]
+    return lines
+
+
 def event_cases(seed, scenes, targets=False):
     rng = random.Random(seed)
     lines = []
@@ -443,6 +487,8 @@ def run_c(library, lines):
             elif op == "transport":
                 status = lib.rw_world_set_transport_parent(world, *map(int, tokens))
                 include_transport = True
+            elif op == "clearCargo":
+                status = lib.rw_world_clear_cargo(world, *map(int, tokens))
             elif op == "pose":
                 identity = int(tokens[0])
                 raw = [int(value, 16) for value in tokens[1:]]
@@ -548,7 +594,9 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    if args.attachment_cargo:
+    if args.cargo_death:
+        lines = cargo_death_cases(args.seed, args.scenes)
+    elif args.attachment_cargo:
         lines = cargo_cases(args.seed, args.scenes)
     elif args.attachment_targets or args.attachment_transport:
         lines = transform_cases(args.seed, args.scenes, args.targets, inherit=True, transport=args.attachment_transport)
@@ -601,9 +649,10 @@ def main():
     parser.add_argument("--attachment-targets", action="store_true", help="Compare attachment forced/empty parent targets and scan timers with spatial updates")
     parser.add_argument("--attachment-transport", action="store_true", help="Compare real transport parent propagation with attachment space and target updates")
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
+    parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
-    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo)) > 1: parser.error("Choose one lifecycle scenario family")
+    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death)) > 1: parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
@@ -614,6 +663,7 @@ def main():
               "attachment_targets": args.attachment_targets,
               "attachment_transport": args.attachment_transport,
               "attachment_cargo": args.attachment_cargo,
+              "cargo_death": args.cargo_death,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

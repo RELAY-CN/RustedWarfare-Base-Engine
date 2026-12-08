@@ -102,7 +102,11 @@ fn main() {
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(1, cargo_count); assert_eq!([4], cargo);
         assert_eq!(0, rw_world_get_transport_parent(world, 4, &mut carrier)); assert_eq!(0, carrier);
-        assert_eq!(0, rw_world_set_cargo(world, 3, std::ptr::null(), 0));
+        assert_eq!(0, rw_world_clear_cargo(world, 3, 1));
+        assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
+        assert_eq!(0, cargo_count);
+        assert_eq!(0, rw_world_get_object(world, 4, &mut state));
+        assert_eq!(-1., state.health.health); assert_eq!(0, state.health.dead); assert_eq!(1, state.lifecycle.listed);
         assert_eq!(0, rw_world_kill(world, 3));
         assert_eq!(0, rw_world_get_attachments(world, 3, &mut attachment, slots.as_mut_ptr(), 1));
         assert_eq!(1, attachment.stored_slot_count); assert_eq!(0, slots[0].unit_id);

@@ -569,8 +569,13 @@ int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) 
 }
 
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
-    const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING;
+    const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING |
+        RW_DEATH_CLEAR_CARGO | RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO;
     if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
+    if ((policy & (RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO)) && !(policy & RW_DEATH_CLEAR_CARGO))
+        return RW_INVALID;
+    if ((policy & RW_DEATH_DEFER_CARGO) && !(policy & RW_DEATH_KEEP_WRECK)) return RW_INVALID;
+    if ((policy & RW_DEATH_CLEAR_CARGO) && (policy & RW_DEATH_BUILDING)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
@@ -718,6 +723,34 @@ int32_t rw_world_get_cargo(const rw_world *w, uint32_t id, uint32_t *count,
     if (capacity < e->cargo_count) return RW_CAPACITY;
     if (e->cargo_count) memcpy(ids,e->cargo,(size_t)e->cargo_count*sizeof(*ids));
     return RW_OK;
+}
+
+static int32_t clear_cargo_pending(rw_world *w, uint32_t slot, uint32_t kill_contents) {
+    rw_world_entry *parent=&w->pending.entries[slot];
+    for (uint32_t i=0; i<parent->cargo_count; ++i) {
+        rw_world_entry *child=&w->pending.entries[find_slot(w,parent->cargo[i])];
+        if (kill_contents && !child->has_health) return RW_NOT_FOUND;
+        /* 原版逐项读取父位置，不能预计算：货舱快照允许重复及自引用。 */
+        set_transport_parent(child,0);
+        child->unit.motion.x=parent->unit.motion.x+rw_cos_deg(parent->unit.motion.heading)*-9.0f;
+        child->unit.motion.y=parent->unit.motion.y+rw_sin_deg(parent->unit.motion.heading)*-9.0f;
+        if (!rw_finite_game_value(child->unit.motion.x) || !rw_finite_game_value(child->unit.motion.y))
+            return RW_INVALID;
+        if (kill_contents) child->health.health=-1.0f;
+    }
+    parent->cargo_count=0;
+    return RW_OK;
+}
+
+int32_t rw_world_clear_cargo(rw_world *w, uint32_t id, uint32_t kill_contents) {
+    if (!w || kill_contents>1) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    begin_step(w);
+    int32_t result=clear_cargo_pending(w,(uint32_t)slot,kill_contents);
+    if (result==RW_OK) commit_step(w,w->config.time_ms,w->config.tick);
+    return result;
 }
 
 int32_t rw_world_set_attachment_cargo(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
@@ -1742,9 +1775,14 @@ static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group
     unlink_cell(&w->pending,slot);
     /* 基础建筑在未建成时直接移除，不调用完成建筑的残骸回调。 */
     uint32_t policy = force_remove ? 0 : e->death_policy;
-    if ((policy & RW_DEATH_BUILDING) && e->health.build_progress < 1)
+    if ((policy & (RW_DEATH_BUILDING | RW_DEATH_CLEAR_CARGO)) && e->health.build_progress < 1)
         policy &= ~(uint32_t)(RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE);
     if (policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+    if ((e->death_policy & RW_DEATH_CLEAR_CARGO) &&
+        (force_remove || !(policy & RW_DEATH_DEFER_CARGO) || e->health.build_progress<1)) {
+        int32_t result=clear_cargo_pending(w,slot,(e->death_policy & RW_DEATH_KILL_CARGO)!=0);
+        if (result!=RW_OK) return result;
+    }
     if (!(policy & RW_DEATH_KEEP_WRECK)) {
         int32_t result = clear_lifecycle_pending(w,e,last_group);
         if (result != RW_OK) return result;
@@ -1760,6 +1798,12 @@ enum lifecycle_operation { KILL_OBJECT, REMOVE_ACTIVE_OBJECT, REMOVE_OBJECT };
 
 static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_group,
                                  enum lifecycle_operation operation) {
+    /* j.a() 先清舱再执行组件；bu() 则先清挂载，随后死亡/强制移除入口才清剩余货物。 */
+    if (operation==REMOVE_OBJECT && (w->pending.entries[root].death_policy & RW_DEATH_CLEAR_CARGO)) {
+        int32_t result=clear_cargo_pending(w,root,
+            (w->pending.entries[root].death_policy & RW_DEATH_KILL_CARGO)!=0);
+        if (result!=RW_OK) return result;
+    }
     if (operation == KILL_OBJECT && !w->pending.entries[root].health.dead) {
         int32_t result = emit_event_pending(w,root,RW_EVENT_DESTROYED,0);
         if (result != RW_OK) return result;

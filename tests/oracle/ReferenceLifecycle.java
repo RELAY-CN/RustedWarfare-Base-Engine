@@ -101,8 +101,21 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
             Object component=ReferenceUnits.field(Class.forName(ref.prefix+"game.units.custom.b.m"),"a").get(null);
             ((List<Object>)ReferenceUnits.get(definition,"h")).add(component);
-            ReferenceUnits.set(definition,"fi",(keep&1)!=0);
+            boolean cargoLifecycle=(keep&8)!=0;
+            ReferenceUnits.set(definition,"fi",cargoLifecycle ? (keep&32)!=0:(keep&1)!=0);
+            Class<?> logic=Class.forName(ref.prefix+"game.units.custom.logicBooleans.LogicBoolean");
+            ReferenceUnits.set(definition,"eV",ReferenceUnits.field(logic,(keep&16)!=0 ? "trueBoolean":"falseBoolean").get(null));
+            if (cargoLifecycle && (keep&1)!=0 && (keep&32)==0) {
+                Field wreck=ReferenceUnits.field(metadata,"an");
+                wreck.set(definition,ReferenceUnits.UNSAFE.allocateInstance(wreck.getType()));
+            }
             ReferenceUnits.set(definition,"bB",-1);
+            if (cargoLifecycle && Float.intBitsToFloat(health[7])<1) {
+                // 原版 NONE 效果避免加载音频/粒子；未建成返回及后续真实移除保持原样。
+                Object effect=ReferenceUnits.UNSAFE.allocateInstance(ReferenceUnits.field(metadata,"bx").getType());
+                ReferenceUnits.set(effect,"b",ReferenceUnits.field(metadata,"gf").get(null));
+                ReferenceUnits.set(definition,"bx",effect);
+            }
             // 队伍登记读取类型造价与收入；使用真实的零资源定义。
             for (String name:new String[]{"ch","co","cv","cw"})
                 ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
@@ -505,6 +518,19 @@ public final class ReferenceLifecycle {
                     case "attachmentTargets" -> attachmentTargets(in);
                     case "attachmentCargo" -> attachmentCargo(in);
                     case "cargo" -> cargo(in);
+                    case "clearCargo" -> {
+                        Object u=world.reference(in.nextInt()); boolean kill=in.nextInt()!=0;
+                        if (ref.apk) {
+                            // APK 把 h(bool) 内联到 di()；只替换输入条件，执行真实清舱方法后恢复。
+                            Object definition=ReferenceUnits.get(u,"x"), saved=ReferenceUnits.get(definition,"eV");
+                            Class<?> logic=Class.forName(ref.prefix+"game.units.custom.logicBooleans.LogicBoolean");
+                            ReferenceUnits.set(definition,"eV",ReferenceUnits.field(logic,kill ? "trueBoolean":"falseBoolean").get(null));
+                            try {
+                                Method clear=customType.getDeclaredMethod("di");
+                                clear.setAccessible(true); clear.invoke(u);
+                            } finally { ReferenceUnits.set(definition,"eV",saved); }
+                        } else customType.getMethod("h",boolean.class).invoke(u,kill);
+                    }
                     case "transport" -> {
                         Object u=world.reference(in.nextInt());
                         world.set(u,"cN",world.reference(in.nextInt()));

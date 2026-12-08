@@ -83,7 +83,8 @@ static void attachment_rollback(void) {
     for (unsigned mode=0;mode<5;++mode) for (size_t nth=1;;++nth) {
         uint32_t root;
         fail_at=0;
-        rw_world *w=fixture(RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE,&root);
+        rw_world *w=fixture(RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE|
+            RW_DEATH_CLEAR_CARGO|RW_DEATH_KILL_CARGO,&root);
         uint32_t outer=root%6+1,nested=(root+1)%6+1,leaf=(root+2)%6+1,survivor=(root+3)%6+1;
         uint32_t keep[]={1,0,0};
         rw_event_listener listeners[]={
@@ -107,11 +108,13 @@ static void attachment_rollback(void) {
         REQUIRE(RW_OK == rw_world_attach(w,nested,leaf,2));
         REQUIRE(RW_OK == rw_world_attach(w,root,survivor,0));
         REQUIRE(RW_OK == rw_world_set_cargo(w,outer,&root,1));
-        REQUIRE(RW_OK == rw_world_set_cargo(w,root,(uint32_t[]){nested,survivor},2));
+        uint32_t passenger=(root+4)%6+1;
+        REQUIRE(RW_OK == rw_world_set_cargo(w,root,(uint32_t[]){nested,survivor,passenger},3));
+        REQUIRE(RW_OK == rw_world_set_transport_parent(w,passenger,root));
         REQUIRE(RW_OK == rw_world_set_cargo(w,nested,&leaf,1));
         rw_world_entry before[6];
         rw_attachment_slot slots[6][3];
-        uint32_t targets[6][3],order[6],cargo[6][2];
+        uint32_t targets[6][3],order[6],cargo[6][3];
         memcpy(before,w->current.entries,sizeof(before));
         memcpy(order,w->order,sizeof(order));
         for (unsigned i=0;i<6;++i) {
@@ -147,6 +150,12 @@ static void attachment_rollback(void) {
         REQUIRE(mode==3 ? object.lifecycle.listed : object.lifecycle.removed);
         REQUIRE(RW_OK == rw_world_get_object(w,survivor,&object));
         REQUIRE(object.lifecycle.listed && !object.health.dead);
+        REQUIRE(RW_OK == rw_world_get_object(w,passenger,&object));
+        REQUIRE(!object.health.dead && object.lifecycle.listed);
+        REQUIRE(object.health.health==((mode==0 || mode==1 || mode==4) ? -1.0f:100.0f));
+        uint32_t carrier;
+        REQUIRE(RW_OK == rw_world_get_transport_parent(w,passenger,&carrier));
+        REQUIRE(carrier==((mode==0 || mode==1 || mode==4) ? 0:root));
         REQUIRE(rw_world_event_count(w)>1);
         REQUIRE(RW_OK == rw_world_process_events(w));
         REQUIRE(0 == rw_world_event_count(w));
