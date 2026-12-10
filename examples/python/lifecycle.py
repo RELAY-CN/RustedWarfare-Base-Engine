@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
-from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform,
+from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
                           load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH)
 from rw_combat import HealthState, DamageResult, TargetState
@@ -35,6 +35,14 @@ try:
     print(lib.rw_world_count(world), lib.rw_world_object_count(world), identity.value,
           state.lifecycle.death_ms, state.health.dead, state.lifecycle.present,
           state.lifecycle.removed, state.lifecycle.team_registered, counts.total, result.death_requested)
+    fall = DeathFallState(acceleration=.06, keep_wreck=1)
+    assert lib.rw_world_set_death_fall(world, 1, C.byref(fall)) == 0
+    assert lib.rw_world_set_height(world, 1, .01) == 0
+    for delta in (1, 0, 0):
+        assert lib.rw_world_step(world, delta) == 0
+    assert lib.rw_world_get_death_fall(world, 1, C.byref(fall)) == 0
+    assert fall.landed == 1 and fall.finished == 1 and fall.velocity == 0
+    assert lib.rw_world_collide(world, 0, -1, 0) == 0
     assert lib.rw_world_remove_wreck(world, 1) == 0
     assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
     print(lib.rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed)

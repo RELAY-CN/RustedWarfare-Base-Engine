@@ -19,6 +19,7 @@ public final class ReferenceLifecycle {
     boolean includeTargetTimers;
     boolean includeTransport;
     boolean includeCargo;
+    final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
     final IdentityHashMap<Object,Integer> eventTypes=new IdentityHashMap<>();
@@ -65,6 +66,7 @@ public final class ReferenceLifecycle {
         includeTargetTimers=false;
         includeTransport=false;
         includeCargo=false;
+        falling.clear();
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
         // 两个延迟列表也必须清理，不能让上一场景的待添加/删除污染后续场景。
@@ -348,8 +350,60 @@ public final class ReferenceLifecycle {
             ReferenceUnits.set(layer,"b",width); ReferenceUnits.set(layer,"c",height);
             ReferenceUnits.set(layer,"n",Class.forName("android.graphics.Point").getConstructor().newInstance());
         }
-        for (var pair:Map.of("y",1,"C",5,"D",6,"E",7).entrySet())
+        for (var pair:Map.of("y",1,"A",4,"C",5,"D",6,"E",7).entrySet())
             ReferenceUnits.set(world.pathEngine,pair.getKey(),Array.get(array,pair.getValue()));
+    }
+
+    void tiles(Scanner in) throws Exception {
+        Object map=world.get(ref.engine,"bL");
+        int width=((Number)ReferenceUnits.get(map,ref.apk ? "D":"C")).intValue();
+        int height=((Number)ReferenceUnits.get(map,ref.apk ? "E":"D")).intValue();
+        mapCells=in.nextInt();
+        if (mapCells!=width*height) throw new IllegalArgumentException("Tile count");
+        var bytes=new ByteArrayOutputStream();
+        try (var data=new DataOutputStream(bytes)) {
+            data.writeInt(width); data.writeInt(height);
+            for (int i=0;i<mapCells*6;++i) data.writeByte(in.nextInt());
+        }
+        // 复用真实地图/代价构造夹具，并共享当前引擎 singleton。
+        var mapper=new ReferenceMap(ref,world.referenceJar);
+        mapper.run(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())),
+            new DataOutputStream(OutputStream.nullOutputStream()),false);
+        world.pathEngine=mapper.path;
+        ReferenceUnits.set(ref.engine,ref.apk ? "bR":"bU",world.pathEngine);
+        Object costs=ReferenceUnits.get(world.pathEngine,"v");
+        for (var pair:Map.of("y",1,"A",4,"C",5,"D",6,"E",7).entrySet())
+            ReferenceUnits.set(world.pathEngine,pair.getKey(),Array.get(costs,pair.getValue()));
+    }
+
+    void fall(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()), definition=ReferenceUnits.get(u,"x");
+        int[] state=ReferenceUnits.read(in,6), motion=ReferenceUnits.read(in,21);
+        for (int i:new int[]{0,1,2,3,6,7,9})
+            ReferenceUnits.set(u,ref.motionFields[i],Float.intBitsToFloat(motion[i]));
+        ReferenceUnits.set(u,"j",1f);
+        ReferenceUnits.set(ReferenceUnits.get(u,"y"),"j",Float.intBitsToFloat(motion[10]));
+        ReferenceUnits.set(definition,"dX",motion[18]!=0);
+        ReferenceUnits.set(definition,"dY",motion[19]!=0);
+        ReferenceUnits.set(u,"g",in.nextInt()==0);
+        ReferenceUnits.set(u,"f",Float.intBitsToFloat(state[0]));
+        ReferenceUnits.set(definition,"dW",Float.intBitsToFloat(state[1]));
+        ReferenceUnits.field(ref.orderable,"b").setFloat(u,Float.intBitsToFloat(state[2]));
+        Field wreck=ReferenceUnits.field(definition.getClass(),"an");
+        wreck.set(definition,state[3]!=0 ? ReferenceUnits.UNSAFE.allocateInstance(wreck.getType()):null);
+        ReferenceUnits.set(u,"k",state[4]!=0); ReferenceUnits.set(u,"l",state[5]!=0);
+        falling.add(u); includeTransforms=true;
+    }
+
+    void step(float delta) throws Exception {
+        time((int)((float)world.time+delta*16.666666f));
+        world.set(ref.engine,"bx",++world.tick);
+        for (Object u:new ArrayList<>(objects)) {
+            if ((Boolean)ReferenceUnits.get(u,ref.apk ? "el":"ej")) continue;
+            ref.unitBase.getMethod("a",float.class).invoke(u,delta);
+        }
+        world.dispatch.invoke(null,delta);
+        processEvents();
     }
 
     void footprint(Scanner in) throws Exception {
@@ -472,6 +526,14 @@ public final class ReferenceLifecycle {
             ReferenceUnits.bits(out,members.size());
             for (Object member:members) ReferenceUnits.bits(out,world.id(member));
         }
+        if (!falling.isEmpty()) for (Object u:created) {
+            ReferenceUnits.bits(out,falling.contains(u));
+            if (!falling.contains(u)) continue;
+            Object definition=ReferenceUnits.get(u,"x");
+            for (Object value:new Object[]{ReferenceUnits.get(u,"f"),ReferenceUnits.get(definition,"dW"),
+                    ReferenceUnits.field(ref.orderable,"b").get(u),ReferenceUnits.get(definition,"an")!=null,
+                    ReferenceUnits.get(u,"k"),ReferenceUnits.get(u,"l")}) ReferenceUnits.bits(out,value);
+        }
         if (includeEvents) {
             for (Object u:created) {
                 boolean custom=customType.isInstance(u);
@@ -565,6 +627,9 @@ public final class ReferenceLifecycle {
                     }
                     case "targets" -> targets(in);
                     case "layers" -> layers(in);
+                    case "tiles" -> tiles(in);
+                    case "fall" -> fall(in);
+                    case "step" -> step(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                     case "footprint" -> footprint(in);
                     case "buildings" -> buildings(in);
                     case "move" -> {

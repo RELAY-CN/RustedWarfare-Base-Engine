@@ -645,7 +645,7 @@ static int health_death_policy(void) {
         rw_object_state state;
         /* 基础受击只报告数值死亡请求，不执行自定义类型检查。 */
         CHECK(RW_OK == rw_world_health_damage(w,1,0,NULL,0,&result));
-        CHECK((values[i]<=0)==result.death_requested);
+        CHECK((values[i]<=0)==(result.death_requested!=0));
         CHECK(RW_OK == rw_world_get_object(w,1,&state));
         CHECK(rw_float_bits(values[i])==rw_float_bits(state.health.health) && !state.health.dead);
         CHECK(RW_OK == rw_world_check_death(w,1));
@@ -719,7 +719,7 @@ static int cargo_lifecycle(void) {
             rw_world_damage(w,1,200,NULL,0,&damage) : rw_world_kill(w,1)));
         rw_object_state state;
         CHECK(RW_OK == rw_world_get_object(w,1,&state));
-        CHECK(state.health.dead==(mode!=0) && state.lifecycle.present==(mode!=0 && mode!=4));
+        CHECK((state.health.dead!=0)==(mode!=0) && (state.lifecycle.present!=0)==(mode!=0 && mode!=4));
         uint32_t count, ids[4], parent;
         CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,4));
         CHECK(count==(mode==3 ? 3u:0u));
@@ -1123,6 +1123,152 @@ static int target_references(void) {
     return 0;
 }
 
+static int death_fall(void) {
+    CHECK(24 == rw_death_fall_state_size());
+    for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,100,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        rw_map_tile tiles[4]={0};
+        for (unsigned i=0; i<4; ++i) tiles[i].ground.flags=RW_TILE_PRESENT|(liquid ? RW_TILE_WATER:0);
+        CHECK(RW_OK == rw_world_set_map_tiles(w,tiles,4));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state u=world_unit(id);
+            u.motion.x=100; u.motion.y=100;
+            u.motion.throttle=0; u.motion.vx=0; u.motion.vy=0;
+            u.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+            rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&u));
+            CHECK(RW_OK == rw_world_set_health(w,id,&h));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|
+                RW_DEATH_KILL_CARGO|RW_DEATH_DEFER_CARGO,1));
+        }
+        rw_death_fall_state fall={.acceleration=.06f,.keep_wreck=keep}, observed;
+        CHECK(RW_NOT_FOUND == rw_world_get_death_fall(w,1,&observed));
+        CHECK(RW_OK == rw_world_set_death_fall(w,1,&fall));
+        CHECK(RW_OK == rw_world_set_height(w,1,.01f));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        CHECK(RW_OK == rw_world_kill(w,1));
+        CHECK(RW_OK == rw_world_step(w,1));
+        float height;
+        CHECK(RW_OK == rw_world_get_height(w,1,&height) && height<0);
+        CHECK(RW_OK == rw_world_get_death_fall(w,1,&observed) && !observed.landed);
+        uint32_t count, parent;
+        CHECK(RW_CAPACITY == rw_world_get_cargo(w,1,&count,NULL,0) && count==1);
+        /* 零步长仍执行落地分支，但不会把沉没合并到同一帧。 */
+        CHECK(RW_OK == rw_world_step(w,0));
+        CHECK(RW_OK == rw_world_get_death_fall(w,1,&observed) && observed.landed && !observed.finished);
+        CHECK(0 == rw_float_bits(observed.velocity));
+        CHECK(RW_OK == rw_world_get_cargo(w,1,&count,NULL,0) && !count);
+        CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && !parent);
+        rw_object_state object;
+        CHECK(RW_OK == rw_world_get_object(w,2,&object) && object.health.health==-1 && object.health.dead);
+        CHECK(116 == object.lifecycle.death_ms);
+        CHECK(RW_OK == rw_world_get_object(w,1,&object) && object.lifecycle.present==keep);
+        CHECK(object.lifecycle.death_ms==(keep ? 100:116));
+        if (keep) {
+            CHECK(RW_OK == rw_world_step(w,1));
+            CHECK(RW_OK == rw_world_get_height(w,1,&height));
+            CHECK(RW_OK == rw_world_get_death_fall(w,1,&observed));
+            CHECK(liquid ? height<0 && !observed.finished:height==0 && observed.finished);
+            if (liquid) {
+                CHECK(RW_OK == rw_world_set_height(w,1,-9.99f));
+                observed.velocity=1;
+                CHECK(RW_OK == rw_world_set_death_fall(w,1,&observed));
+                CHECK(RW_OK == rw_world_step(w,1));
+                CHECK(RW_OK == rw_world_get_height(w,1,&height) && height < -10);
+                CHECK(RW_OK == rw_world_get_death_fall(w,1,&observed) && !observed.finished);
+                CHECK(RW_OK == rw_world_step(w,1));
+                float after;
+                CHECK(RW_OK == rw_world_get_height(w,1,&after) && rw_float_bits(height)==rw_float_bits(after));
+                CHECK(RW_OK == rw_world_get_death_fall(w,1,&observed) && observed.finished);
+            }
+        }
+        rw_world_destroy(w);
+    }
+    return 0;
+}
+
+static int death_fall_errors(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={3,2,2,100,100,100,0};
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=3; ++id) {
+        rw_unit_state u=world_unit(id);
+        u.motion.x=u.motion.y=100;
+        u.motion.throttle=u.motion.vx=u.motion.vy=0;
+        u.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+        CHECK(RW_OK == rw_world_add(w,&u));
+        if (id==3) continue;
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_set_health(w,id,&health));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|
+            RW_DEATH_KILL_CARGO|RW_DEATH_DEFER_CARGO,1));
+        rw_death_fall_state fall={.acceleration=.06f,.keep_wreck=0,.landed=id==2};
+        CHECK(RW_OK == rw_world_set_death_fall(w,id,&fall));
+        CHECK(RW_OK == rw_world_kill(w,id));
+    }
+    rw_death_fall_state before,after;
+    CHECK(RW_OK == rw_world_get_death_fall(w,1,&before));
+    for (unsigned field=0; field<6; ++field) {
+        after=before;
+        if (field==0) after.velocity=NAN;
+        if (field==1) after.acceleration=INFINITY;
+        if (field==2) after.movement_lock=1000001;
+        if (field==3) after.keep_wreck=2;
+        if (field==4) after.landed=2;
+        if (field==5) after.finished=2;
+        CHECK(RW_INVALID == rw_world_set_death_fall(w,1,&after));
+        CHECK(RW_OK == rw_world_get_death_fall(w,1,&after) && !memcmp(&before,&after,sizeof(before)));
+    }
+    /* 清舱到第二项才失败：先前货物和 landed 也必须恢复。 */
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2,3},2));
+    rw_object_state old[3],actual;
+    for (unsigned i=0;i<3;++i) CHECK(RW_OK == rw_world_get_object(w,i+1,&old[i]));
+    CHECK(RW_NOT_FOUND == rw_world_step(w,1));
+    for (unsigned i=0;i<3;++i) {
+        CHECK(RW_OK == rw_world_get_object(w,i+1,&actual));
+        CHECK(!memcmp(&old[i],&actual,sizeof(actual)));
+    }
+    CHECK(RW_OK == rw_world_get_death_fall(w,1,&after) && !memcmp(&before,&after,sizeof(before)));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,NULL,0));
+    rw_tile_cost cells[4]={{0}};
+    CHECK(RW_OK == rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,4));
+    /* 首个残骸已移除后，后序残骸缺地面元数据仍要回滚整帧。 */
+    CHECK(RW_NOT_FOUND == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&actual) && actual.lifecycle.present);
+    CHECK(RW_OK == rw_world_get_death_fall(w,1,&after) && !memcmp(&before,&after,sizeof(before)));
+    int32_t ms,tick;
+    CHECK(RW_OK == rw_world_clock(w,&ms,&tick) && ms==100 && tick==0);
+    rw_map_tile tiles[4]={0};
+    CHECK(RW_OK == rw_world_set_map_tiles(w,tiles,4));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,1,&actual) && !actual.lifecycle.present);
+    CHECK(RW_OK == rw_world_get_death_fall(w,2,&after) && after.finished);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int death_fall_auto_remove(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={1,2,2,100,100,100,0};
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    rw_unit_state unit=world_unit(1);
+    CHECK(RW_OK == rw_world_add(w,&unit));
+    rw_health_state health={.health=0,.max_health=100,.build_progress=1};
+    CHECK(RW_OK == rw_world_set_health(w,1,&health));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,1,0,1));
+    rw_death_fall_state fall={.acceleration=.06f,.keep_wreck=0};
+    CHECK(RW_OK == rw_world_set_death_fall(w,1,&fall));
+    CHECK(RW_OK == rw_world_step(w,1));
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,1,&object) && !object.lifecycle.present && object.lifecycle.removed);
+    CHECK(RW_OK == rw_world_get_death_fall(w,1,&fall) && !fall.landed && !fall.finished);
+    rw_world_destroy(w);
+    return 0;
+}
+
 int main(void) {
     CHECK(sizeof(rw_health_state)==44 && sizeof(rw_damage_factors)==12 && sizeof(rw_damage_result)==8);
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
@@ -1131,7 +1277,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
-    CHECK(!attachment_cargo() && !cargo_lifecycle() && !health_death_policy());
+    CHECK(!attachment_cargo() && !cargo_lifecycle() && !health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

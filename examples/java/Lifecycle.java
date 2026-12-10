@@ -37,6 +37,14 @@ public final class Lifecycle {
                     id.get(JAVA_INT,0),life.get(JAVA_LONG,0),state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40),
                     life.get(JAVA_INT,12),life.get(JAVA_INT,16),life.get(JAVA_INT,20),
                     counts.get(JAVA_INT,0),result.get(JAVA_INT,4));
+                var fall=arena.allocate(RwWorld.DEATH_FALL);
+                fall.set(JAVA_FLOAT,4,.06f); fall.set(JAVA_INT,12,1);
+                world.setDeathFall(1,fall); world.setHeight(1,.01f);
+                world.step(1); world.step(0); world.step(0);
+                world.getDeathFall(1,fall);
+                if (fall.get(JAVA_INT,16)!=1 || fall.get(JAVA_INT,20)!=1 || fall.get(JAVA_FLOAT,0)!=0)
+                    throw new AssertionError("Fall must cross zero, land and finish on separate updates");
+                world.collide(0,-1,0);
                 world.removeWreck(1);
                 world.getObject(1,state);
                 System.out.printf("%d %d %d%n",world.objectCount(),life.get(JAVA_INT,12),life.get(JAVA_INT,16));

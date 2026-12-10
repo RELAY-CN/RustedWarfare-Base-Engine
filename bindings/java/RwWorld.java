@@ -33,6 +33,8 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout ATTACHMENT=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout ATTACHMENT_SLOT=MemoryLayout.sequenceLayout(2,JAVA_INT);
     public static final MemoryLayout ATTACHMENT_TRANSFORM=MemoryLayout.sequenceLayout(8,JAVA_INT);
+    public static final MemoryLayout DEATH_FALL=MemoryLayout.structLayout(
+        JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final int ONLY_PARENT_TARGET=1, INHERIT_TARGET_IF_EMPTY=2;
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
     public static final int TRANSPORT_UNLOADED_OR_REMOVED=4, LEFT_TRANSPORT=5;
@@ -61,6 +63,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
     private final MethodHandle setTransportParent,getTransportParent;
+    private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setAttachmentCargo;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
@@ -122,6 +125,7 @@ public final class RwWorld implements AutoCloseable {
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
                 (int)bind("rw_attachment_transform_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT_TRANSFORM.byteSize() ||
+                (int)bind("rw_death_fall_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=DEATH_FALL.byteSize() ||
                 (int)bind("rw_event_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_STATE.byteSize() ||
                 (int)bind("rw_event_listener_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_LISTENER.byteSize() ||
                 (int)bind("rw_queued_event_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=QUEUED_EVENT.byteSize())
@@ -144,6 +148,8 @@ public final class RwWorld implements AutoCloseable {
             updateAttachments=bind("rw_world_update_attachments",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT));
             setHeight=bind("rw_world_set_height",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             getHeight=bind("rw_world_get_height",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setDeathFall=bind("rw_world_set_death_fall",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getDeathFall=bind("rw_world_get_death_fall",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setAttachmentTargets=bind("rw_world_set_attachment_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setTargetTimer=bind("rw_world_set_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             getTargetTimer=bind("rw_world_get_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
@@ -353,6 +359,24 @@ public final class RwWorld implements AutoCloseable {
     /** 读取单位高度，包括仍被引用的残骸。 */
     public void getHeight(int id,MemorySegment height) throws Throwable {
         check((int)getHeight.invokeExact(handle(),id,RwCombat.sized(height,JAVA_FLOAT,true)));
+    }
+    /**
+     * 装入死亡坠落快照，后续由 {@link #step(float)} 推进。
+     * @param id 已启用生命周期的非建筑对象 ID
+     * @param state 六字段 {@link #DEATH_FALL} 布局；高度通过 setHeight 装入
+     * @throws Throwable 缓冲无效、C 状态校验失败或原生调用失败
+     */
+    public void setDeathFall(int id,MemorySegment state) throws Throwable {
+        check((int)setDeathFall.invokeExact(handle(),id,RwCombat.sized(state,DEATH_FALL,false)));
+    }
+    /**
+     * 读取坠落快照，包括仍被引用的移除对象。
+     * @param id 对象 ID
+     * @param state 可写的 {@link #DEATH_FALL} 输出缓冲
+     * @throws Throwable 未装入快照、缓冲无效或原生调用失败
+     */
+    public void getDeathFall(int id,MemorySegment state) throws Throwable {
+        check((int)getDeathFall.invokeExact(handle(),id,RwCombat.sized(state,DEATH_FALL,true)));
     }
     public void setTargets(int id,MemorySegment state,MemorySegment ids) throws Throwable {
         RwCombat.sized(state,RwCombat.TARGETS,false);

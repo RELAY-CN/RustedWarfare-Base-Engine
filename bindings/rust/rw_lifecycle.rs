@@ -64,6 +64,14 @@ pub struct AttachmentTransform {
 pub const ONLY_PARENT_TARGET: u32 = 1;
 pub const INHERIT_TARGET_IF_EMPTY: u32 = 2;
 
+/// 死亡坠落快照；高度独立存储，跨帧标志由 C 世界推进。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct DeathFallState {
+    pub velocity: f32, pub acceleration: f32, pub movement_lock: f32,
+    pub keep_wreck: u32, pub landed: u32, pub finished: u32,
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct EventListener {
@@ -100,6 +108,10 @@ unsafe extern "C" {
     pub fn rw_object_state_size() -> u32;
     pub fn rw_attachment_state_size() -> u32;
     pub fn rw_attachment_transform_size() -> u32;
+    pub fn rw_death_fall_state_size() -> u32;
+    /// 装入快照后由 world_step 更新死亡且仍存在的对象；失败不改状态。
+    pub fn rw_world_set_death_fall(world: *mut c_void, id: u32, state: *const DeathFallState) -> i32;
+    pub fn rw_world_get_death_fall(world: *const c_void, id: u32, state: *mut DeathFallState) -> i32;
     pub fn rw_world_set_attachment_transforms(world: *mut c_void, id: u32,
         transforms: *const AttachmentTransform, count: u32) -> i32;
     pub fn rw_world_set_attachment_targets(world: *mut c_void, id: u32,

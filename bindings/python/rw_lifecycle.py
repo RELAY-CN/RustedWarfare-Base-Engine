@@ -49,6 +49,12 @@ class AttachmentTransform(C.Structure):
 ONLY_PARENT_TARGET, INHERIT_TARGET_IF_EMPTY = 1, 2
 
 
+class DeathFallState(C.Structure):
+    """死亡坠落快照；高度独立存储，跨帧标志由 C 世界推进。"""
+    _fields_ = [(name, C.c_float) for name in ("velocity", "acceleration", "movement_lock")] + [
+        (name, C.c_uint32) for name in ("keep_wreck", "landed", "finished")]
+
+
 class EventListener(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
 
@@ -66,6 +72,7 @@ def load(path):
     for name, layout in (("rw_lifecycle_state_size", LifecycleState), ("rw_object_state_size", ObjectState),
                          ("rw_attachment_state_size", AttachmentState), ("rw_event_state_size", EventState),
                          ("rw_attachment_transform_size", AttachmentTransform),
+                         ("rw_death_fall_state_size", DeathFallState),
                          ("rw_event_listener_size", EventListener), ("rw_queued_event_size", QueuedEvent)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -91,6 +98,8 @@ def load(path):
         "update_attachments": [C.c_uint32],
         "set_height": [C.c_uint32, C.c_float],
         "get_height": [C.c_uint32, C.POINTER(C.c_float)],
+        "set_death_fall": [C.c_uint32, C.POINTER(DeathFallState)],
+        "get_death_fall": [C.c_uint32, C.POINTER(DeathFallState)],
         "set_transport_parent": [C.c_uint32, C.c_uint32],
         "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
         "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],

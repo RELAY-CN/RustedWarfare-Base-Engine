@@ -38,6 +38,14 @@ fn main() {
         println!("{} {} {} {} {} {} {} {} {} {}", rw_world_count(world), rw_world_object_count(world),
             id, state.lifecycle.death_ms, state.health.dead, state.lifecycle.present,
             state.lifecycle.removed, state.lifecycle.team_registered, counts.total, result.death_requested);
+        assert_eq!(size_of::<DeathFallState>(), rw_death_fall_state_size() as usize);
+        let mut fall = DeathFallState { acceleration: 0.06, keep_wreck: 1, ..Default::default() };
+        assert_eq!(0, rw_world_set_death_fall(world, 1, &fall));
+        assert_eq!(0, rw_world_set_height(world, 1, 0.01));
+        for delta in [1., 0., 0.] { assert_eq!(0, rw_world_step(world, delta)); }
+        assert_eq!(0, rw_world_get_death_fall(world, 1, &mut fall));
+        assert_eq!(1, fall.landed); assert_eq!(1, fall.finished); assert_eq!(0., fall.velocity);
+        assert_eq!(0, rw_world_collide(world, 0., -1, 0));
         assert_eq!(0, rw_world_remove_wreck(world, 1));
         assert_eq!(0, rw_world_get_object(world, 1, &mut state));
         println!("{} {} {}", rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed);

@@ -10,10 +10,15 @@ public final class ReferenceMap {
     final Map<Integer,Integer> indices = new HashMap<>();
     final List<Object> palette = new ArrayList<>();
     final boolean apk;
+    Object path;
 
     ReferenceMap(boolean apk, Path jar) throws Exception {
-        ref = new ReferenceUnits(apk, jar);
-        this.apk = apk;
+        this(new ReferenceUnits(apk,jar),jar);
+    }
+
+    ReferenceMap(ReferenceUnits ref, Path jar) throws Exception {
+        this.ref = ref;
+        this.apk = ref.apk;
         tileClass = Class.forName(ref.prefix + "game.b." + (apk ? "i" : "g"));
         layerClass = Class.forName(ref.prefix + "game.b." + (apk ? "g" : "e"));
         pathClass = ReferenceUnits.field(ref.engineBase, apk ? "bR" : "bU").getType();
@@ -58,7 +63,7 @@ public final class ReferenceMap {
             ReferenceUnits.set(layer,"q",layers[k]);
             ReferenceUnits.set(map,names[k],layer);
         }
-        Object path = ReferenceUnits.UNSAFE.allocateInstance(pathClass);
+        path = ReferenceUnits.UNSAFE.allocateInstance(pathClass);
         ReferenceUnits.set(path,"q",map);
         ReferenceUnits.set(path,"s",(short)width); ReferenceUnits.set(path,"t",(short)height);
         ReferenceUnits.set(path,"u",new ArrayList<>());

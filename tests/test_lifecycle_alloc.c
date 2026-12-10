@@ -220,6 +220,31 @@ static void cargo_rollback(void) {
     printf("Cargo allocation rollback: %u injected failures, set/rules/update/step, no retained allocations\n",failures);
 }
 
+static void cargo_invalid_reference(void) {
+    rw_world *w=NULL;
+    rw_world_config config={2,32,32,20,20,0,0};
+    REQUIRE(RW_OK == rw_world_create(&config,&w));
+    for (uint32_t id=1; id<=2; ++id) {
+        rw_unit_state unit={.id=id,.radius=5,.mass=100,
+            .flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+            .motion={.x=100,.y=100,.y_scale=1}};
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        REQUIRE(RW_OK == rw_world_add(w,&unit));
+        REQUIRE(RW_OK == rw_world_set_health(w,id,&health));
+        REQUIRE(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    REQUIRE(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+    /* 仅模拟事务级联删除留下的失效快照，公开 setter 本身会拒绝该 ID。 */
+    w->current.entries[0].cargo[0]=99;
+    REQUIRE(RW_NOT_FOUND == rw_world_clear_cargo(w,1,0));
+    uint32_t count=0, id=0;
+    REQUIRE(RW_CAPACITY == rw_world_get_cargo(w,1,&count,NULL,0) && count==1);
+    REQUIRE(RW_OK == rw_world_get_cargo(w,1,&count,&id,1) && id==99);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    puts("Cargo invalid references return not found without dereference or partial commit");
+}
+
 static int32_t event_operation(rw_world *w, unsigned mode) {
     if (mode==0) {
         rw_event_state state={2,9,1};
@@ -286,7 +311,119 @@ static void event_rollback(void) {
     printf("Event allocation rollback: %u injected failures, replace/emit/process/step, no partial state or retained allocations\n",failures);
 }
 
+static void fall_rollback(void) {
+    unsigned failures=0;
+    for (unsigned building=0; building<2; ++building) for (size_t nth=1;;++nth) {
+        fail_at=0;
+        uint32_t leader;
+        rw_world *w=fixture(RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|
+            RW_DEATH_KILL_CARGO|RW_DEATH_DEFER_CARGO,&leader);
+        if (building) {
+            /* 内部夹具保留路线和编队，用来在通知占位后继续触发真实分配。 */
+            w->current.entries[0].footprint=(rw_unit_footprint){.kind=RW_FOOTPRINT_BUILDING,.movement={-1,-1,1,1}};
+            w->current.entries[0].death_policy=RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK;
+            w->current.entries[0].unit.flags &= ~(uint32_t)(RW_UNIT_MOBILE|RW_UNIT_CAN_MOVE);
+            w->current.entries[0].health.health=-1;
+            REQUIRE(RW_OK == rw_world_rebuild_buildings(w));
+        } else {
+            REQUIRE(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2,3},2));
+            REQUIRE(RW_OK == rw_world_set_transport_parent(w,2,1));
+            REQUIRE(RW_OK == rw_world_set_transport_parent(w,3,1));
+            rw_death_fall_state fall={.acceleration=.06f};
+            REQUIRE(RW_OK == rw_world_set_death_fall(w,1,&fall));
+            REQUIRE(RW_OK == rw_world_kill(w,1));
+        }
+        rw_world_entry before[6]; memcpy(before,w->current.entries,sizeof(before));
+        rw_tile_cost land[1024]; memcpy(land,w->layers[RW_MOVE_LAND],sizeof(land));
+        rw_world_config config=w->config;
+        uint32_t count=w->count, object_count=w->current.object_count;
+        uint64_t group=w->last_group;
+        size_t initial=live_allocations;
+        allocation_calls=0; fail_at=nth;
+        int32_t result=rw_world_step(w,0);
+        fail_at=0;
+        if (result==RW_ALLOCATION) {
+            REQUIRE(initial==live_allocations && group==w->last_group);
+            REQUIRE(count==w->count && object_count==w->current.object_count);
+            REQUIRE(!memcmp(&config,&w->config,sizeof(config)));
+            REQUIRE(!memcmp(before,w->current.entries,sizeof(before)));
+            REQUIRE(!memcmp(land,w->layers[RW_MOVE_LAND],sizeof(land)));
+            REQUIRE(!w->building_changes[RW_MOVE_LAND] && !w->clearance_changes[RW_MOVE_LAND]);
+            ++failures;
+            REQUIRE(RW_OK == rw_world_step(w,0));
+        } else REQUIRE(RW_OK == result);
+        REQUIRE(w->current.entries[0].health.dead);
+        if (!building) {
+            REQUIRE(w->current.entries[0].removed && w->current.entries[0].fall.landed);
+            REQUIRE(w->current.entries[1].health.dead && w->current.entries[2].health.dead);
+        }
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (result==RW_OK) break;
+    }
+    REQUIRE(failures>2);
+    printf("Fall/frame death rollback: %u injected failures, no partial state or retained allocations\n",failures);
+}
+
+static void frame_route_death(void) {
+    unsigned failures=0;
+    for (unsigned route_kind=0; route_kind<3; ++route_kind) for (size_t nth=1;;++nth) {
+    fail_at=0;
+    rw_world *w=NULL;
+    rw_world_config config={2,16,16,20,20,0,0};
+    REQUIRE(RW_OK == rw_world_create(&config,&w));
+    rw_tile_cost land[256]={{0}};
+    for (unsigned i=0;i<256;++i) land[i].clearance=4;
+    REQUIRE(RW_OK == rw_world_set_cost_layer(w,RW_MOVE_LAND,land,256));
+    for (uint32_t id=1;id<=2;++id) {
+        rw_unit_state unit={.id=id,.radius=1,.mass=1,
+            .flags=RW_UNIT_MOBILE|RW_UNIT_ORDERABLE|RW_UNIT_CAN_MOVE|RW_UNIT_ACTIVE,
+            .motion={.x=50,.y=50,.speed=1,.y_scale=1,.turn_speed=4,.acceleration=.1f}};
+        rw_health_state health={.health=id==1 ? 100.0f:-1.0f,.max_health=100,.build_progress=1};
+        REQUIRE(RW_OK == rw_world_add(w,&unit));
+        REQUIRE(RW_OK == rw_world_set_health(w,id,&health));
+        REQUIRE(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    REQUIRE(RW_OK == rw_world_configure_attachments(w,2,(uint32_t[]){0},1,1));
+    REQUIRE(RW_OK == rw_world_attach(w,2,1,0));
+    /* 父的目标复制发生在子路线清理之后，覆盖已释放新路线后的整帧失败。 */
+    REQUIRE(RW_OK == rw_world_set_targets(w,2,&(rw_target_state){1,1,1},(uint32_t[]){1}));
+    rw_unit_path_options options={.flags=RW_PATH_LOCKSTEP};
+    if (route_kind==1) {
+        REQUIRE(RW_OK == rw_world_plan_unit_path(w,1,(rw_vec2){80,80},&options));
+    } else if (route_kind==2) {
+        REQUIRE(RW_OK == rw_world_queue_unit_path(w,1,(rw_vec2){250,250},&options));
+        w->current.entries[0].incoming->job->timing.readable=1;
+    }
+    rw_move_order order={{250,250},0};
+    REQUIRE(RW_OK == rw_world_queue_move(w,1,&order));
+    /* 静态连通区是可复用缓存，先生成后再统计本帧事务的资源。 */
+    int16_t groups[256];
+    REQUIRE(RW_OK == rw_world_get_groups(w,RW_MOVE_LAND,groups,256));
+    rw_world_entry before[2]; memcpy(before,w->current.entries,sizeof(before));
+    size_t initial=live_allocations;
+    allocation_calls=0; fail_at=nth;
+    int32_t result=rw_world_step(w,1);
+    fail_at=0;
+    if (result==RW_ALLOCATION) {
+        REQUIRE(initial==live_allocations);
+        REQUIRE(!memcmp(before,w->current.entries,sizeof(before)));
+        REQUIRE(w->count==2 && w->current.object_count==2 && w->config.tick==0);
+        REQUIRE(w->current.entries[1].turret_targets[0]==1);
+        ++failures;
+        REQUIRE(RW_OK == rw_world_step(w,1));
+    } else REQUIRE(RW_OK == result);
+    REQUIRE(w->current.entries[0].removed && !w->current.entries[0].route);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    if (result==RW_OK) break;
+    }
+    REQUIRE(failures>=6);
+    printf("Frame route/death rollback: %u injected failures, new/existing/delivered routes, no retained allocations\n",failures);
+}
+
 int main(void) {
+    frame_route_death();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;
@@ -429,6 +566,8 @@ int main(void) {
     puts("Attachment transforms: replacement failure rolls back, updates allocate nothing, lifecycle releases definitions");
     attachment_rollback();
     cargo_rollback();
+    cargo_invalid_reference();
     event_rollback();
+    fall_rollback();
     return 0;
 }

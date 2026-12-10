@@ -12,9 +12,9 @@ import zipfile
 from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from rw_combat import DamageResult, HealthState, TargetState
-from rw_engine import Vec2
-from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, load
-from rw_terrain import Footprint, TileRect, TileCost, MoveOrder, load as load_terrain
+from rw_engine import Vec2, Motion
+from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, load
+from rw_terrain import Footprint, TileRect, TileCost, MapTile, MoveOrder, load as load_terrain
 from rw_world import UnitState, WorldConfig
 
 
@@ -348,7 +348,46 @@ def decode(tokens, layout):
     return layout.from_buffer_copy(struct.pack("<" + "I" * len(tokens), *(int(t, 16) for t in tokens)))
 
 
-def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False, include_events=False, include_transforms=False, include_target_timers=False, include_transport=False, include_cargo=False):
+def death_fall_cases(seed, scenes):
+    """运行真实坠落更新，覆盖跨零、漂移锁、液体层和货物创建顺序。"""
+    rng = random.Random(seed)
+    lines = []
+    surfaces = [(1, 0, 0), (3, 0, 0), (9, 0, 0), (7, 0, 0),
+                (1, 3, 0), (1, 0, 3), (0, 0, 3), (3, 0, 1), (1, 0, 65)]
+    for scene in range(scenes):
+        slow, keep = scene % 2, (scene // 2) % 2
+        cfg = WorldConfig(2, 4, 4, 20, 20, 100, 0)
+        lines.append("new " + hexwords(words(cfg)))
+        flags = surfaces[(scene // 4) % len(surfaces)]
+        tiles = " ".join(str(v) for _ in range(16) for flag in flags for v in (flag, 0))
+        lines.append("tiles 16 " + tiles)
+        unit = UnitState(id=1, flags=1027 | (4 if scene % 7 else 0), radius=1, mass=1)
+        unit.motion.x, unit.motion.y = 35, 35
+        unit.motion.y_scale = .3  # 预测位移不使用生前的 y_scale。
+        unit.motion.speed = rng.choice([.8, 1.5, 2])
+        unit.motion.heading, unit.motion.target_heading = 30, -80
+        unit.motion.throttle = rng.choice([0, -.5, 1])
+        unit.motion.vx, unit.motion.vy = rng.choice([0, .3]), rng.choice([0, -.2])
+        unit.motion.inertia, unit.motion.strafe = (scene // 3) % 2, (scene // 5) % 2
+        health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
+        policy = (1 if slow or keep else 0) | 8 | 16 | (32 if slow else 0)
+        parent = "custom " + hexwords(words(unit) + words(health)) + f" {policy} 1"
+        cargo = UnitState(id=2, flags=1027, radius=1, mass=1)
+        cargo.motion.y_scale = 1
+        child = "add " + hexwords(words(cargo) + words(health)) + " 0 1"
+        lines += [child, parent] if scene % 3 == 0 else [parent, child]
+        fall = DeathFallState(velocity=rng.choice([0, .1, -.01]), acceleration=.06,
+                              movement_lock=0 if scene % 5 else 1, keep_wreck=keep)
+        lines.append("fall 1 " + hexwords(words(fall) + words(unit.motion)) + f" {int(bool(unit.flags & 4))}")
+        height = rng.choice([-.0, .01, .12, .2])
+        lines += ["pose 1 " + hexwords([bits(35), bits(35), bits(height), bits(30), 0]),
+                  "cargo 1 1 2", "transport 1 0", "transport 2 1", "dump", "kill 1 100", "dump"]
+        for delta in [0, .5, 1, .25, 1, 1, 1, 1]:
+            lines += [f"step {bits(delta):08x}", "dump"]
+    return lines
+
+
+def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False, include_events=False, include_transforms=False, include_target_timers=False, include_transport=False, include_cargo=False, include_fall=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -423,6 +462,13 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_cargo(world, identity, C.byref(count), ids, len(ids)):
                 raise RuntimeError("Cannot read cargo members")
             values += [count.value] + list(ids)
+    if include_fall:
+        for identity in created:
+            fall = DeathFallState()
+            status = lib.rw_world_get_death_fall(world, identity, C.byref(fall))
+            if status not in (0, -4): raise RuntimeError("Cannot read death fall")
+            values.append(int(status == 0))
+            if status == 0: values += words(fall)
     if include_events:
         for identity in created:
             state = EventState()
@@ -459,6 +505,7 @@ def run_c(library, lines):
     include_target_timers = False
     include_transport = False
     include_cargo = False
+    include_fall = False
     map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
@@ -477,6 +524,7 @@ def run_c(library, lines):
                 include_target_timers = False
                 include_transport = False
                 include_cargo = False
+                include_fall = False
                 map_cells, pending_lifecycle = 0, {}
             elif op in ("add", "custom"):
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
@@ -492,6 +540,26 @@ def run_c(library, lines):
                     if result: raise RuntimeError(f"C add status {result} at input {index+1}")
                 created.append(unit.id)
                 teams.add(unit.team)
+            elif op == "fall":
+                identity = int(tokens[0])
+                fall = decode(tokens[1:7], DeathFallState)
+                motion = decode(tokens[7:28], Motion)
+                state = ObjectState()
+                status = lib.rw_world_get_object(world, identity, C.byref(state))
+                if status: raise RuntimeError("Cannot load fall motion")
+                state.unit.motion = motion
+                status = lib.rw_world_set(world, C.byref(state.unit))
+                if status: raise RuntimeError("Cannot set fall motion")
+                status = lib.rw_world_set_death_fall(world, identity, C.byref(fall))
+                include_fall = include_transforms = True
+            elif op == "step":
+                delta = struct.unpack("<f", struct.pack("<I", int(tokens[0], 16)))[0]
+                status = lib.rw_world_step(world, delta)
+            elif op == "tiles":
+                map_cells = int(tokens[0])
+                raw = bytes(int(v) & 255 for v in tokens[1:])
+                tiles = (MapTile * map_cells).from_buffer_copy(raw)
+                status = terrain.rw_world_set_map_tiles(world, tiles, map_cells)
             elif op == "transforms":
                 identity, count = map(int, tokens[:2])
                 transforms = decode(tokens[2:], AttachmentTransform * count)
@@ -601,7 +669,7 @@ def run_c(library, lines):
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
                 if not status:
-                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments, include_events, include_transforms, include_target_timers, include_transport, include_cargo))
+                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments, include_events, include_transforms, include_target_timers, include_transport, include_cargo, include_fall))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -621,8 +689,10 @@ def run(args, output, report):
     classes.mkdir(exist_ok=True)
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
-                    ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceLifecycle.java")]], check=True)
-    if args.health_death:
+                    ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceMap.java", "ReferenceLifecycle.java")]], check=True)
+    if args.death_fall:
+        lines = death_fall_cases(args.seed, args.scenes)
+    elif args.health_death:
         lines = health_death_cases(args.seed, args.scenes)
     elif args.cargo_death:
         lines = cargo_death_cases(args.seed, args.scenes)
@@ -681,9 +751,10 @@ def main():
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
+    parser.add_argument("--death-fall", action="store_true", help="Compare real custom updates, fall motion, landing cargo and liquid sinking")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
-    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death, args.health_death)) > 1: parser.error("Choose one lifecycle scenario family")
+    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death, args.health_death, args.death_fall)) > 1: parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
@@ -696,6 +767,7 @@ def main():
               "attachment_cargo": args.attachment_cargo,
               "cargo_death": args.cargo_death,
               "health_death": args.health_death,
+              "death_fall": args.death_fall,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
     write_report(output, report)
     try:

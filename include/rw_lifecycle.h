@@ -76,6 +76,21 @@ RW_API int32_t rw_world_set_attachment_targets(rw_world *world, uint32_t id,
 /* 高度由世界唯一持有；初始为零，残骸也可读取。 */
 RW_API int32_t rw_world_set_height(rw_world *world, uint32_t id, float height);
 RW_API int32_t rw_world_get_height(const rw_world *world, uint32_t id, float *height);
+/* 自定义单位死亡后的坠落快照；高度仍由世界唯一持有，DEFER_CARGO 对应 slowDeathFall。
+ * movement_lock 是预测位移的锁值，与转向锁独立；keep_wreck 仅在 DEFER_CARGO
+ * 的落地清舱分支控制落地后移除；初次死亡是否保留由 RW_DEATH_KEEP_WRECK 决定。
+ * landed/finished 是跨帧标志，不能根据当前高度推导。 */
+typedef struct rw_death_fall_state {
+    float velocity, acceleration, movement_lock;
+    uint32_t keep_wreck, landed, finished;
+} rw_death_fall_state;
+RW_API uint32_t rw_death_fall_state_size(void);
+/* 装入后 step 自动更新死亡且仍在全对象列表的对象；需非建筑、可下令生命周期。
+ * 标志仅接受 0/1，浮点须有限且绝对值不超过 1000000；失败不改状态。
+ * 沉没需要 set_map_tiles/from_tmx 的原始地面信息；仅代价层不足时整帧返回 RW_NOT_FOUND。 */
+RW_API int32_t rw_world_set_death_fall(rw_world *world, uint32_t id, const rw_death_fall_state *state);
+/* 未装入或对象不存在返回 RW_NOT_FOUND；失败不写输出，可读取保留的移除对象。 */
+RW_API int32_t rw_world_get_death_fall(const rw_world *world, uint32_t id, rw_death_fall_state *state);
 /* 装入真实运输父引用（0 为空），不修改货舱或挂载关系；此后 TRANSPORTED 是引用的只读投影。
  * 首次装入之前 get 返回 RW_NOT_FOUND；挂载传播要求已有非空运输标志的子单位先装入真实引用。 */
 RW_API int32_t rw_world_set_transport_parent(rw_world *world, uint32_t id, uint32_t parent_id);
