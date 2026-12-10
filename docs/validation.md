@@ -506,3 +506,15 @@ C 新测试首先因缺少两个运输 API 得到链接失败，实施后构建�
 ```text
 6bc4d1dac31beb520a5a34872d87dc91ef1c1fc9a0e05ca5dee60f6d4b81a814
 ```
+
+## 死亡坠落补丁收口（2026-12-11）
+
+历史交接后的最新 `build-fresh` 产物重新回放四组 HPS 死亡坠落输入（非液体/液体 × 落地保留/移除）。每组 **42 个快照**，分别比较 **31,066、31,071、31,066、31,071 个状态字，零差异**；回放使用的 DLL SHA-256 为：
+
+```text
+04bd4bb6bc78416a67ebd8e4c71619f74363aa13d05e5d85481524ebcc399084
+```
+
+本轮同时完成 `python tools/build.py --test --build-dir build-fresh`（C contract/world/terrain/combat、9 个帧路线/死亡回滚、16 个生命周期分配失败、52 个挂载、5 个货舱、8 个事件、4 个坠落/帧死亡回滚全部通过），`python tools/run_examples.py --build-dir build-fresh`（Python/Java/Rust 原始位输出一致），以及失效货舱 ID 回归（返回 `RW_NOT_FOUND` 且不部分提交）。
+
+坠落接口当前仍只覆盖基础运动、落地清舱、液体沉没和落地后的残骸策略；动态清舱表达式、完整装卸资格、具体类型副作用、Android ART、完整对局、存档/回放及联网锁步不在本轮范围。
