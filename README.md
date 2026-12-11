@@ -24,7 +24,14 @@
 - 运输与货舱：独立保存真实运输父及有序货舱成员，按槽和货舱顺序自动补槽，解绑移除首个匹配成员并派发卸载事件；死亡/普通移除按原版顺序清舱、重定位货物并按策略将生命置为 -1，参与事务回滚与对象回收。已接入基础死亡坠落、跨帧落地清舱、液体沉没和落地后的残骸保留/移除；完整装卸、容量资格、动态清舱表达式及具体类型效果仍待实现。
 - 数值接口无堆分配。世界管理单位和路径的生命周期；普通航点跟随使用预分配缓冲，触发寻路时按需分配。
 
-建筑变更通知、局部净空和帧末延期刷新已接入世界。路径请求可在提交时刷新代价并同步求解，按原版锁步或回放时限交付。自动开局与完整单位生命周期、攻击/巡逻/建造等命令、武器、经济、AI、网络同步和存档仍待实现，见 [架构与后续边界](docs/architecture.md)。
+建筑变更通知、局部净空和帧末延期刷新已接入世界。路径请求可在提交时刷新代价并同步求解，按原版锁步或回放时限交付。`tools/replay_world.py` 现在可以把文本命令流和逐次原始位快照记录为版本化 JSON，并用同一 DLL 重放定位首批差异；它只覆盖已实现的世界子系统，不等同完整存档或联网锁步。示例：
+
+```sh
+python tools/replay_world.py record --library build-fresh/rw_engine.dll --input .local/world-commands.txt --output .local/world-replay.json
+python tools/replay_world.py replay --library build-fresh/rw_engine.dll --input .local/world-replay.json
+```
+
+自动开局与完整单位生命周期、攻击/巡逻/建造等命令、武器、经济、AI、网络同步和完整存档仍待实现，见 [架构与后续边界](docs/architecture.md)。
 
 ## 构建与运行
 

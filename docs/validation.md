@@ -518,3 +518,16 @@ a24d2e3d29b9b9f99c68506181862c4dad214562c0d0e2cb7b692e7e24eba67c
 本轮同时完成 `python tools/build.py --test --build-dir build-fresh`（C contract/world/terrain/combat、9 个帧路线/死亡回滚、16 个生命周期分配失败、52 个挂载、5 个货舱、8 个事件、4 个坠落/帧死亡回滚全部通过），`python tools/run_examples.py --build-dir build-fresh`（Python/Java/Rust 原始位输出一致），以及失效货舱 ID 回归（返回 `RW_NOT_FOUND` 且不部分提交）。
 
 坠落接口当前仍只覆盖基础运动、落地清舱、液体沉没和落地后的残骸策略；动态清舱表达式、完整装卸资格、具体类型副作用、Android ART、完整对局、存档/回放及联网锁步不在本轮范围。
+
+## 世界命令离线记录与重放（2026-12-11）
+
+新增 `tools/replay_world.py`，复用 `tools/compare_world.py` 的 C ABI 驱动路径，将命令原文、动态库 SHA-256、快照来源行号和逐次状态原始位保存为版本化 `rw-world-replay` JSON。重放会重新执行全部命令并逐快照比较，最多报告 10 个首批差异及其输入行。
+
+使用 `compare_world.command_scenarios(seed=115, steps=12)` 生成的真实命令流，在 `build-fresh/rw_engine.dll` 上记录 **340 条命令、133 个快照、49,698 个状态字**；相同 DLL 重放结果为 **0 个差异**。该记录验证已实现世界、地形、路径、移动、编队和生命周期状态的离线确定性，仍不代表完整对局存档、跨版本兼容或联网锁步。
+
+复现命令：
+
+```sh
+python tools/replay_world.py record --library build-fresh/rw_engine.dll --input .local/replay-smoke/commands.txt --output .local/replay-smoke/world-replay.json
+python tools/replay_world.py replay --library build-fresh/rw_engine.dll --input .local/replay-smoke/world-replay.json
+```
