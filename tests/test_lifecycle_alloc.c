@@ -34,6 +34,12 @@ static void checked_free(void *p) {
 #undef calloc
 #undef free
 
+static uint64_t checked_hash(rw_world *w) {
+    uint32_t low,high;
+    REQUIRE(RW_OK == rw_world_state_hash(w,&low,&high));
+    return ((uint64_t)high << 32) | low;
+}
+
 static rw_world *fixture(uint32_t policy, uint32_t *leader) {
     rw_world *w=NULL;
     rw_world_config config={6,32,32,20,20,-1,0};
@@ -124,12 +130,14 @@ static void attachment_rollback(void) {
         }
         size_t live=live_allocations;
         uint64_t group=w->last_group;
+        uint64_t hash_before=checked_hash(w);
         rw_damage_result damage={99,7},old_damage=damage;
         allocation_calls=0; fail_at=nth;
         int32_t result=attachment_operation(w,mode,root,&damage);
         fail_at=0;
         if (result==RW_ALLOCATION) {
             ++failures;
+            REQUIRE(hash_before == checked_hash(w));
             REQUIRE(live==live_allocations && group==w->last_group);
             REQUIRE(!memcmp(before,w->current.entries,sizeof(before)));
             REQUIRE(!memcmp(order,w->order,sizeof(order)));
@@ -475,6 +483,14 @@ int main(void) {
     REQUIRE(failures>0);
     uint32_t leader;
     rw_world *w=fixture(RW_DEATH_KEEP_WRECK,&leader);
+    uint64_t hash_before=checked_hash(w);
+    uint32_t hash_low=123,hash_high=456;
+    size_t hash_live=live_allocations;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_state_hash(w,&hash_low,&hash_high));
+    fail_at=0;
+    REQUIRE(123 == hash_low && 456 == hash_high && hash_live == live_allocations);
+    REQUIRE(hash_before == checked_hash(w));
     rw_target_state replacement={1,1,2},actual;
     uint32_t refs[]={1,2},original[3],after[3];
     REQUIRE(RW_OK == rw_world_get_targets(w,leader,&actual,original,3));

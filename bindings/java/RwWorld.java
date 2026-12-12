@@ -52,7 +52,7 @@ public final class RwWorld implements AutoCloseable {
     public static final int FORMATION_SIZE=3;
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
-    private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,destroy;
+    private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,stateHashVersion,stateHash,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
@@ -101,6 +101,8 @@ public final class RwWorld implements AutoCloseable {
             count=bind("rw_world_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             idAt=bind("rw_world_id_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             clock=bind("rw_world_clock",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
+            stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
+            stateHash=bind("rw_world_state_hash",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
             setCostLayer=bind("rw_world_set_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCostLayer=bind("rw_world_get_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
@@ -449,6 +451,28 @@ public final class RwWorld implements AutoCloseable {
     }
     public void clock(MemorySegment time,MemorySegment tick) throws Throwable {
         check((int)clock.invokeExact(handle(),sized(time,4),sized(tick,4)));
+    }
+    /**
+     * 读取状态哈希编码版本。
+     * @return 独立于 ABI 的编码版本
+     * @throws Throwable 世界已关闭或原生调用失败
+     */
+    public int stateHashVersion() throws Throwable {
+        handle();
+        return (int)stateHashVersion.invokeExact();
+    }
+    /**
+     * 读取当前已提交世界的 FNV-1a 校验值；宿主回调的内容由宿主另外校验。
+     * @return 携带无符号 64 位校验值原始位的 long
+     * @throws Throwable 世界已关闭、状态校验失败或原生调用失败
+     */
+    public long stateHash() throws Throwable {
+        try (Arena output=Arena.ofConfined()) {
+            MemorySegment low=output.allocate(JAVA_INT), high=output.allocate(JAVA_INT);
+            check((int)stateHash.invokeExact(handle(),low,high));
+            return Integer.toUnsignedLong(low.get(JAVA_INT,0)) |
+                (Integer.toUnsignedLong(high.get(JAVA_INT,0)) << 32);
+        }
     }
     /**
      * 释放世界和动态库；同步生命周期回调结束后才能关闭。

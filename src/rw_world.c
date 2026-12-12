@@ -2826,3 +2826,308 @@ int32_t rw_world_step(rw_world *world, float delta) {
     finish_path_tick(world,delta);
     return RW_OK;
 }
+
+/*
+ * 状态哈希只读取 current 银行。所有标量按 little-endian 编码，避免把 C 结构布局、
+ * padding 或指针地址变成跨编译器的第二事实源；变量长度数组先写入元素数量。
+ */
+typedef struct rw_state_hasher { uint64_t value; } rw_state_hasher;
+
+static void state_hash_byte(rw_state_hasher *hash, uint8_t value) {
+    hash->value ^= value;
+    hash->value *= UINT64_C(1099511628211);
+}
+
+static void state_hash_u32(rw_state_hasher *hash, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) state_hash_byte(hash, (uint8_t)(value >> (i * 8u)));
+}
+
+static void state_hash_u64(rw_state_hasher *hash, uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) state_hash_byte(hash, (uint8_t)(value >> (i * 8u)));
+}
+
+static void state_hash_i16(rw_state_hasher *hash, int16_t value) {
+    state_hash_byte(hash, (uint8_t)(uint16_t)value);
+    state_hash_byte(hash, (uint8_t)((uint16_t)value >> 8));
+}
+
+static void state_hash_i32(rw_state_hasher *hash, int32_t value) {
+    state_hash_u32(hash, (uint32_t)value);
+}
+
+static void state_hash_i64(rw_state_hasher *hash, int64_t value) {
+    state_hash_u64(hash, (uint64_t)value);
+}
+
+static void state_hash_float(rw_state_hasher *hash, float value) {
+    state_hash_u32(hash, rw_float_bits(value));
+}
+
+static void state_hash_bytes(rw_state_hasher *hash, const void *data, size_t count) {
+    const uint8_t *bytes = (const uint8_t *)data;
+    for (size_t i = 0; i < count; ++i) state_hash_byte(hash, bytes[i]);
+}
+
+static void state_hash_motion(rw_state_hasher *hash, const rw_motion *motion) {
+    state_hash_float(hash, motion->x); state_hash_float(hash, motion->y);
+    state_hash_float(hash, motion->vx); state_hash_float(hash, motion->vy);
+    state_hash_float(hash, motion->push_x); state_hash_float(hash, motion->push_y);
+    state_hash_float(hash, motion->heading); state_hash_float(hash, motion->target_heading);
+    state_hash_float(hash, motion->angular_velocity); state_hash_float(hash, motion->throttle);
+    state_hash_float(hash, motion->speed); state_hash_float(hash, motion->acceleration);
+    state_hash_float(hash, motion->deceleration); state_hash_float(hash, motion->y_scale);
+    state_hash_float(hash, motion->turn_speed); state_hash_float(hash, motion->turn_acceleration);
+    state_hash_float(hash, motion->turn_lock);
+    state_hash_u32(hash, motion->reversing); state_hash_u32(hash, motion->inertia);
+    state_hash_u32(hash, motion->strafe); state_hash_u32(hash, motion->moved);
+}
+
+static void state_hash_unit(rw_state_hasher *hash, const rw_unit_state *unit) {
+    state_hash_motion(hash, &unit->motion);
+    state_hash_float(hash, unit->radius); state_hash_float(hash, unit->mass);
+    state_hash_float(hash, unit->formation_age); state_hash_float(hash, unit->moving_time);
+    state_hash_u32(hash, unit->id); state_hash_i32(hash, unit->team);
+    state_hash_u32(hash, unit->excluded_id); state_hash_u32(hash, unit->leader_id);
+    state_hash_u32(hash, unit->leader_priority); state_hash_i32(hash, unit->push_divisor);
+    state_hash_u32(hash, unit->handles_collision); state_hash_u32(hash, unit->last_contact);
+    state_hash_i32(hash, unit->last_contact_tick); state_hash_u32(hash, unit->flags);
+    state_hash_i32(hash, unit->spawned_ms); state_hash_i32(hash, unit->next_query_ms);
+    state_hash_u32(hash, unit->collision_dirty);
+}
+
+static void state_hash_neighbors(rw_state_hasher *hash, const rw_neighbors *neighbors) {
+    state_hash_u32(hash, neighbors->count);
+    for (unsigned i = 0; i < RW_NEIGHBOR_CAPACITY; ++i) state_hash_u32(hash, neighbors->ids[i]);
+    for (unsigned i = 0; i < RW_NEIGHBOR_CAPACITY; ++i) state_hash_float(hash, neighbors->scores[i]);
+}
+
+static void state_hash_collision(rw_state_hasher *hash, const rw_collision_state *collision) {
+    state_hash_neighbors(hash, &collision->neighbors);
+    state_hash_i32(hash, collision->layer); state_hash_i32(hash, collision->cell_x);
+    state_hash_i32(hash, collision->cell_y); state_hash_i32(hash, collision->cell_team);
+}
+
+static void state_hash_health(rw_state_hasher *hash, const rw_health_state *health) {
+    state_hash_float(hash, health->health); state_hash_float(hash, health->max_health);
+    state_hash_float(hash, health->shield); state_hash_float(hash, health->max_shield);
+    state_hash_float(hash, health->shield_hit); state_hash_float(hash, health->shield_disabled);
+    state_hash_float(hash, health->health_delta); state_hash_float(hash, health->build_progress);
+    state_hash_i32(hash, health->last_damage_ms); state_hash_u32(hash, health->last_attacker_id);
+    state_hash_u32(hash, health->dead);
+}
+
+static void state_hash_terrain(rw_state_hasher *hash, const rw_terrain_state *terrain) {
+    state_hash_i32(hash, terrain->movement_type); state_hash_float(hash, terrain->ignore_time);
+    state_hash_float(hash, terrain->blocked_time); state_hash_i32(hash, terrain->clear_steps);
+}
+
+static void state_hash_footprint(rw_state_hasher *hash, const rw_unit_footprint *footprint) {
+    state_hash_i32(hash, footprint->kind); state_hash_float(hash, footprint->anchor_x);
+    state_hash_float(hash, footprint->anchor_y);
+    state_hash_i16(hash, footprint->movement.left); state_hash_i16(hash, footprint->movement.top);
+    state_hash_i16(hash, footprint->movement.right); state_hash_i16(hash, footprint->movement.bottom);
+    state_hash_i16(hash, footprint->placement.left); state_hash_i16(hash, footprint->placement.top);
+    state_hash_i16(hash, footprint->placement.right); state_hash_i16(hash, footprint->placement.bottom);
+}
+
+static void state_hash_formation(rw_state_hasher *hash, const rw_formation_state *formation) {
+    state_hash_u32(hash, formation->group_id); state_hash_u32(hash, formation->preferred_leader);
+    state_hash_u32(hash, formation->slot_pending); state_hash_i32(hash, formation->size);
+    state_hash_i32(hash, formation->updated_ms); state_hash_float(hash, formation->offset.x);
+    state_hash_float(hash, formation->offset.y); state_hash_float(hash, formation->direction);
+    state_hash_float(hash, formation->distance_sq); state_hash_float(hash, formation->follow_lag);
+    state_hash_float(hash, formation->follow_idle); state_hash_float(hash, formation->last_node_age);
+}
+
+static void state_hash_driver(rw_state_hasher *hash, const rw_route_driver *driver) {
+    state_hash_float(hash, driver->reverse_speed); state_hash_float(hash, driver->bearing_y_scale);
+    state_hash_u32(hash, driver->align_first);
+}
+
+static void state_hash_listener(rw_state_hasher *hash, const rw_event_listener *listener) {
+    state_hash_u32(hash, listener->event); state_hash_u32(hash, listener->action_flags);
+    state_hash_u32(hash, listener->recursion_limit); state_hash_u32(hash, listener->message_target);
+    state_hash_float(hash, listener->energy_add);
+}
+
+static void state_hash_job(rw_state_hasher *hash, const rw_path_job *job) {
+    state_hash_float(hash, job->timing.initial); state_hash_float(hash, job->timing.remaining);
+    state_hash_u32(hash, job->timing.released); state_hash_u32(hash, job->timing.readable);
+    state_hash_u32(hash, job->count);
+    for (uint32_t i = 0; i < job->count; ++i) {
+        state_hash_i32(hash, job->points[i].x); state_hash_i32(hash, job->points[i].y);
+    }
+}
+
+static void state_hash_job_list(rw_state_hasher *hash, const rw_path_job *job) {
+    uint32_t count = 0;
+    for (const rw_path_job *current = job; current; current = current->next) ++count;
+    state_hash_u32(hash, count);
+    for (const rw_path_job *current = job; current; current = current->next) state_hash_job(hash, current);
+}
+
+static void state_hash_route(rw_state_hasher *hash, const rw_unit_route *route) {
+    state_hash_u32(hash, route != NULL);
+    if (!route) return;
+    state_hash_u32(hash, route->count); state_hash_u32(hash, route->truncated);
+    for (uint32_t i = 0; i < route->count; ++i) {
+        state_hash_float(hash, route->points[i].x); state_hash_float(hash, route->points[i].y);
+    }
+    state_hash_u32(hash, route->job != NULL);
+    if (route->job) state_hash_job(hash, route->job);
+}
+
+static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry) {
+    state_hash_unit(hash, &entry->unit);
+    state_hash_u32(hash, entry->has_health);
+    if (entry->has_health) state_hash_health(hash, &entry->health);
+    state_hash_u32(hash, entry->targets.attack_target_id);
+    state_hash_u32(hash, entry->targets.turret_count);
+    state_hash_u32(hash, entry->targets.stored_turret_count);
+    for (uint32_t i = 0; i < entry->targets.stored_turret_count; ++i)
+        state_hash_u32(hash, entry->turret_targets[i]);
+    state_hash_float(hash, entry->target_timer);
+    state_hash_u32(hash, entry->attachment.parent_id); state_hash_i32(hash, entry->attachment.slot);
+    state_hash_i32(hash, entry->attachment.attached_ms);
+    state_hash_u32(hash, entry->attachment.slot_count);
+    state_hash_u32(hash, entry->attachment.stored_slot_count);
+    state_hash_float(hash, entry->attachment.parent_heading);
+    state_hash_u32(hash, entry->attachment.collidable_on_detach);
+    for (uint32_t i = 0; i < entry->attachment.slot_count; ++i) {
+        state_hash_u32(hash, entry->attachments[i].unit_id);
+        state_hash_u32(hash, entry->attachments[i].keep_alive_when_parent_dies);
+    }
+    state_hash_u32(hash, entry->attachment_transforms != NULL);
+    if (entry->attachment_transforms) for (uint32_t i = 0; i < entry->attachment.slot_count; ++i) {
+        const rw_attachment_transform *transform = &entry->attachment_transforms[i];
+        state_hash_float(hash, transform->x); state_hash_float(hash, transform->y);
+        state_hash_float(hash, transform->height); state_hash_float(hash, transform->blend_duration_ms);
+        state_hash_float(hash, transform->idle_dir); state_hash_float(hash, transform->idle_dir_reversing);
+        state_hash_u32(hash, transform->rotate_with_parent); state_hash_u32(hash, transform->lock_rotation);
+    }
+    state_hash_u32(hash, entry->attachment_targets != NULL);
+    if (entry->attachment_targets)
+        for (uint32_t i = 0; i < entry->attachment.slot_count; ++i)
+            state_hash_u32(hash, entry->attachment_targets[i]);
+    state_hash_u32(hash, entry->attachment_cargo != NULL);
+    if (entry->attachment_cargo)
+        for (uint32_t i = 0; i < entry->attachment.slot_count; ++i)
+            state_hash_u32(hash, entry->attachment_cargo[i]);
+    state_hash_u32(hash, entry->cargo_count);
+    for (uint32_t i = 0; i < entry->cargo_count; ++i) state_hash_u32(hash, entry->cargo[i]);
+    state_hash_u32(hash, entry->transport_parent_id); state_hash_u32(hash, entry->transport_configured);
+    /* 只记录是否安装条件；具体实现和宿主 context 必须由宿主另外核对。 */
+    state_hash_u32(hash, entry->cargo_condition != NULL);
+    state_hash_float(hash, entry->height); state_hash_u32(hash, entry->has_fall);
+    if (entry->has_fall) {
+        state_hash_float(hash, entry->fall.velocity); state_hash_float(hash, entry->fall.acceleration);
+        state_hash_float(hash, entry->fall.movement_lock); state_hash_u32(hash, entry->fall.keep_wreck);
+        state_hash_u32(hash, entry->fall.landed); state_hash_u32(hash, entry->fall.finished);
+    }
+    state_hash_u32(hash, entry->events.type_id); state_hash_float(hash, entry->events.energy);
+    state_hash_u32(hash, entry->events.listener_count);
+    for (uint32_t i = 0; i < entry->events.listener_count; ++i)
+        state_hash_listener(hash, &entry->listeners[i]);
+    state_hash_collision(hash, &entry->collision);
+    state_hash_terrain(hash, &entry->terrain); state_hash_footprint(hash, &entry->footprint);
+    state_hash_formation(hash, &entry->formation);
+    state_hash_route(hash, entry->route); state_hash_route(hash, entry->incoming);
+    state_hash_float(hash, entry->path_target.x); state_hash_float(hash, entry->path_target.y);
+    state_hash_driver(hash, &entry->driver);
+    /* 已分配的空订单队列仍会影响 drive_route 的编队分支，保留这个逻辑标志。 */
+    state_hash_u32(hash, entry->orders != NULL);
+    state_hash_u32(hash, entry->order_count);
+    for (uint32_t i = 0; i < entry->order_count; ++i) {
+        uint32_t index = (entry->order_head + i) % RW_MOVE_QUEUE_CAPACITY;
+        state_hash_float(hash, entry->orders[index].target.x);
+        state_hash_float(hash, entry->orders[index].target.y);
+        state_hash_u32(hash, entry->orders[index].path_flags);
+        state_hash_u64(hash, entry->order_groups[index].serial);
+        state_hash_u32(hash, entry->order_groups[index].loose);
+    }
+    state_hash_u32(hash, entry->order_control); state_hash_float(hash, entry->order_elapsed);
+    state_hash_float(hash, entry->near_time); state_hash_float(hash, entry->replan_delay);
+    state_hash_u32(hash, entry->driving); state_hash_u32(hash, entry->route_index);
+    state_hash_u32(hash, entry->route_cleared); state_hash_i32(hash, entry->single_node_count);
+    state_hash_u32(hash, entry->listed); state_hash_u32(hash, entry->present);
+    state_hash_u32(hash, entry->removed); state_hash_u32(hash, entry->team_registered);
+    state_hash_u32(hash, entry->lifecycle_enabled); state_hash_u32(hash, entry->death_policy);
+    state_hash_i64(hash, entry->death_ms);
+}
+
+uint32_t rw_world_state_hash_version(void) { return RW_WORLD_STATE_HASH_VERSION; }
+
+static int state_hash_entry_order(const void *left, const void *right) {
+    const rw_world_entry *a = *(const rw_world_entry *const *)left;
+    const rw_world_entry *b = *(const rw_world_entry *const *)right;
+    return (a->unit.id > b->unit.id) - (a->unit.id < b->unit.id);
+}
+
+int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *hash_hi) {
+    if (!world || world->callback_depth || world->frame || !hash_lo || !hash_hi ||
+        rw_ranges_overlap(hash_lo, sizeof(*hash_lo), hash_hi, sizeof(*hash_hi))) return RW_INVALID;
+    uint32_t retained = 0;
+    for (uint32_t i = 0; i < world->used; ++i) retained += world->current.entries[i].unit.id != 0;
+    if (retained && SIZE_MAX / retained < sizeof(rw_world_entry *)) return RW_ALLOCATION;
+    const rw_world_entry **entries = retained ? malloc((size_t)retained * sizeof(*entries)) : NULL;
+    if (retained && !entries) return RW_ALLOCATION;
+    uint32_t index = 0;
+    for (uint32_t i = 0; i < world->used; ++i)
+        if (world->current.entries[i].unit.id) entries[index++] = &world->current.entries[i];
+    /* 按稳定 ID 编码所有保留对象，包含只被候选/事件/货舱引用的移除对象；不编码槽号。 */
+    if (retained > 1) qsort(entries, retained, sizeof(*entries), state_hash_entry_order);
+    rw_state_hasher hash = {.value = UINT64_C(14695981039346656037)};
+    state_hash_u32(&hash, RW_WORLD_STATE_HASH_VERSION);
+    state_hash_u32(&hash, world->config.capacity);
+    state_hash_i32(&hash, world->config.map_width); state_hash_i32(&hash, world->config.map_height);
+    state_hash_i32(&hash, world->config.tile_width); state_hash_i32(&hash, world->config.tile_height);
+    state_hash_i32(&hash, world->config.time_ms); state_hash_i32(&hash, world->config.tick);
+    state_hash_u64(&hash, world->last_group);
+    state_hash_u32(&hash, retained);
+    for (uint32_t i = 0; i < retained; ++i) state_hash_entry(&hash, entries[i]);
+    free(entries);
+    state_hash_u32(&hash, world->count);
+    for (uint32_t i = 0; i < world->count; ++i)
+        state_hash_u32(&hash, world->current.entries[world->order[i]].unit.id);
+    state_hash_u32(&hash, world->current.object_count);
+    for (int32_t slot = world->current.object_head; slot >= 0;
+         slot = world->current.entries[slot].object_next)
+        state_hash_u32(&hash, world->current.entries[slot].unit.id);
+    for (uint32_t cell = 0; cell < RW_GRID_CELLS; ++cell) {
+        uint32_t count = 0;
+        for (int32_t slot = world->current.heads[cell]; slot >= 0;
+             slot = world->current.entries[slot].next) ++count;
+        state_hash_u32(&hash, count);
+        for (int32_t slot = world->current.heads[cell]; slot >= 0;
+             slot = world->current.entries[slot].next)
+            state_hash_u32(&hash, world->current.entries[slot].unit.id);
+    }
+    state_hash_u32(&hash, world->current.event_count);
+    for (uint32_t i = 0; i < world->current.event_count; ++i) {
+        const rw_queued_event *event = &world->current.events[i];
+        state_hash_u32(&hash, event->receiver_id); state_hash_u32(&hash, event->source_id);
+        state_hash_u32(&hash, event->type_id); state_hash_u32(&hash, event->listener_index);
+        state_hash_listener(&hash, &event->listener);
+    }
+    state_hash_u32(&hash, world->terrain_enabled != 0);
+    uint64_t tile_count = (uint64_t)world->config.map_width * (uint64_t)world->config.map_height;
+    state_hash_u64(&hash, tile_count);
+    for (int32_t type = 0; type < RW_MOVE_TYPE_COUNT; ++type) {
+        state_hash_u32(&hash, world->layers[type] != NULL);
+        if (world->layers[type]) for (size_t i = 0; i < (size_t)tile_count; ++i) {
+            const rw_tile_cost *cell = &world->layers[type][i];
+            state_hash_byte(&hash, (uint8_t)cell->terrain); state_hash_byte(&hash, (uint8_t)cell->building);
+            state_hash_byte(&hash, (uint8_t)cell->object); state_hash_byte(&hash, (uint8_t)cell->clearance);
+        }
+        /* 连通区是静态 terrain 的惰性派生缓存；只读预热或失败寻路不应改变哈希。 */
+        state_hash_i32(&hash, world->object_refresh_tick[type]);
+        state_hash_u32(&hash, world->building_changes[type]);
+        state_hash_u32(&hash, world->clearance_changes[type]);
+    }
+    state_hash_u32(&hash, world->ground_flags != NULL);
+    if (world->ground_flags) state_hash_bytes(&hash, world->ground_flags, (size_t)tile_count);
+    state_hash_job_list(&hash, world->waiting); state_hash_job_list(&hash, world->delivered);
+    *hash_lo = (uint32_t)hash.value;
+    *hash_hi = (uint32_t)(hash.value >> 32);
+    return RW_OK;
+}

@@ -146,6 +146,23 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
+#define RW_WORLD_STATE_HASH_VERSION 1u
+/** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
+RW_API uint32_t rw_world_state_hash_version(void);
+/**
+ * 计算当前已提交世界的 FNV-1a 64 位校验值；不修改世界，宿主须串行调用。
+ * 标量按 little-endian 编码，binary32 保留原始位（包括 +0/-0）。覆盖全部保留对象、
+ * 更新顺序、空间桶、事件、路径作业和地图状态；配置的容量上限属于输入。
+ * 排除地址、padding、分配容量、pending 和由地形派生的惰性连通区缓存。
+ * 动态清舱条件仅记录是否安装：宿主必须另行校验回调逻辑、context 和外部状态。
+ * 此非密码学校验值不是存档格式或原版校验协议，相同值不能保证没有碰撞。
+ * @param world 有效且没有进行中事务的世界；回调中禁止调用。
+ * @param hash_lo 非空可写低 32 位输出。
+ * @param hash_hi 非空可写高 32 位输出，与 hash_lo 不重叠。
+ * @return RW_OK、RW_INVALID 或排序缓冲分配失败的 RW_ALLOCATION；失败不写输出。
+ */
+RW_API int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *hash_hi);
+
 /** 调度碰撞并提交宿主给定的时钟，不执行运动；供宿主明确控制原版帧阶段。
  * @param world 有效世界，同实例调用由宿主串行化。
  * @param delta 原版帧步长，不能按毫秒时钟直接替代。

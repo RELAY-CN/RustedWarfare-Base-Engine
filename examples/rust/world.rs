@@ -42,6 +42,9 @@ fn main() {
             }
         }
         println!();
+        let (mut low,mut high)=(0,0);
+        assert_eq!(0,rw_world_state_hash(world.0,&mut low,&mut high));
+        println!("hash {} {high:08x}{low:08x}",rw_world_state_hash_version());
         if std::env::args().any(|arg| arg == "--route") {
             let mut cells = vec![TileCost::default(); 128*128];
             cells[9*128+8].terrain = -1;

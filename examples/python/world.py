@@ -33,6 +33,9 @@ try:
                    (unit.motion.x, unit.motion.y, unit.motion.push_x, unit.motion.push_y)]
         output += [unit.last_contact, unit.next_query_ms, collision.neighbors.count]
     print(" ".join(f"{value & 0xffffffff:08x}" for value in output))
+    low, high = C.c_uint32(), C.c_uint32()
+    checked(lib.rw_world_state_hash(world, C.byref(low), C.byref(high)))
+    print(f"hash {lib.rw_world_state_hash_version()} {high.value:08x}{low.value:08x}")
     if "--route" in sys.argv[2:]:
         cells = (TileCost * (128*128))()
         cells[9*128+8].terrain = -1

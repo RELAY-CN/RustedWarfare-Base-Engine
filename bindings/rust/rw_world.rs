@@ -113,6 +113,8 @@ unsafe extern "C" {
     pub fn rw_world_count(world: *const c_void) -> u32;
     pub fn rw_world_id_at(world: *const c_void, ordinal: u32, id: *mut u32) -> i32;
     pub fn rw_world_clock(world: *const c_void, time_ms: *mut i32, tick: *mut i32) -> i32;
+    pub fn rw_world_state_hash_version() -> u32;
+    pub fn rw_world_state_hash(world: *const c_void, hash_lo: *mut u32, hash_hi: *mut u32) -> i32;
     pub fn rw_world_collide(world: *mut c_void, delta: f32, time_ms: i32, tick: i32) -> i32;
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;

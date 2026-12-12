@@ -108,7 +108,8 @@ def scenarios(seed, count, steps, dispatch_only=False):
     return lines, groups
 
 
-def run_c(lib, lines):
+def run_c(lib, lines, *, on_state=None):
+    """执行参考命令；可选观察器在每条命令及复合命令的内部帧完成后读取世界。"""
     world = C.c_void_p()
     terrain_enabled = False
     expected, origins = [], []
@@ -168,9 +169,11 @@ def run_c(lib, lines):
                 values = []
                 length, *deltas = tokens[6 if plan else 5:]
                 if len(deltas) != int(length): raise ValueError("Invalid route frame count")
-                for delta in [None,*deltas]:
+                for substep, delta in enumerate([None,*deltas]):
                     if delta is not None:
                         checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(delta))[0]))
+                        if on_state is not None:
+                            on_state(world,line_number,substep)
                     state, points = UnitPathState(), (Vec2*120)()
                     checked(lib.rw_world_get_unit_path(world,identity,C.byref(state),points,len(points)))
                     values.extend(words(state))
@@ -253,9 +256,11 @@ def run_c(lib, lines):
                     job = C.c_void_p()
                     checked(lib.rw_world_queue_path(world,C.byref(request),flags | int(mode != 0),C.byref(job)))
                     if len(tokens[13:]) != checks: raise ValueError("Invalid frame count")
-                    for delta in [None, *tokens[13:]]:
+                    for substep, delta in enumerate([None, *tokens[13:]]):
                         if delta is not None:
                             checked(lib.rw_world_step(world,struct.unpack(">f",bytes.fromhex(delta))[0]))
+                            if on_state is not None:
+                                on_state(world,line_number,substep)
                         timing = PathTiming()
                         checked(lib.rw_path_job_timing(job,C.byref(timing)))
                         values.extend(words(timing))
@@ -287,6 +292,8 @@ def run_c(lib, lines):
                 snapshot()
             elif operation == "dump": snapshot()
             else: raise ValueError(operation)
+            if on_state is not None:
+                on_state(world,line_number,0)
     finally:
         lib.rw_world_destroy(world)
     return expected, origins

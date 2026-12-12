@@ -57,7 +57,13 @@ def main():
     sources = [str(ROOT / "src" / name) for name in
                ("rw_math.c", "rw_motion.c", "rw_collision.c", "rw_world.c", "rw_terrain.c", "rw_path.c", "rw_formation.c", "rw_combat.c")]
     shared = ["-shared", "-DRW_BUILD_SHARED"]
-    if os.name != "nt":
+    if os.name == "nt":
+        # 与 DLL 同次刷新导入库，避免 Rust 链接到上次构建残留的导出符号。
+        target = subprocess.check_output(cc + ["-dumpmachine"], text=True).strip()
+        import_library = str(build / "rw_engine.lib")
+        shared += (["-Xlinker", "/IMPLIB:" + import_library] if "msvc" in target else
+                   ["-Xlinker", "--out-implib", "-Xlinker", import_library])
+    else:
         shared += ["-fPIC"]
     command = cc + flags + shared + sources + ["-o", str(library_path(build)), "-lm"]
     subprocess.run(command, check=True, cwd=ROOT)

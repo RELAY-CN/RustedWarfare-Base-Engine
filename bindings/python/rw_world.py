@@ -66,4 +66,8 @@ def load(path):
         function = getattr(lib, "rw_world_" + name)
         function.argtypes = parameters
         function.restype = None if name == "destroy" else C.c_uint32 if name == "count" else C.c_int32
+    lib.rw_world_state_hash_version.argtypes = []
+    lib.rw_world_state_hash_version.restype = C.c_uint32
+    lib.rw_world_state_hash.argtypes = [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]
+    lib.rw_world_state_hash.restype = C.c_int32
     return lib

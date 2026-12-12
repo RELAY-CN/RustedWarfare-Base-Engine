@@ -551,3 +551,16 @@ C contract/world/terrain/combat 通过；路线/死亡、基础生命周期、�
 python build-callback-candidate/tools/replay_world.py record --library build-callback-candidate/build/rw_engine.dll --input .local/replay-smoke/commands.txt --output .local/replay-smoke/world-replay-candidate.json
 python build-callback-candidate/tools/replay_world.py replay --library build-callback-candidate/build/rw_engine.dll --input .local/replay-smoke/world-replay-candidate.json --output .local/replay-smoke/replay-candidate-report.json
 ```
+
+## 世界状态哈希与 v3 回放（2026-12-12）
+
+新增 ABI 函数 `rw_world_state_hash_version` 和 `rw_world_state_hash`，既有结构布局不变。C 契约验证了独立空世界向量 `ba84347a5ff6e89e`、重复读取、不同分配地址、+0/-0、单位更新顺序、货舱顺序、未使用附件槽、事件队列、路径任务、保留的移除对象、地图变化、只读连通区预热及整帧失败回滚。排序缓冲分配失败保持输出哨兵；52 个附件事务分配失败点的前后世界哈希完全一致。
+
+Clang（Zig 0.13 驱动）和 MSVC Release 各通过 5 项 C 契约、各 15 个三语言示例；5 项 UBSan trap 检查通过。Python/Java/Rust 的 world 示例均得到 `hash 1 0d8caac785c7af00`。本轮同时修复 Windows 构建不刷新导入库的问题：旧 `.lib` 会令 Rust 找不到新 DLL 中已存在的导出符号，现在构建 DLL 时同步生成导入库，复测通过。
+
+v3 在每条命令后记录哈希，并在 route/plan/schedule 内部每帧额外记录。9 项 Python 测试通过，其中真实 DLL 测试确认空世界的公开 dump 不变时，地图变化仍能被哈希检出，复合 schedule 的内部帧也被记录。340 条真实命令产生 133 快照、49,698 状态字、340 哈希检查点；同一 DLL 记录重放零差异，Clang/MSVC 的快照、来源和哈希逐项比较零差异。报告为 `.local/replay-smoke/replay-v3-report.json` 和 `cross-compiler-v3.json`。对应库 SHA-256：
+
+- Clang：`00fb500c657030ccb6284689dbf50d0076c1531b4c839ddc5f4b20ae700e66f0`
+- MSVC：`4ce8ab5bb89b6c0c74e446e0295c5a780fcee8a6fa2766733cf6b8cfb9f9bfee`
+
+当前回放命令只覆盖移动、碰撞、地图、寻路和编队，未接入战斗和生命周期命令；C 哈希本身覆盖已装入的这些状态。FNV-1a 不是原版 checksum 或密码学认证，宿主回调的逻辑与 context 不在编码内。本轮未执行新 HPS/Android 采样、32 位构建或大型地图性能测试，不代表完整对局、存档加载和网络锁步验收。

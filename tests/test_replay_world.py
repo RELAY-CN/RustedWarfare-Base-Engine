@@ -10,13 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import replay_world
 
 
+def state_checks(count=1):
+    return [{"input_line": index, "substep": 0, "hash": "1234567890abcdef"}
+            for index in range(1, count + 1)]
+
+
 class ReplayWorldTest(unittest.TestCase):
     def _record(self, directory):
         library = Path(directory) / "rw_engine.dll"
         library.write_bytes(b"test-library")
         with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
             return replay_world.build_record(
-                ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+                ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library,
+                state_checks=state_checks())
 
     def test_compare_snapshots_reports_command_origin(self):
         mismatches = replay_world.compare_snapshots(
@@ -44,15 +50,18 @@ class ReplayWorldTest(unittest.TestCase):
             output = Path(directory) / "record.json"
             with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
                 original = replay_world.build_record(
-                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library,
+                    state_checks=state_checks())
             output.write_text(json.dumps(original), encoding="utf-8")
             loaded = replay_world.load_record(output)
             self.assertEqual(original["commands"], loaded["commands"])
             self.assertEqual(original["snapshots"], loaded["snapshots"])
+            self.assertEqual(original["state_checks"], loaded["state_checks"])
 
     def test_load_record_rejects_tampered_integrity_fields(self):
         cases = (("command_sha256", "命令摘要"), ("snapshot_sha256", "快照摘要"),
                  ("origin_sha256", "来源摘要"),
+                 ("state_check_sha256", "状态哈希摘要"),
                  ("state_words", "状态字数量"))
         with tempfile.TemporaryDirectory() as directory:
             for field, message in cases:
@@ -74,7 +83,8 @@ class ReplayWorldTest(unittest.TestCase):
             for field, value, message in cases:
                 with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
                     record = replay_world.build_record(
-                        ["dump", "dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+                        ["dump", "dump"], ["00000000"], [{"input_line": 1, "step": 1}], library,
+                        state_checks=state_checks(2))
                 record[field] = value
                 path.write_text(json.dumps(record), encoding="utf-8")
                 with self.subTest(field=field), mock.patch.object(replay_world, "load_terrain") as load:
@@ -85,7 +95,12 @@ class ReplayWorldTest(unittest.TestCase):
     def test_load_record_rejects_invalid_tokens_origins_and_abi(self):
         cases = (("snapshots", ["0000000G"], "非法状态字"),
                  ("origins", [{"input_line": 1, "step": 2}], "origins"),
-                 ("abi_version", 99, "ABI 版本"))
+                 ("abi_version", 99, "ABI 版本"), ("abi_version", True, "ABI 版本"),
+                 ("state_hash_version", 99, "状态哈希版本"),
+                 ("state_checks", [], "state_checks"),
+                 ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
+                 ("state_checks", [{"input_line": 2, "substep": 0, "hash": "0" * 16}], "顺序"),
+                 ("state_checks", [{"input_line": 1, "substep": 0, "hash": "G" * 16}], "内容"))
         with tempfile.TemporaryDirectory() as directory:
             for field, value, message in cases:
                 record = self._record(directory)
@@ -104,12 +119,48 @@ class ReplayWorldTest(unittest.TestCase):
             library.write_bytes(b"current-library")
             with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
                 record = replay_world.build_record(
-                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], recorded_library)
+                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], recorded_library,
+                    state_checks=state_checks())
             record_path.write_text(json.dumps(record), encoding="utf-8")
             with mock.patch.object(replay_world, "run_c") as run_c:
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     replay_world.replay_record(record_path, library)
                 run_c.assert_not_called()
+
+    def test_replay_reports_hidden_state_difference_with_matching_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self._record(directory)
+            path = Path(directory) / "record.json"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            changed = [{"input_line": 1, "substep": 0, "hash": "0" * 16}]
+            with mock.patch.object(replay_world, "library_abi_version", return_value=1), \
+                    mock.patch.object(replay_world, "load_terrain"), \
+                    mock.patch.object(replay_world, "execute_commands",
+                                      return_value=(record["snapshots"], record["origins"], changed)):
+                _, _, mismatches = replay_world.replay_record(path, Path(directory) / "rw_engine.dll")
+            self.assertEqual(1, len(mismatches))
+            self.assertEqual("world_state_hash", mismatches[0]["kind"])
+            self.assertEqual(1, mismatches[0]["input_line"])
+
+    def test_observer_detects_map_state_omitted_by_public_snapshot(self):
+        # 真实 DLL 的最小端到端检查：空世界的公开 dump 不展示地图内容。
+        from rw_world import WorldConfig
+        from compare_world import hexwords, words
+        library = replay_world.library_path(replay_world.ROOT / "build-fresh")
+        if not library.is_file():
+            self.skipTest("先运行 tools/build.py --test --build-dir build-fresh")
+        lib = replay_world.load_terrain(library)
+        lines = ["new " + hexwords(words(WorldConfig(1,2,2,20,20))), "dump",
+                 "layer 1 4 000000ff 00000000 00000000 00000000", "dump",
+                 "schedule 1 1 0 1 1 0 00000000 0 0 0 1 1 2 3f800000 3f800000"]
+        snapshots, _, checks = replay_world.execute_commands(lib, lines)
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertNotEqual(checks[1]["hash"], checks[3]["hash"])
+        self.assertEqual([(1,0),(2,0),(3,0),(4,0),(5,1),(5,2),(5,0)],
+                         [(item["input_line"], item["substep"]) for item in checks])
+        again, _, again_checks = replay_world.execute_commands(lib, lines)
+        self.assertEqual(snapshots, again)
+        self.assertEqual(checks, again_checks)
 
 
 if __name__ == "__main__":

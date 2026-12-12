@@ -34,6 +34,7 @@ public final class World {
                     System.out.printf(" %08x",RwWorld.word(collision,0));
                 }
                 System.out.println();
+                System.out.printf("hash %d %016x%n",world.stateHashVersion(),world.stateHash());
                 if (args.length>1 && args[1].equals("--route")) {
                     var cells=arena.allocate(RwWorld.TILE_COST,128*128);
                     cells.set(JAVA_BYTE,(9*128+8)*4L,(byte)-1);

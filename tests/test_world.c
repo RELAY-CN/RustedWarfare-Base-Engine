@@ -1,4 +1,4 @@
-#include "rw_world.h"
+#include "rw_lifecycle.h"
 #include <fenv.h>
 #include <math.h>
 #include <stdio.h>
@@ -15,7 +15,112 @@ static rw_unit_state unit(uint32_t id, float x) {
         .flags=RW_UNIT_MOBILE | RW_UNIT_ORDERABLE | RW_UNIT_CAN_MOVE | RW_UNIT_COLLIDABLE | RW_UNIT_ACTIVE};
 }
 
+static uint64_t world_hash(const rw_world *world) {
+    uint32_t low=0,high=0;
+    CHECK(RW_OK == rw_world_state_hash(world,&low,&high));
+    return ((uint64_t)high << 32) | low;
+}
+
+static void state_hash_contract(void) {
+    rw_world_config cfg={4,8,8,20,20,7,9};
+    rw_world *a=NULL,*b=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&a));
+    CHECK(RW_OK == rw_world_create(&cfg,&b));
+    /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
+    CHECK(UINT64_C(0xba84347a5ff6e89e) == world_hash(a));
+    CHECK(world_hash(a) == world_hash(b));
+    uint32_t low=123,high=456;
+    CHECK(RW_INVALID == rw_world_state_hash(NULL,&low,&high));
+    CHECK(RW_INVALID == rw_world_state_hash(a,NULL,&high));
+    CHECK(RW_INVALID == rw_world_state_hash(a,&low,NULL));
+    CHECK(RW_INVALID == rw_world_state_hash(a,&low,&low));
+    CHECK(123 == low && 456 == high);
+    rw_tile_cost cells[64]={{0}};
+    for (unsigned i=0;i<64;++i) cells[i].clearance=4;
+    for (unsigned copy=0;copy<2;++copy) {
+        rw_world *w=copy ? b:a;
+        CHECK(RW_OK == rw_world_set_cost_layer(w,RW_MOVE_LAND,cells,64));
+        for (uint32_t id=1;id<=3;++id) {
+            rw_unit_state u=unit(id,30*(float)id);
+            u.motion.y=40;
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&u));
+            CHECK(RW_OK == rw_world_set_health(w,id,&health));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+        }
+        uint32_t keep[]={1,0};
+        CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,2,1));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2,3},2));
+    }
+    CHECK(world_hash(a) == world_hash(b));
+    uint64_t before=world_hash(a);
+    int16_t groups[64];
+    CHECK(RW_OK == rw_world_get_groups(a,RW_MOVE_LAND,groups,64));
+    CHECK(before == world_hash(a)); /* 只读预热不改变逻辑状态。 */
+    CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){3,2},2));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){2,3},2));
+    CHECK(before == world_hash(a));
+    rw_attachment_transform transforms[2]={{0},{.height=5}};
+    CHECK(RW_OK == rw_world_set_attachment_transforms(a,1,transforms,2));
+    CHECK(before != world_hash(a)); /* 尚未使用的槽配置也影响后续挂载。 */
+    CHECK(RW_OK == rw_world_set_attachment_transforms(b,1,transforms,2));
+    CHECK(world_hash(a) == world_hash(b));
+    for (unsigned copy=0;copy<2;++copy) {
+        rw_world *w=copy ? b:a;
+        CHECK(RW_OK == rw_world_attach(w,1,2,1));
+        CHECK(RW_OK == rw_world_detach(w,2));
+    }
+    CHECK(world_hash(a) == world_hash(b));
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,0,RW_MESSAGE_NONE,3};
+    rw_event_state events={1,0,1};
+    CHECK(RW_OK == rw_world_set_events(a,1,&events,&listener));
+    CHECK(RW_OK == rw_world_set_events(b,1,&events,&listener));
+    before=world_hash(a);
+    CHECK(RW_OK == rw_world_emit_event(a,1,RW_EVENT_NEW_MESSAGE,3));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_emit_event(b,1,RW_EVENT_NEW_MESSAGE,3));
+    CHECK(world_hash(a) == world_hash(b));
+    CHECK(RW_OK == rw_world_process_events(a));
+    CHECK(world_hash(a) != world_hash(b));
+    CHECK(RW_OK == rw_world_process_events(b));
+    CHECK(world_hash(a) == world_hash(b));
+    rw_path_request request={.start={1,1},.end={6,6},.movement_type=RW_MOVE_LAND};
+    rw_path_job *job_a=NULL,*job_b=NULL;
+    before=world_hash(a);
+    CHECK(RW_OK == rw_world_queue_path(a,&request,RW_PATH_LOCKSTEP,&job_a));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_queue_path(b,&request,RW_PATH_LOCKSTEP,&job_b));
+    CHECK(world_hash(a) == world_hash(b));
+    CHECK(RW_OK == rw_world_step(a,1));
+    CHECK(world_hash(a) != world_hash(b));
+    CHECK(RW_OK == rw_world_step(b,1));
+    CHECK(world_hash(a) == world_hash(b));
+    rw_path_job_destroy(job_a); rw_path_job_destroy(job_b);
+    CHECK(world_hash(a) == world_hash(b));
+    /* 已移除但仍由货舱引用的对象也必须参与状态校验。 */
+    CHECK(RW_OK == rw_world_remove(a,3));
+    CHECK(RW_OK == rw_world_remove(b,3));
+    before=world_hash(a);
+    CHECK(RW_OK == rw_world_set_height(a,3,8));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_height(b,3,8));
+    CHECK(world_hash(a) == world_hash(b));
+    cells[0].terrain=-1;
+    CHECK(RW_OK == rw_world_set_cost_layer(a,RW_MOVE_LAND,cells,64));
+    CHECK(world_hash(a) != world_hash(b));
+    rw_world_destroy(a); rw_world_destroy(b);
+    CHECK(RW_OK == rw_world_create(&cfg,&a));
+    CHECK(RW_OK == rw_world_create(&cfg,&b));
+    rw_unit_state first=unit(1,30),second=unit(2,60);
+    CHECK(RW_OK == rw_world_add(a,&first) && RW_OK == rw_world_add(a,&second));
+    CHECK(RW_OK == rw_world_add(b,&second) && RW_OK == rw_world_add(b,&first));
+    CHECK(world_hash(a) != world_hash(b)); /* 更新顺序属于模拟状态。 */
+    rw_world_destroy(a); rw_world_destroy(b);
+}
+
 int main(void) {
+    state_hash_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;
@@ -25,6 +130,7 @@ int main(void) {
     CHECK(rw_collision_state_size() == sizeof(rw_collision_state));
     rw_unit_state a=unit(1,0), b=unit(2,12), read_a, read_b;
     rw_collision_state collision_a, collision_b;
+    uint32_t hash_lo_before, hash_hi_before, hash_lo_after, hash_hi_after;
     CHECK(rw_world_add(world,&a) == RW_OK && rw_world_add(world,&b) == RW_OK);
     CHECK(rw_world_add(world,&a) == RW_INVALID);
     rw_unit_state extra=unit(3,24);
@@ -58,7 +164,10 @@ int main(void) {
     CHECK(rw_world_get(world,a.id,&read_a,&collision_a) == RW_OK);
     rw_unit_state before=read_a;
     rw_collision_state collision_before=collision_a;
+    CHECK(rw_world_state_hash(world,&hash_lo_before,&hash_hi_before) == RW_OK);
     CHECK(rw_world_step(world,1) == RW_INVALID); /* 后面的单位失败，也不能提交前面的移动。 */
+    CHECK(rw_world_state_hash(world,&hash_lo_after,&hash_hi_after) == RW_OK &&
+          hash_lo_before == hash_lo_after && hash_hi_before == hash_hi_after);
     CHECK(rw_world_get(world,a.id,&read_a,&collision_a) == RW_OK);
     CHECK(memcmp(&before,&read_a,sizeof(before)) == 0);
     CHECK(memcmp(&collision_before,&collision_a,sizeof(collision_a)) == 0);
@@ -77,8 +186,22 @@ int main(void) {
     rw_world_destroy(world);
     cfg.capacity=1;
     CHECK(rw_world_create(&cfg,&world) == RW_OK);
+    CHECK(rw_world_state_hash_version() == RW_WORLD_STATE_HASH_VERSION);
+    CHECK(rw_world_state_hash(world,&hash_lo_before,&hash_hi_before) == RW_OK &&
+          rw_world_state_hash(world,&hash_lo_after,&hash_hi_after) == RW_OK &&
+          hash_lo_before == hash_lo_after && hash_hi_before == hash_hi_after);
+    CHECK(rw_world_state_hash(world,&hash_lo_before,&hash_lo_before) == RW_INVALID);
     a=unit(1,1000000); a.motion.throttle=1; a.flags|=RW_UNIT_ATTACHED;
     CHECK(rw_world_add(world,&a) == RW_OK);
+    CHECK(rw_world_state_hash(world,&hash_lo_before,&hash_hi_before) == RW_OK);
+    a.motion.push_x = -0.0f;
+    CHECK(rw_world_set(world,&a) == RW_OK);
+    CHECK(rw_world_state_hash(world,&hash_lo_after,&hash_hi_after) == RW_OK &&
+          (hash_lo_before != hash_lo_after || hash_hi_before != hash_hi_after));
+    a.motion.push_x = 0.0f;
+    CHECK(rw_world_set(world,&a) == RW_OK);
+    CHECK(rw_world_state_hash(world,&hash_lo_after,&hash_hi_after) == RW_OK &&
+          hash_lo_before == hash_lo_after && hash_hi_before == hash_hi_after);
     CHECK(rw_world_step(world,1) == RW_OK);
     CHECK(rw_world_get(world,1,&read_a,&collision_a) == RW_OK && read_a.motion.x == 1000000);
     CHECK(rw_world_remove(world,1) == RW_OK);

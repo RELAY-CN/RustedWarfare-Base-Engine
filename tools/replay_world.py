@@ -12,10 +12,12 @@ from rw_terrain import load as load_terrain
 
 
 FORMAT = "rw-world-replay"
-VERSION = 2
+VERSION = 3
 ABI_VERSION = 1
+STATE_HASH_VERSION = 1
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _WORD = re.compile(r"[0-9a-f]{8}\Z")
+_HASH = re.compile(r"[0-9a-f]{16}\Z")
 
 
 def library_sha256(path):
@@ -56,6 +58,46 @@ def _validate_snapshot_tokens(snapshots):
             raise ValueError(f"回放记录的 snapshots[{index}] 含非法状态字")
 
 
+def _validate_state_checks(checks, command_count):
+    if not isinstance(checks, list) or not checks:
+        raise ValueError("回放记录的 state_checks 无效")
+    expected_line, expected_substep = 1, 1
+    for check in checks:
+        if (not isinstance(check, dict) or set(check) != {"input_line", "substep", "hash"} or
+                not _positive_int(check["input_line"]) or
+                not _nonnegative_int(check["substep"]) or
+                not isinstance(check["hash"], str) or not _HASH.fullmatch(check["hash"]) or
+                check["input_line"] != expected_line or expected_line > command_count):
+            raise ValueError("回放记录的 state_checks 内容或顺序无效")
+        if check["substep"] == 0:
+            expected_line += 1
+            expected_substep = 1
+        elif check["substep"] == expected_substep:
+            expected_substep += 1
+        else:
+            raise ValueError("回放记录的 state_checks 内部帧序号无效")
+    if expected_line != command_count + 1:
+        raise ValueError("回放记录的 state_checks 未覆盖全部命令")
+
+
+def execute_commands(lib, lines):
+    """复用命令执行器，并在命令边界及内部帧记录完整世界哈希。"""
+    if lib.rw_world_state_hash_version() != STATE_HASH_VERSION:
+        raise ValueError("动态库状态哈希版本不受支持")
+    checks = []
+
+    def capture(world, input_line, substep):
+        low, high = C.c_uint32(), C.c_uint32()
+        status = lib.rw_world_state_hash(world, C.byref(low), C.byref(high))
+        if status != 0:
+            raise RuntimeError(f"读取世界状态哈希失败：命令 {input_line}，内部帧 {substep}，状态 {status}")
+        checks.append({"input_line": input_line, "substep": substep,
+                       "hash": f"{high.value:08x}{low.value:08x}"})
+
+    snapshots, origins = run_c(lib, lines, on_state=capture)
+    return snapshots, origins, checks
+
+
 def read_commands(path):
     """读取非空命令行，保留顺序和原始文本以便重放定位。"""
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -64,27 +106,31 @@ def read_commands(path):
     return lines
 
 
-def build_record(lines, snapshots, origins, library):
+def build_record(lines, snapshots, origins, library, *, state_checks):
     """组装版本化记录，拒绝快照和来源数量不一致。"""
     if len(snapshots) != len(origins):
         raise ValueError("快照与来源数量不一致")
     _validate_snapshot_tokens(snapshots)
+    _validate_state_checks(state_checks, len(lines))
     if library_abi_version(library) != ABI_VERSION:
         raise ValueError("动态库 ABI 版本不受支持")
     return {
         "format": FORMAT,
         "version": VERSION,
         "abi_version": ABI_VERSION,
+        "state_hash_version": STATE_HASH_VERSION,
         "library_sha256": library_sha256(library),
         "command_sha256": _digest(lines),
         "snapshot_sha256": _digest(snapshots),
         "origin_sha256": _digest(origins),
+        "state_check_sha256": _digest(state_checks),
         "command_count": len(lines),
         "snapshot_count": len(snapshots),
         "state_words": sum(len(snapshot.split()) for snapshot in snapshots),
         "commands": lines,
         "snapshots": snapshots,
         "origins": origins,
+        "state_checks": state_checks,
     }
 
 
@@ -96,9 +142,12 @@ def load_record(path):
         raise ValueError(f"无法读取回放记录：{path}") from error
     if not isinstance(record, dict) or record.get("format") != FORMAT or record.get("version") != VERSION:
         raise ValueError(f"不支持的回放格式：{path}")
-    if record.get("abi_version") != ABI_VERSION:
+    if not _positive_int(record.get("abi_version")) or record["abi_version"] != ABI_VERSION:
         raise ValueError("回放记录的 ABI 版本无效")
-    for name in ("library_sha256", "command_sha256", "snapshot_sha256", "origin_sha256"):
+    if (not _positive_int(record.get("state_hash_version")) or
+            record["state_hash_version"] != STATE_HASH_VERSION):
+        raise ValueError("回放记录的状态哈希版本无效")
+    for name in ("library_sha256", "command_sha256", "snapshot_sha256", "origin_sha256", "state_check_sha256"):
         value = record.get(name)
         if not isinstance(value, str) or not _SHA256.fullmatch(value):
             raise ValueError(f"回放记录的 {name} 无效")
@@ -106,7 +155,8 @@ def load_record(path):
     snapshots = record.get("snapshots")
     origins = record.get("origins")
     if (not isinstance(commands, list) or not commands or
-            any(not isinstance(line, str) or not line.strip() for line in commands)):
+            any(not isinstance(line, str) or not line.strip() or len(line.splitlines()) != 1
+                for line in commands)):
         raise ValueError("回放记录的 commands 无效")
     if (not isinstance(snapshots, list) or not all(isinstance(value, str) for value in snapshots) or
             not isinstance(origins, list) or len(snapshots) != len(origins)):
@@ -134,6 +184,9 @@ def load_record(path):
             raise ValueError(f"回放记录的 origins[{index}] 无效")
     if record["origin_sha256"] != _digest(origins):
         raise ValueError("回放记录的来源摘要不一致")
+    _validate_state_checks(record.get("state_checks"), len(commands))
+    if record["state_check_sha256"] != _digest(record["state_checks"]):
+        raise ValueError("回放记录的状态哈希摘要不一致")
     return record
 
 
@@ -169,8 +222,8 @@ def record_commands(command_file, output, library):
     """执行命令流并写出可重放的版本化记录。"""
     lines = read_commands(command_file)
     lib = load_terrain(library)
-    snapshots, origins = run_c(lib, lines)
-    record = build_record(lines, snapshots, origins, library)
+    snapshots, origins, checks = execute_commands(lib, lines)
+    record = build_record(lines, snapshots, origins, library, state_checks=checks)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return record
@@ -185,9 +238,22 @@ def replay_record(record_file, library):
     if library_abi_version(library) != record["abi_version"]:
         raise ValueError("回放记录与当前动态库 ABI 版本不一致")
     lib = load_terrain(library)
-    actual, _ = run_c(lib, record["commands"])
-    return record, actual, compare_snapshots(record["snapshots"], actual,
-                                             record["commands"], record["origins"])
+    actual, origins, checks = execute_commands(lib, record["commands"])
+    if origins != record["origins"]:
+        raise RuntimeError("回放快照来源与实际执行不一致")
+    mismatches = compare_snapshots(record["snapshots"], actual, record["commands"], record["origins"])
+    expected = record["state_checks"]
+    if len(expected) != len(checks):
+        raise RuntimeError(f"回放状态哈希数量不一致：记录 {len(expected)}，实际 {len(checks)}")
+    for index, (before, after) in enumerate(zip(expected, checks), 1):
+        if (before["input_line"], before["substep"]) != (after["input_line"], after["substep"]):
+            raise RuntimeError(f"回放状态哈希来源不一致：检查点 {index}")
+        if before["hash"] != after["hash"] and len(mismatches) < 10:
+            mismatches.append({"kind": "world_state_hash", "checkpoint": index,
+                               "input_line": before["input_line"], "substep": before["substep"],
+                               "input": record["commands"][before["input_line"] - 1],
+                               "recorded": before["hash"], "actual": after["hash"]})
+    return record, actual, mismatches
 
 
 def main():
@@ -213,6 +279,9 @@ def main():
         "format": FORMAT,
         "version": VERSION,
         "abi_version": record["abi_version"],
+        "state_hash_version": record["state_hash_version"],
+        "state_checks": len(record["state_checks"]),
+        "state_check_sha256": record["state_check_sha256"],
         "recorded_library_sha256": record["library_sha256"],
         "replay_library_sha256": library_sha256(library),
         "command_sha256": record["command_sha256"],
