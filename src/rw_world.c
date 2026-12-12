@@ -29,6 +29,8 @@ typedef struct rw_world_entry {
     uint32_t *attachment_cargo;
     uint32_t *cargo, cargo_count;
     uint32_t transport_parent_id, transport_configured;
+    rw_cargo_condition cargo_condition;
+    void *cargo_condition_context;
     float height;
     rw_death_fall_state fall;
     uint32_t has_fall;
@@ -65,6 +67,7 @@ typedef struct rw_world_bank {
 } rw_world_bank;
 
 struct rw_path_job {
+    rw_world *owner;
     rw_path_timing timing;
     rw_grid_point *points;
     uint32_t count;
@@ -94,6 +97,8 @@ struct rw_world {
     rw_path_job *waiting, *delivered;
     int terrain_enabled;
     rw_path_frame *frame;
+    /* 动态清舱回调期间禁止再次修改同一世界，避免双缓冲被嵌套提交破坏。 */
+    uint32_t callback_depth;
 };
 
 static void begin_step(rw_world *w);
@@ -101,6 +106,7 @@ static void commit_step(rw_world *w, int32_t time_ms, int32_t tick);
 static int32_t remove_active_object(rw_world *w, uint32_t slot);
 static int32_t detach_pending(rw_world *w, uint32_t slot);
 static void discard_event_changes(rw_world *w);
+static void object_view(const rw_world_entry *entry, rw_object_state *state);
 
 static void link_job(rw_path_job **head, rw_path_job *job) {
     job->next = *head;
@@ -115,7 +121,8 @@ static void unlink_job(rw_path_job *job) {
 }
 
 void rw_path_job_destroy(rw_path_job *job) {
-    if (!job) return;
+    /* 任务链表属于世界事务，回调期间不能绕过 world 入口删除它。 */
+    if (!job || job->owner->callback_depth) return;
     unlink_job(job);
     free(job->points);
     free(job);
@@ -397,6 +404,7 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
 
 void rw_world_destroy(rw_world *world) {
     if (!world) return;
+    if (world->callback_depth) return;
     for (uint32_t i=0; i<world->used; ++i) free_entry_resources(&world->current.entries[i]);
     while (world->waiting) rw_path_job_destroy(world->waiting);
     while (world->delivered) rw_path_job_destroy(world->delivered);
@@ -411,7 +419,7 @@ void rw_world_destroy(rw_world *world) {
 }
 
 int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
-    if (!world || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
+    if (!world || world->callback_depth || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
     if (world->count == world->config.capacity) return RW_CAPACITY;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     uint32_t slot;
@@ -434,7 +442,7 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
 }
 
 int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
-    if (!world || !valid_unit(unit)) return RW_INVALID;
+    if (!world || world->callback_depth || !valid_unit(unit)) return RW_INVALID;
     int32_t slot = find_slot(world, unit->id);
     if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
     if ((unit->flags ^ world->current.entries[slot].unit.flags) & (RW_UNIT_MOBILE | RW_UNIT_ORDERABLE))
@@ -465,7 +473,7 @@ int32_t rw_world_get(const rw_world *world, uint32_t id,
 }
 
 int32_t rw_world_remove(rw_world *world, uint32_t id) {
-    if (!world) return RW_INVALID;
+    if (!world || world->callback_depth) return RW_INVALID;
     int32_t slot = find_slot(world, id);
     if (slot < 0 || !world->current.entries[slot].listed) return RW_NOT_FOUND;
     return remove_active_object(world,(uint32_t)slot);
@@ -474,7 +482,7 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
 uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
 
 int32_t rw_world_set_health(rw_world *w, uint32_t id, const rw_health_state *state) {
-    if (!w || !rw_valid_health(state)) return RW_INVALID;
+    if (!w || w->callback_depth || !rw_valid_health(state)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     if (state->last_attacker_id && find_slot(w,state->last_attacker_id) < 0) return RW_NOT_FOUND;
@@ -501,7 +509,7 @@ int32_t rw_world_get_health(const rw_world *w, uint32_t id, rw_health_state *sta
 int32_t rw_world_health_damage(rw_world *w, uint32_t id, float amount,
                                const rw_damage_factors *factors, uint32_t attacker_id,
                                rw_damage_result *result) {
-    if (!w || !result) return RW_INVALID;
+    if (!w || w->callback_depth || !result) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health ||
         (attacker_id && find_slot(w,attacker_id) < 0)) return RW_NOT_FOUND;
@@ -510,7 +518,7 @@ int32_t rw_world_health_damage(rw_world *w, uint32_t id, float amount,
 }
 
 int32_t rw_world_health_repair(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->current.entries[slot].has_health)
         return RW_NOT_FOUND;
@@ -519,7 +527,7 @@ int32_t rw_world_health_repair(rw_world *w, uint32_t id, float amount, const rw_
 
 int32_t rw_world_set_targets(rw_world *w, uint32_t id, const rw_target_state *state,
                              const uint32_t *turret_target_ids) {
-    if (!w || !state || state->turret_count > INT32_MAX || state->stored_turret_count > INT32_MAX ||
+    if (!w || w->callback_depth || !state || state->turret_count > INT32_MAX || state->stored_turret_count > INT32_MAX ||
         (state->stored_turret_count && (!turret_target_ids || state->turret_count > state->stored_turret_count)))
         return RW_INVALID;
     size_t bytes = (size_t)state->stored_turret_count * sizeof(*turret_target_ids);
@@ -559,7 +567,7 @@ int32_t rw_world_get_targets(const rw_world *w, uint32_t id, rw_target_state *st
 }
 
 int32_t rw_world_set_target_timer(rw_world *w, uint32_t id, float timer) {
-    if (!w || !rw_finite_game_value(timer)) return RW_INVALID;
+    if (!w || w->callback_depth || !rw_finite_game_value(timer)) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     w->current.entries[slot].target_timer=timer;
@@ -577,7 +585,7 @@ int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) 
 int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uint32_t registered) {
     const uint32_t allowed = RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE | RW_DEATH_BUILDING |
         RW_DEATH_CLEAR_CARGO | RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO | RW_DEATH_IGNORE_HEALTH;
-    if (!w || (policy & ~allowed) || registered > 1) return RW_INVALID;
+    if (!w || w->callback_depth || (policy & ~allowed) || registered > 1) return RW_INVALID;
     if ((policy & (RW_DEATH_KILL_CARGO | RW_DEATH_DEFER_CARGO)) && !(policy & RW_DEATH_CLEAR_CARGO))
         return RW_INVALID;
     if ((policy & RW_DEATH_DEFER_CARGO) && !(policy & RW_DEATH_KEEP_WRECK)) return RW_INVALID;
@@ -598,7 +606,7 @@ int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uin
 
 int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t *keep_alive,
                                       uint32_t count, uint32_t collidable) {
-    if (!w || count > 32768u || (count && !keep_alive) || collidable > 1) return RW_INVALID;
+    if (!w || w->callback_depth || count > 32768u || (count && !keep_alive) || collidable > 1) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
@@ -625,7 +633,7 @@ uint32_t rw_attachment_transform_size(void) { return (uint32_t)sizeof(rw_attachm
 
 int32_t rw_world_set_attachment_transforms(rw_world *w, uint32_t id,
                                           const rw_attachment_transform *transforms, uint32_t count) {
-    if (!w || !count || !transforms) return RW_INVALID;
+    if (!w || w->callback_depth || !count || !transforms) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
@@ -648,7 +656,7 @@ int32_t rw_world_set_attachment_transforms(rw_world *w, uint32_t id,
 }
 
 int32_t rw_world_set_attachment_targets(rw_world *w, uint32_t id, const uint32_t *flags, uint32_t count) {
-    if (!w || !count || !flags) return RW_INVALID;
+    if (!w || w->callback_depth || !count || !flags) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
     rw_world_entry *e=&w->current.entries[slot];
@@ -665,7 +673,7 @@ int32_t rw_world_set_attachment_targets(rw_world *w, uint32_t id, const uint32_t
 }
 
 int32_t rw_world_set_height(rw_world *w, uint32_t id, float height) {
-    if (!w || !rw_finite_game_value(height)) return RW_INVALID;
+    if (!w || w->callback_depth || !rw_finite_game_value(height)) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     w->current.entries[slot].height=height;
@@ -681,7 +689,7 @@ int32_t rw_world_get_height(const rw_world *w, uint32_t id, float *height) {
 }
 
 int32_t rw_world_set_death_fall(rw_world *w, uint32_t id, const rw_death_fall_state *state) {
-    if (!w || !state || !rw_finite_game_value(state->velocity) ||
+    if (!w || w->callback_depth || !state || !rw_finite_game_value(state->velocity) ||
         !rw_finite_game_value(state->acceleration) || !rw_finite_game_value(state->movement_lock) ||
         state->keep_wreck > 1 || state->landed > 1 || state->finished > 1) return RW_INVALID;
     int32_t slot=find_slot(w,id);
@@ -709,7 +717,7 @@ static void set_transport_parent(rw_world_entry *entry, uint32_t parent_id) {
 }
 
 int32_t rw_world_set_transport_parent(rw_world *w, uint32_t id, uint32_t parent_id) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || (parent_id && find_slot(w,parent_id) < 0)) return RW_NOT_FOUND;
     set_transport_parent(&w->current.entries[slot],parent_id);
@@ -725,7 +733,7 @@ int32_t rw_world_get_transport_parent(const rw_world *w, uint32_t id, uint32_t *
 }
 
 int32_t rw_world_set_cargo(rw_world *w, uint32_t id, const uint32_t *ids, uint32_t count) {
-    if (!w || count > INT32_MAX || (count && (!ids || SIZE_MAX/count < sizeof(*ids)))) return RW_INVALID;
+    if (!w || w->callback_depth || count > INT32_MAX || (count && (!ids || SIZE_MAX/count < sizeof(*ids)))) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     for (uint32_t i=0; i<count; ++i) if (find_slot(w,ids[i]) < 0) return RW_NOT_FOUND;
@@ -752,8 +760,29 @@ int32_t rw_world_get_cargo(const rw_world *w, uint32_t id, uint32_t *count,
     return RW_OK;
 }
 
-static int32_t clear_cargo_pending(rw_world *w, uint32_t slot, uint32_t kill_contents) {
+static int32_t resolve_cargo_kill(rw_world *w, rw_world_entry *parent,
+                                  uint32_t fallback, uint32_t *kill_contents) {
+    *kill_contents = fallback;
+    /* 原版空舱不会读取表达式；同一父对象的一次清舱只求值一次。 */
+    if (!parent->cargo_count || !parent->cargo_condition) return RW_OK;
+    rw_object_state state;
+    object_view(parent,&state);
+    ++w->callback_depth;
+    int32_t result=parent->cargo_condition(parent->cargo_condition_context,&state);
+    --w->callback_depth;
+    if (result < 0) return result;
+    if (result > 1) return RW_INVALID;
+    *kill_contents=(uint32_t)result;
+    return RW_OK;
+}
+
+static int32_t clear_cargo_pending(rw_world *w, uint32_t slot, uint32_t kill_contents,
+                                   uint32_t resolve_condition) {
     rw_world_entry *parent=&w->pending.entries[slot];
+    if (resolve_condition) {
+        int32_t result=resolve_cargo_kill(w,parent,kill_contents,&kill_contents);
+        if (result!=RW_OK) return result;
+    }
     for (uint32_t i=0; i<parent->cargo_count; ++i) {
         int32_t child_slot=find_slot(w,parent->cargo[i]);
         /* 货舱是可达性根，但事务中的旧快照仍可能含已失效 ID；先报错才能避免越界解引用。 */
@@ -773,18 +802,29 @@ static int32_t clear_cargo_pending(rw_world *w, uint32_t slot, uint32_t kill_con
 }
 
 int32_t rw_world_clear_cargo(rw_world *w, uint32_t id, uint32_t kill_contents) {
-    if (!w || kill_contents>1) return RW_INVALID;
+    if (!w || w->callback_depth || kill_contents>1) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
     if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
-    int32_t result=clear_cargo_pending(w,(uint32_t)slot,kill_contents);
+    int32_t result=clear_cargo_pending(w,(uint32_t)slot,kill_contents,0);
     if (result==RW_OK) commit_step(w,w->config.time_ms,w->config.tick);
     return result;
 }
 
+int32_t rw_world_set_cargo_condition(rw_world *w, uint32_t id,
+                                     rw_cargo_condition condition, void *context) {
+    if (!w || w->callback_depth) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    if (!condition && context) return RW_INVALID;
+    w->current.entries[slot].cargo_condition=condition;
+    w->current.entries[slot].cargo_condition_context=condition ? context : NULL;
+    return RW_OK;
+}
+
 int32_t rw_world_set_attachment_cargo(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
-    if (!w || !count || !enabled) return RW_INVALID;
+    if (!w || w->callback_depth || !count || !enabled) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
     rw_world_entry *e=&w->current.entries[slot];
@@ -925,7 +965,7 @@ static int32_t update_attachments_pending(rw_world *w, rw_world_entry *parent, i
 }
 
 int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || (!w->current.entries[slot].attachment_transforms &&
                     !w->current.entries[slot].attachment_targets &&
@@ -941,7 +981,7 @@ int32_t rw_world_update_attachments(rw_world *w, uint32_t id) {
 }
 
 int32_t rw_world_attach(rw_world *w, uint32_t parent_id, uint32_t child_id, uint32_t index) {
-    if (!w || parent_id == child_id) return RW_INVALID;
+    if (!w || w->callback_depth || parent_id == child_id) return RW_INVALID;
     int32_t parent_slot = find_slot(w,parent_id), child_slot = find_slot(w,child_id);
     if (parent_slot < 0 || child_slot < 0) return RW_NOT_FOUND;
     rw_world_entry *parent = &w->current.entries[parent_slot], *child = &w->current.entries[child_slot];
@@ -1000,7 +1040,7 @@ int32_t rw_world_team_unit_counts(const rw_world *w, int32_t team, rw_team_unit_
 static int valid_movement_type(int32_t type) { return type >= 0 && type < RW_MOVE_TYPE_COUNT; }
 
 int32_t rw_world_set_footprint(rw_world *w, uint32_t id, const rw_unit_footprint *fp) {
-    if (!w || !fp || fp->kind < RW_FOOTPRINT_UNIT || fp->kind > RW_FOOTPRINT_EXCLUDED ||
+    if (!w || w->callback_depth || !fp || fp->kind < RW_FOOTPRINT_UNIT || fp->kind > RW_FOOTPRINT_EXCLUDED ||
         !rw_finite_game_value(fp->anchor_x) || !rw_finite_game_value(fp->anchor_y)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
@@ -1038,8 +1078,8 @@ static int32_t rebuild_all_layers(rw_world *w, int objects) {
     return RW_OK;
 }
 
-int32_t rw_world_rebuild_occupancy(rw_world *w) { return rebuild_all_layers(w,1); }
-int32_t rw_world_rebuild_buildings(rw_world *w) { return rebuild_all_layers(w,0); }
+int32_t rw_world_rebuild_occupancy(rw_world *w) { return !w || w->callback_depth ? RW_INVALID : rebuild_all_layers(w,1); }
+int32_t rw_world_rebuild_buildings(rw_world *w) { return !w || w->callback_depth ? RW_INVALID : rebuild_all_layers(w,0); }
 
 enum { RW_BUILDING_CHANGE_LIMIT = 50 };
 
@@ -1078,7 +1118,7 @@ static int32_t notify_frame_building_change(rw_world *w, const rw_world_entry *e
 }
 
 int32_t rw_world_building_changed(rw_world *w, uint32_t id) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed || !w->terrain_enabled) return RW_NOT_FOUND;
     const rw_world_entry *e = &w->current.entries[slot];
@@ -1130,7 +1170,7 @@ static void commit_refresh(rw_world *w, int32_t type, uint32_t urgent, path_refr
 }
 
 int32_t rw_world_prepare_path(rw_world *w, int32_t type, uint32_t urgent) {
-    if (!w || !valid_movement_type(type) || urgent > 1) return RW_INVALID;
+    if (!w || w->callback_depth || !valid_movement_type(type) || urgent > 1) return RW_INVALID;
     if (!w->layers[type]) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     path_refresh refresh = required_refresh(w,type,urgent);
@@ -1168,7 +1208,7 @@ static int trace_cells(const rw_world *w, const rw_tile_cost *cells, int32_t typ
 int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_grid_point end,
                              int32_t budget, int32_t min_clearance, int32_t skip_cost,
                              uint32_t refresh, rw_grid_point *hit) {
-    if (!w || !hit || !valid_movement_type(type) || refresh > 1) return RW_INVALID;
+    if (!w || w->callback_depth || !hit || !valid_movement_type(type) || refresh > 1) return RW_INVALID;
     if (!w->layers[type]) return RW_NOT_FOUND;
     if (refresh) {
         int32_t status = rw_world_prepare_path(w,type,1);
@@ -1178,7 +1218,7 @@ int32_t rw_world_trace_tiles(rw_world *w, int32_t type, rw_grid_point start, rw_
 }
 
 int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t count) {
-    if (!w || !tiles || (int64_t)w->config.map_width * w->config.map_height != count ||
+    if (!w || w->callback_depth || !tiles || (int64_t)w->config.map_width * w->config.map_height != count ||
         w->config.map_width >= INT16_MAX || w->config.map_height >= INT16_MAX ||
         SIZE_MAX / count < sizeof(rw_tile_cost)) return RW_INVALID;
     uint8_t *ground=malloc(count);
@@ -1209,7 +1249,7 @@ int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t c
 }
 
 int32_t rw_world_set_cost_layer(rw_world *w, int32_t type, const rw_tile_cost *cells, uint32_t count) {
-    if (!w || !cells || !valid_movement_type(type) ||
+    if (!w || w->callback_depth || !cells || !valid_movement_type(type) ||
         (int64_t)w->config.map_width * w->config.map_height != count ||
         SIZE_MAX / count < sizeof(*cells)) return RW_INVALID;
     rw_tile_cost *copy = malloc((size_t)count * sizeof(*copy));
@@ -1258,7 +1298,7 @@ static int32_t prepare_groups(rw_world *w, int32_t type, uint32_t count) {
 }
 
 int32_t rw_world_get_groups(rw_world *w, int32_t type, int16_t *groups, uint32_t count) {
-    if (!w || !groups || !valid_movement_type(type) ||
+    if (!w || w->callback_depth || !groups || !valid_movement_type(type) ||
         (int64_t)w->config.map_width * w->config.map_height != count) return RW_INVALID;
     if (!w->layers[type] || !has_groups(type)) return RW_NOT_FOUND;
     int32_t result = prepare_groups(w,type,count);
@@ -1289,7 +1329,7 @@ static int valid_path_output(rw_grid_point *points, uint32_t capacity, uint32_t 
 
 int32_t rw_world_find_path(rw_world *w, const rw_path_request *r,
                            rw_grid_point *points, uint32_t capacity, uint32_t *count) {
-    if (!valid_path_output(points,capacity,count)) return RW_INVALID;
+    if (!w || w->callback_depth || !valid_path_output(points,capacity,count)) return RW_INVALID;
     int32_t status = prepare_request(w,r);
     if (status != RW_OK) return status;
     return rw_path_solve(w->layers[r->movement_type],w->groups[r->movement_type],w->config.map_width,
@@ -1304,6 +1344,7 @@ static int32_t solve_job(rw_world *w, const rw_tile_cost *cells, const rw_path_r
                                    r,NULL,0,&job->count,&job->points);
     if (status != RW_OK) { free(job); return status; }
     float delay = rw_path_delay(r,w->config.map_width,w->config.map_height,flags);
+    job->owner = w;
     job->timing = (rw_path_timing){delay,delay,0,!(flags & RW_PATH_LOCKSTEP)};
     link_job(&w->waiting,job);
     *result = job;
@@ -1386,6 +1427,7 @@ static int32_t submit_path(rw_world *w, const rw_path_request *r, uint32_t flags
 }
 
 int32_t rw_world_queue_path(rw_world *w, const rw_path_request *r, uint32_t flags, rw_path_job **result) {
+    if (!w || w->callback_depth) return RW_INVALID;
     return submit_path(w,r,flags,result,NULL,(rw_vec2){0},NULL);
 }
 
@@ -1461,15 +1503,17 @@ static int32_t request_unit_path(rw_world *w, uint32_t id, rw_vec2 target,
 }
 
 int32_t rw_world_queue_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const rw_unit_path_options *options) {
+    if (w && w->callback_depth) return RW_INVALID;
     return request_unit_path(w,id,target,options,0);
 }
 
 int32_t rw_world_plan_unit_path(rw_world *w, uint32_t id, rw_vec2 target, const rw_unit_path_options *options) {
+    if (w && w->callback_depth) return RW_INVALID;
     return request_unit_path(w,id,target,options,1);
 }
 
 int32_t rw_world_set_route_driver(rw_world *w, uint32_t id, const rw_route_driver *driver) {
-    if (!w || (driver && (!rw_finite_game_value(driver->reverse_speed) ||
+    if (!w || w->callback_depth || (driver && (!rw_finite_game_value(driver->reverse_speed) ||
         !rw_finite_game_value(driver->bearing_y_scale) || driver->align_first > 1))) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
@@ -1515,7 +1559,7 @@ static void append_move(rw_world_entry *e, const rw_move_order *order, rw_order_
 }
 
 int32_t rw_world_queue_move(rw_world *w, uint32_t id, const rw_move_order *order) {
-    if (!w || !valid_move_order(order)) return RW_INVALID;
+    if (!w || w->callback_depth || !valid_move_order(order)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
@@ -1581,7 +1625,7 @@ static int32_t form_group(rw_world *w, uint64_t group, uint32_t loose, uint64_t 
 }
 
 int32_t rw_world_form_moves(rw_world *w, const uint32_t *ids, uint32_t count, uint32_t loose) {
-    if (!w || !ids || !count || count > w->count || loose > 1) return RW_INVALID;
+    if (!w || w->callback_depth || !ids || !count || count > w->count || loose > 1) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     memset(w->queue,0,w->used*sizeof(*w->queue));
     for (uint32_t i = 0; i < count; ++i) {
@@ -1644,7 +1688,7 @@ static int valid_event(uint32_t event) {
 
 int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
                             const rw_event_listener *listeners) {
-    if (!w || !state || !state->type_id || !isfinite(state->energy) ||
+    if (!w || w->callback_depth || !state || !state->type_id || !isfinite(state->energy) ||
         state->listener_count > INT32_MAX || (state->listener_count && !listeners)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
@@ -1731,7 +1775,7 @@ static int32_t emit_event_pending(rw_world *w, uint32_t slot, uint32_t event, ui
 }
 
 int32_t rw_world_emit_event(rw_world *w, uint32_t id, uint32_t event, uint32_t source_id) {
-    if (!w || !valid_event(event)) return RW_INVALID;
+    if (!w || w->callback_depth || !valid_event(event)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || (source_id && find_slot(w,source_id) < 0)) return RW_NOT_FOUND;
     begin_step(w);
@@ -1775,7 +1819,7 @@ static int32_t process_events_pending(rw_world *w) {
 }
 
 int32_t rw_world_process_events(rw_world *w) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(w);
     int32_t result = process_events_pending(w);
@@ -1841,7 +1885,7 @@ static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group
     if (policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
     if ((e->death_policy & RW_DEATH_CLEAR_CARGO) &&
         (force_remove || !(policy & RW_DEATH_DEFER_CARGO) || e->health.build_progress<1)) {
-        int32_t result=clear_cargo_pending(w,slot,(e->death_policy & RW_DEATH_KILL_CARGO)!=0);
+        int32_t result=clear_cargo_pending(w,slot,(e->death_policy & RW_DEATH_KILL_CARGO)!=0,1);
         if (result!=RW_OK) return result;
     }
     if (!(policy & RW_DEATH_KEEP_WRECK)) {
@@ -1862,7 +1906,7 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
     /* j.a() 先清舱再执行组件；bu() 则先清挂载，随后死亡/强制移除入口才清剩余货物。 */
     if (operation==REMOVE_OBJECT && (w->pending.entries[root].death_policy & RW_DEATH_CLEAR_CARGO)) {
         int32_t result=clear_cargo_pending(w,root,
-            (w->pending.entries[root].death_policy & RW_DEATH_KILL_CARGO)!=0);
+            (w->pending.entries[root].death_policy & RW_DEATH_KILL_CARGO)!=0,1);
         if (result!=RW_OK) return result;
     }
     if (operation == KILL_OBJECT && !w->pending.entries[root].health.dead) {
@@ -1961,7 +2005,7 @@ static int32_t remove_active_object(rw_world *w, uint32_t slot) {
 }
 
 int32_t rw_world_detach(rw_world *w, uint32_t id) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     begin_step(w);
@@ -1977,6 +2021,7 @@ static int32_t lifecycle_slot(const rw_world *w, uint32_t id) {
 }
 
 int32_t rw_world_kill(rw_world *w, uint32_t id) {
+    if (w && w->callback_depth) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -2000,6 +2045,7 @@ static uint32_t health_death_requested(uint32_t policy, rw_health_state *health)
 }
 
 int32_t rw_world_check_death(rw_world *w, uint32_t id) {
+    if (w && w->callback_depth) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -2009,7 +2055,7 @@ int32_t rw_world_check_death(rw_world *w, uint32_t id) {
 
 int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors,
                         uint32_t attacker_id, rw_damage_result *result) {
-    if (!result || (factors && rw_ranges_overlap(factors,sizeof(*factors),result,sizeof(*result)))) return RW_INVALID;
+    if (!w || w->callback_depth || !result || (factors && rw_ranges_overlap(factors,sizeof(*factors),result,sizeof(*result)))) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (attacker_id && find_slot(w,attacker_id) < 0) return RW_NOT_FOUND;
@@ -2031,6 +2077,7 @@ int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_
 }
 
 int32_t rw_world_remove_object(rw_world *w, uint32_t id) {
+    if (w && w->callback_depth) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -2041,6 +2088,7 @@ int32_t rw_world_remove_object(rw_world *w, uint32_t id) {
 }
 
 int32_t rw_world_remove_wreck(rw_world *w, uint32_t id) {
+    if (w && w->callback_depth) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (!w->current.entries[slot].health.dead) return RW_INVALID;
@@ -2048,7 +2096,7 @@ int32_t rw_world_remove_wreck(rw_world *w, uint32_t id) {
 }
 
 int32_t rw_world_clear_moves(rw_world *w, uint32_t id) {
-    if (!w) return RW_INVALID;
+    if (!w || w->callback_depth) return RW_INVALID;
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     if (!(w->current.entries[slot].unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
@@ -2065,7 +2113,7 @@ int32_t rw_world_clear_moves(rw_world *w, uint32_t id) {
 int32_t rw_world_command_move(rw_world *w, const uint32_t *ids, uint32_t count,
                                const rw_move_order *order, uint32_t flags) {
     const uint32_t allowed = RW_COMMAND_APPEND|RW_COMMAND_MERGE_TAIL|RW_COMMAND_LOOSE;
-    if (!w || !ids || !count || count > w->count || !valid_move_order(order) || (flags & ~allowed))
+    if (!w || w->callback_depth || !ids || !count || count > w->count || !valid_move_order(order) || (flags & ~allowed))
         return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     memset(w->queue,0,w->used*sizeof(*w->queue));
@@ -2155,11 +2203,7 @@ int32_t rw_world_get_unit_path(const rw_world *w, uint32_t id, rw_unit_path_stat
     return RW_OK;
 }
 
-int32_t rw_world_get_object(const rw_world *w, uint32_t id, rw_object_state *state) {
-    if (!w || !state) return RW_INVALID;
-    int32_t slot = find_slot(w,id);
-    if (slot < 0) return RW_NOT_FOUND;
-    const rw_world_entry *e = &w->current.entries[slot];
+static void object_view(const rw_world_entry *e, rw_object_state *state) {
     memset(state,0,sizeof(*state));
     state->unit = e->unit;
     state->collision = e->collision;
@@ -2168,11 +2212,19 @@ int32_t rw_world_get_object(const rw_world *w, uint32_t id, rw_object_state *sta
     state->formation = e->formation;
     state->move = move_view(e);
     state->path = path_view(e);
+}
+
+int32_t rw_world_get_object(const rw_world *w, uint32_t id, rw_object_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot = find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    const rw_world_entry *e = &w->current.entries[slot];
+    object_view(e,state);
     return RW_OK;
 }
 
 int32_t rw_world_set_terrain_state(rw_world *w, uint32_t id, const rw_terrain_state *state) {
-    if (!w || !state || !valid_movement_type(state->movement_type) ||
+    if (!w || w->callback_depth || !state || !valid_movement_type(state->movement_type) ||
         !rw_finite_game_value(state->ignore_time) || !rw_finite_game_value(state->blocked_time) ||
         state->clear_steps < 0 || state->clear_steps > 3 ||
         (state->clear_steps == 3 && state->blocked_time != 0.0f)) return RW_INVALID;
@@ -2317,7 +2369,7 @@ static int32_t collide_pending(rw_world *w, float delta, int32_t time_ms, int32_
 }
 
 int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick) {
-    if (!world || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
+    if (!world || world->callback_depth || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(world);
     int32_t result = collide_pending(world, delta, time_ms, tick);
@@ -2623,7 +2675,7 @@ static int32_t step_death_fall(rw_world *w, uint32_t slot, float delta, uint64_t
         /* 跨过零高度的当帧只下降；落地清舱与后续沉没必须各占一次更新。 */
         fall->landed=1;
         if (slow) {
-            int32_t result=clear_cargo_pending(w,slot,(e->death_policy & RW_DEATH_KILL_CARGO)!=0);
+            int32_t result=clear_cargo_pending(w,slot,(e->death_policy & RW_DEATH_KILL_CARGO)!=0,1);
             if (result==RW_OK && !fall->keep_wreck)
                 result=lifecycle_pending(w,slot,last_group,FORCE_REMOVE_OBJECT);
             if (result!=RW_OK) return result;
@@ -2728,7 +2780,7 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
 }
 
 int32_t rw_world_step(rw_world *world, float delta) {
-    if (!world || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
+    if (!world || world->callback_depth || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     begin_step(world);
     int32_t time_ms = rw_java_int((float)world->config.time_ms + delta * 16.666666f);

@@ -1,8 +1,22 @@
 import java.lang.foreign.*;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.*;
 
 public final class Lifecycle {
+    private static int keepCargo(RwWorld world, MemorySegment context, MemorySegment parent) {
+        var calls=context.reinterpret(2*JAVA_INT.byteSize());
+        calls.set(JAVA_INT,0,calls.get(JAVA_INT,0)+1);
+        try {
+            world.close();
+            return -1;
+        } catch (IllegalStateException expected) {
+            calls.set(JAVA_INT,JAVA_INT.byteSize(),1);
+        }
+        return RwWorld.word(parent.reinterpret(RwWorld.OBJECT.byteSize()),RwWorld.ID)==6 ? 0:-1;
+    }
+
     public static void main(String[] args) throws Throwable {
         try (var arena = Arena.ofConfined()) {
             var config = arena.allocateFrom(JAVA_INT,2,64,64,20,20,-1,0);
@@ -134,6 +148,24 @@ public final class Lifecycle {
                 if (state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=0 ||
                     state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=100 || life.get(JAVA_INT,16)!=1)
                     throw new AssertionError("Direct removal must preserve health");
+                for (int identity=6;identity<=7;++identity) {
+                    RwWorld.putInt(unit,RwWorld.ID,identity);
+                    world.add(unit); world.setHealth(identity,health);
+                    world.enableLifecycle(identity,RwWorld.KEEP_WRECK|RwWorld.CLEAR_CARGO|RwWorld.KILL_CARGO,true);
+                }
+                var calls=arena.allocateFrom(JAVA_INT,0,0);
+                var callbackMethod=MethodHandles.lookup().findStatic(Lifecycle.class,"keepCargo",
+                    MethodType.methodType(int.class,RwWorld.class,MemorySegment.class,MemorySegment.class)).bindTo(world);
+                // arena 的寿命覆盖同步 upcall；清除借用引用后才释放 stub 和 context。
+                var callback=Linker.nativeLinker().upcallStub(callbackMethod,
+                    FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS),arena);
+                world.setCargoCondition(6,callback,calls);
+                world.setCargo(6,arena.allocateFrom(JAVA_INT,7));
+                world.kill(6); world.getObject(7,state);
+                if (calls.get(JAVA_INT,0)!=1 || calls.get(JAVA_INT,JAVA_INT.byteSize())!=1 ||
+                    state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=100)
+                    throw new AssertionError("Dynamic condition must keep cargo despite static KILL");
+                world.setCargoCondition(6,null,null);
             }
         }
     }

@@ -815,6 +815,256 @@ static int cargo_lifecycle(void) {
     return 0;
 }
 
+typedef struct cargo_condition_probe {
+    int32_t result;
+    uint32_t calls, parent_id;
+    rw_lifecycle_state lifecycle;
+    float health;
+} cargo_condition_probe;
+
+static int32_t cargo_condition(void *context, const rw_object_state *parent) {
+    cargo_condition_probe *probe=context;
+    ++probe->calls;
+    probe->parent_id=parent->unit.id;
+    probe->lifecycle=parent->lifecycle;
+    probe->health=parent->health.health;
+    return probe->result;
+}
+
+typedef struct cargo_reentry_probe {
+    cargo_condition_probe base;
+    rw_world *world;
+    rw_path_job *job;
+    uint32_t child_id;
+    int32_t nested_result;
+    int32_t group_result;
+    int16_t groups[4];
+} cargo_reentry_probe;
+
+static int32_t cargo_condition_reentrant(void *context, const rw_object_state *parent) {
+    cargo_reentry_probe *probe=context;
+    ++probe->base.calls;
+    probe->base.parent_id=parent->unit.id;
+    rw_path_job_destroy(probe->job);
+    rw_world_destroy(probe->world);
+    probe->group_result=rw_world_get_groups(probe->world,RW_MOVE_LAND,probe->groups,4);
+    int32_t kill_result=rw_world_kill(probe->world,probe->child_id);
+    int32_t cargo_result=rw_world_set_cargo(probe->world,parent->unit.id,NULL,0);
+    probe->nested_result=kill_result != RW_INVALID ? kill_result:cargo_result;
+    return probe->nested_result;
+}
+
+static int dynamic_cargo_condition(void) {
+    /* 动态结果覆盖静态 KILL 位，并在死亡、普通移除和延后落地三条入口各求值一次。 */
+    for (unsigned mode=0; mode<3; ++mode) for (unsigned kill=0; kill<2; ++kill) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,100,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state unit=world_unit(id);
+            unit.motion.x=100; unit.motion.y=100;
+            unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&unit));
+            CHECK(RW_OK == rw_world_set_health(w,id,&health));
+            uint32_t policy=RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|RW_DEATH_KILL_CARGO;
+            if (mode==2) policy|=RW_DEATH_DEFER_CARGO;
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,policy,1));
+        }
+        cargo_condition_probe probe={.result=(int32_t)kill, .calls=0, .parent_id=0};
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        if (mode==2) {
+            rw_death_fall_state fall={.acceleration=.06f};
+            CHECK(RW_OK == rw_world_set_death_fall(w,1,&fall));
+            CHECK(RW_OK == rw_world_set_height(w,1,.01f));
+        }
+        if (mode==0) CHECK(RW_OK == rw_world_remove_object(w,1));
+        else if (mode==1) CHECK(RW_OK == rw_world_kill(w,1));
+        else {
+            CHECK(RW_OK == rw_world_kill(w,1));
+            CHECK(RW_OK == rw_world_step(w,1));
+            CHECK(RW_OK == rw_world_step(w,0));
+        }
+        CHECK(probe.calls==1 && probe.parent_id==1);
+        if (mode==0) {
+            CHECK(probe.lifecycle.present && probe.lifecycle.listed && !probe.lifecycle.removed);
+            CHECK(probe.lifecycle.team_registered && probe.health==100);
+        } else {
+            CHECK(probe.lifecycle.present && !probe.lifecycle.listed && !probe.lifecycle.removed);
+            CHECK(!probe.lifecycle.team_registered && probe.health==0);
+        }
+        uint32_t count,parent;
+        CHECK(RW_OK == rw_world_get_cargo(w,1,&count,NULL,0) && !count);
+        rw_object_state object;
+        CHECK(RW_OK == rw_world_get_object(w,2,&object));
+        CHECK(object.health.health==(kill ? -1.0f:100.0f));
+        CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && !parent);
+        if (kill) {
+            CHECK(RW_OK == rw_world_check_death(w,2));
+            CHECK(RW_OK == rw_world_get_object(w,2,&object) && object.health.dead);
+        }
+        rw_world_destroy(w);
+    }
+    /* 空舱不读取条件，即使回调返回错误也不阻止死亡。 */
+    {
+        rw_world *w=NULL;
+        rw_world_config cfg={1,2,2,100,100,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        rw_unit_state unit=world_unit(1);
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&unit) && RW_OK == rw_world_set_health(w,1,&health));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO,1));
+        cargo_condition_probe probe={.result=RW_NOT_FOUND, .calls=0, .parent_id=0};
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_kill(w,1) && probe.calls==0);
+        rw_world_destroy(w);
+    }
+    /* 显式清舱只使用参数，不读取条件；非法回调结果和 NULL context 参数均不改状态。 */
+    {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state unit=world_unit(id);
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&unit) && RW_OK == rw_world_set_health(w,id,&health));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO,1));
+        }
+        cargo_condition_probe probe={.result=RW_NOT_FOUND, .calls=0, .parent_id=0};
+        CHECK(RW_INVALID == rw_world_set_cargo_condition(w,1,NULL,&probe));
+        CHECK(RW_NOT_FOUND == rw_world_set_cargo_condition(w,99,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        rw_object_state before, after;
+        CHECK(RW_OK == rw_world_get_object(w,2,&before));
+        CHECK(RW_OK == rw_world_clear_cargo(w,1,0) && probe.calls==0);
+        CHECK(RW_OK == rw_world_get_object(w,2,&after) && after.health.health==100);
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        CHECK(RW_OK == rw_world_clear_cargo(w,1,1) && probe.calls==0);
+        CHECK(RW_OK == rw_world_get_object(w,2,&after) && after.health.health==-1);
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        CHECK(RW_OK == rw_world_set_health(w,2,&(rw_health_state){.health=100,.max_health=100,.build_progress=1}));
+        probe.result=2; probe.calls=0;
+        CHECK(RW_INVALID == rw_world_kill(w,1) && probe.calls==1);
+        CHECK(RW_OK == rw_world_get_object(w,1,&after) && after.health.health==100 && after.lifecycle.listed);
+        CHECK(RW_OK == rw_world_get_object(w,2,&after) && after.health.health==100 && after.lifecycle.listed);
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,NULL,NULL));
+        CHECK(RW_OK == rw_world_kill(w,1));
+        CHECK(RW_OK == rw_world_get_object(w,2,&after) && after.health.health==100);
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,NULL,NULL));
+        rw_world_destroy(w);
+    }
+    /* 等待和已交付的任务均属同一世界；回调失败不得删除任务或嵌套提交。 */
+    for (unsigned delivered=0; delivered<2; ++delivered) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        rw_map_tile tiles[4]={{0}};
+        CHECK(RW_OK == rw_world_set_map_tiles(w,tiles,4));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state unit=world_unit(id);
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&unit) && RW_OK == rw_world_set_health(w,id,&health));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO,1));
+        }
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        cargo_reentry_probe probe={.base={.result=0},.world=w,.child_id=2,.nested_result=RW_OK,
+                                   .group_result=RW_OK};
+        rw_path_request request={.start={0,0},.end={1,1},.movement_type=RW_MOVE_LAND};
+        CHECK(RW_OK == rw_world_queue_path(w,&request,RW_PATH_LOCKSTEP,&probe.job));
+        rw_path_timing before_timing, after_timing;
+        CHECK(RW_OK == rw_path_job_timing(probe.job,&before_timing));
+        if (delivered) {
+            CHECK(RW_OK == rw_world_step(w,before_timing.remaining+1));
+            CHECK(RW_OK == rw_world_step(w,0));
+            CHECK(RW_OK == rw_path_job_timing(probe.job,&before_timing) && before_timing.released);
+        }
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition_reentrant,&probe));
+        rw_object_state before[2], after;
+        CHECK(RW_OK == rw_world_get_object(w,1,&before[0]) && RW_OK == rw_world_get_object(w,2,&before[1]));
+        CHECK(RW_INVALID == rw_world_kill(w,1));
+        CHECK(probe.base.calls==1 && probe.base.parent_id==1 && probe.group_result==RW_INVALID &&
+              probe.nested_result==RW_INVALID);
+        for (uint32_t id=1; id<=2; ++id)
+            CHECK(RW_OK == rw_world_get_object(w,id,&after) && !memcmp(&before[id-1],&after,sizeof(after)));
+        uint32_t count, cargo;
+        CHECK(RW_OK == rw_world_get_cargo(w,1,&count,&cargo,1) && count==1 && cargo==2);
+        CHECK(RW_OK == rw_path_job_timing(probe.job,&after_timing));
+        CHECK(!memcmp(&before_timing,&after_timing,sizeof(after_timing)));
+        rw_grid_point points[4];
+        CHECK((int32_t)delivered == rw_path_job_read(probe.job,points,4,&count));
+        CHECK(delivered ? count>0 : count==0);
+        rw_path_job_destroy(probe.job);
+        CHECK(RW_OK == rw_world_step(w,0));
+        rw_world_destroy(w);
+    }
+    /* 致死受击入口与强制死亡共用动态清舱条件，受击输出和子对象状态一次提交。 */
+    {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state unit=world_unit(id);
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&unit) && RW_OK == rw_world_set_health(w,id,&health));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO,1));
+        }
+        cargo_condition_probe probe={.result=1,.calls=0,.parent_id=0};
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        rw_damage_result damage={0};
+        CHECK(RW_OK == rw_world_damage(w,1,100,NULL,0,&damage));
+        CHECK(damage.death_requested && damage.remaining==0 && probe.calls==1 && probe.parent_id==1);
+        rw_object_state object;
+        CHECK(RW_OK == rw_world_get_object(w,2,&object) && object.health.health==-1 &&
+              !(object.unit.flags & RW_UNIT_TRANSPORTED));
+        rw_world_destroy(w);
+    }
+    /* 直接死亡及跨帧落地的条件错误均回滚父子对象、舱序与时钟。 */
+    for (unsigned deferred=0; deferred<2; ++deferred) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,2,2,100,100,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state unit=world_unit(id);
+            rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+            CHECK(RW_OK == rw_world_add(w,&unit) && RW_OK == rw_world_set_health(w,id,&health));
+            CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_CARGO|
+                (deferred ? RW_DEATH_DEFER_CARGO:0),1));
+        }
+        CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
+        CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
+        cargo_condition_probe probe={.result=RW_NOT_FOUND, .calls=0, .parent_id=0};
+        CHECK(RW_OK == rw_world_set_cargo_condition(w,1,cargo_condition,&probe));
+        if (deferred) {
+            CHECK(RW_OK == rw_world_set_death_fall(w,1,&(rw_death_fall_state){.acceleration=.06f}));
+            CHECK(RW_OK == rw_world_set_height(w,1,.01f));
+            CHECK(RW_OK == rw_world_kill(w,1) && probe.calls==0);
+            CHECK(RW_OK == rw_world_step(w,1) && probe.calls==0);
+        }
+        rw_object_state before[2], after;
+        CHECK(RW_OK == rw_world_get_object(w,1,&before[0]) && RW_OK == rw_world_get_object(w,2,&before[1]));
+        int32_t time,tick,before_time,before_tick;
+        CHECK(RW_OK == rw_world_clock(w,&before_time,&before_tick));
+        CHECK(RW_NOT_FOUND == (deferred ? rw_world_step(w,1):rw_world_kill(w,1)) && probe.calls==1);
+        for (uint32_t id=1; id<=2; ++id)
+            CHECK(RW_OK == rw_world_get_object(w,id,&after) && !memcmp(&before[id-1],&after,sizeof(after)));
+        uint32_t count, cargo;
+        CHECK(RW_OK == rw_world_get_cargo(w,1,&count,&cargo,1) && count==1 && cargo==2);
+        CHECK(RW_OK == rw_world_clock(w,&time,&tick) && time==before_time && tick==before_tick);
+        rw_world_destroy(w);
+    }
+    return 0;
+}
+
 static int attachment_lifecycle(void) {
     rw_world_config cfg={6,64,64,20,20,-17,0};
     rw_world *w=NULL;
@@ -1277,7 +1527,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
-    CHECK(!attachment_cargo() && !cargo_lifecycle() && !health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
+    CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition() && !health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

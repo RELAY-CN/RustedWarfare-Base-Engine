@@ -6,6 +6,13 @@ use rw_world::*;
 use rw_combat::*;
 use rw_lifecycle::*;
 
+unsafe extern "C" fn keep_cargo(context: *mut std::ffi::c_void, parent: *const ObjectState) -> i32 {
+    unsafe {
+        *context.cast::<u32>() += 1;
+        if (*parent).unit.id == 6 { 0 } else { -1 }
+    }
+}
+
 fn main() {
     unsafe {
         assert_eq!(size_of::<LifecycleState>(), rw_lifecycle_state_size() as usize);
@@ -146,6 +153,21 @@ fn main() {
         assert_eq!(0, rw_world_get_object(world, 5, &mut state));
         assert_eq!(0, state.health.dead); assert_eq!(100.0, state.health.health);
         assert_eq!(1, state.lifecycle.removed);
+        for identity in 6..=7 {
+            unit.id = identity;
+            assert_eq!(0, rw_world_add(world, &unit));
+            assert_eq!(0, rw_world_set_health(world, identity, &health));
+            assert_eq!(0, rw_world_enable_lifecycle(world, identity, KEEP_WRECK | CLEAR_CARGO | KILL_CARGO, 1));
+        }
+        let mut calls = 0u32;
+        // 栈上 context 在清除借用引用之前保持有效。
+        assert_eq!(0, rw_world_set_cargo_condition(world, 6, Some(keep_cargo),
+            std::ptr::addr_of_mut!(calls).cast()));
+        assert_eq!(0, rw_world_set_cargo(world, 6, [7].as_ptr(), 1));
+        assert_eq!(0, rw_world_kill(world, 6));
+        assert_eq!(0, rw_world_get_object(world, 7, &mut state));
+        assert_eq!(1, calls); assert_eq!(100., state.health.health);
+        assert_eq!(0, rw_world_set_cargo_condition(world, 6, None, std::ptr::null_mut()));
         rw_world_destroy(world);
     }
 }

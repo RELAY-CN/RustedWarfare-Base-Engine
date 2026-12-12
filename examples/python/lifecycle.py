@@ -6,7 +6,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
-                          load, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH)
+                          load, CargoCondition, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH,
+                          CLEAR_CARGO, KILL_CARGO)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
 from rw_terrain import Footprint, TileCost, load as load_terrain
@@ -130,5 +131,32 @@ try:
     assert lib.rw_world_remove_object(world, 5) == 0
     assert lib.rw_world_get_object(world, 5, C.byref(state)) == 0
     assert not state.health.dead and state.health.health == 100 and state.lifecycle.removed
+    for identity in (6, 7):
+        unit.id = identity
+        assert lib.rw_world_add(world, C.byref(unit)) == 0
+        assert lib.rw_world_set_health(world, identity, C.byref(health)) == 0
+        assert lib.rw_world_enable_lifecycle(world, identity, KEEP_WRECK | CLEAR_CARGO | KILL_CARGO, 1) == 0
+    calls = C.c_uint32()
+
+    @CargoCondition
+    def keep_cargo(context, parent):
+        counter = C.cast(context, C.POINTER(C.c_uint32))
+        counter[0] += 1
+        return 0 if parent.contents.unit.id == 6 else -1
+
+    # 回调和 context 保活到显式清除；动态结果覆盖静态 KILL 策略。
+    assert lib.rw_world_set_cargo_condition(world, 6, keep_cargo, C.byref(calls)) == 0
+    for invalid in (1, C.c_void_p(1), C.CFUNCTYPE(C.c_double)(lambda: 0.0)):
+        try:
+            lib.rw_world_set_cargo_condition(world, 6, invalid, None)
+        except C.ArgumentError:
+            pass
+        else:
+            raise AssertionError("Invalid callback type accepted")
+    assert lib.rw_world_set_cargo(world, 6, (C.c_uint32 * 1)(7), 1) == 0
+    assert lib.rw_world_kill(world, 6) == 0
+    assert lib.rw_world_get_object(world, 7, C.byref(state)) == 0
+    assert calls.value == 1 and state.health.health == 100
+    assert lib.rw_world_set_cargo_condition(world, 6, None, None) == 0
 finally:
     lib.rw_world_destroy(world)

@@ -25,6 +25,20 @@ class ObjectState(C.Structure):
                 ("move", MoveStatus), ("path", UnitPathState)]
 
 
+# C 世界只在同步清舱期间调用；调用方必须保持 callback 对象存活到清除条件为止。
+CargoCondition = C.CFUNCTYPE(C.c_int32, C.c_void_p, C.POINTER(ObjectState))
+
+
+class NullableCargoCondition:
+    """允许用 None 传入 C 的空函数指针，同时拒绝整数或错误地址。"""
+
+    @classmethod
+    def from_param(cls, value):
+        if value is None:
+            return CargoCondition()
+        return CargoCondition.from_param(value)
+
+
 class TeamUnitCounts(C.Structure):
     _fields_ = [(name, C.c_int32) for name in ("total", "completed", "incomplete")]
 
@@ -105,6 +119,7 @@ def load(path):
         "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "get_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.c_uint32],
         "clear_cargo": [C.c_uint32, C.c_uint32],
+        "set_cargo_condition": [C.c_uint32, NullableCargoCondition, C.c_void_p],
         "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener)],
         "get_events": [C.c_uint32, C.POINTER(EventState), C.POINTER(EventListener), C.c_uint32],

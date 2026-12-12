@@ -21,6 +21,9 @@ pub const MESSAGE_NONE: u32 = 0;
 pub const MESSAGE_SELF: u32 = 1;
 pub const MESSAGE_EVENT_SOURCE: u32 = 2;
 
+/// 自动清舱前按父对象求值；回调返回 0/1 或负的世界错误码。
+pub type CargoCondition = unsafe extern "C" fn(context: *mut c_void, parent: *const ObjectState) -> i32;
+
 #[repr(C)]
 #[derive(Default)]
 pub struct LifecycleState {
@@ -126,6 +129,9 @@ unsafe extern "C" {
     pub fn rw_world_get_cargo(world: *const c_void, id: u32, count: *mut u32, ids: *mut u32, capacity: u32) -> i32;
     /// 按舱序清运输引用及重定位；kill_contents 为 1 时只置生命 -1，失败整体回滚。
     pub fn rw_world_clear_cargo(world: *mut c_void, id: u32, kill_contents: u32) -> i32;
+    /// 设置自动清舱动态 KILL 条件；传 None 和空 context 恢复静态策略。
+    pub fn rw_world_set_cargo_condition(world: *mut c_void, id: u32,
+        condition: Option<CargoCondition>, context: *mut c_void) -> i32;
     pub fn rw_world_set_attachment_cargo(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;

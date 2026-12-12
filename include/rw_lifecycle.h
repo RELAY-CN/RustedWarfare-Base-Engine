@@ -38,6 +38,11 @@ typedef struct rw_object_state {
     rw_unit_path_state path;
 } rw_object_state;
 
+/* 自动清舱前按父对象求值；返回 0/1 决定本次整舱是否将货物生命置为 -1，负值回滚事务。
+ * context 由宿主持有；回调只在同步清舱期间调用。重入同一 world 的写入/懒写 API
+ * 返回 RW_INVALID；world 和所属路径任务的 void destroy 在回调期间不释放资源。 */
+typedef int32_t (*rw_cargo_condition)(void *context, const rw_object_state *parent);
+
 typedef struct rw_team_unit_counts {
     int32_t total, completed, incomplete;
 } rw_team_unit_counts;
@@ -104,6 +109,10 @@ RW_API int32_t rw_world_get_cargo(const rw_world *world, uint32_t id, uint32_t *
  * kill_contents 只接受 0/1；为 1 时货物须已有生命值，仅设为 -1，等待独立死亡检查。
  * 失败整体回滚，不刷新空间桶或推进时钟；可用于宿主已判定的延后清舱阶段。 */
 RW_API int32_t rw_world_clear_cargo(rw_world *world, uint32_t id, uint32_t kill_contents);
+/* 设置自动清舱的动态 KILL 条件；NULL 清除条件并恢复 RW_DEATH_KILL_CARGO 静态策略。
+ * 回调及 context 为借用引用，须保持有效直到清除或销毁 world；不影响显式 clear_cargo 的参数。 */
+RW_API int32_t rw_world_set_cargo_condition(rw_world *world, uint32_t id,
+                                             rw_cargo_condition condition, void *context);
 /* 首次挂载前装入各槽 addTransportedUnits（0/1），数量须等于定义槽数。 */
 RW_API int32_t rw_world_set_attachment_cargo(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);

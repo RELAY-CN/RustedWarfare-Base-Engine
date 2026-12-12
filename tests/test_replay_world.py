@@ -4,12 +4,20 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import replay_world
 
 
 class ReplayWorldTest(unittest.TestCase):
+    def _record(self, directory):
+        library = Path(directory) / "rw_engine.dll"
+        library.write_bytes(b"test-library")
+        with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
+            return replay_world.build_record(
+                ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+
     def test_compare_snapshots_reports_command_origin(self):
         mismatches = replay_world.compare_snapshots(
             ["00000000 00000001"],
@@ -23,15 +31,9 @@ class ReplayWorldTest(unittest.TestCase):
     def test_load_record_rejects_inconsistent_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "record.json"
-            path.write_text(json.dumps({
-                "format": replay_world.FORMAT,
-                "version": replay_world.VERSION,
-                "command_count": 2,
-                "snapshot_count": 1,
-                "commands": ["dump"],
-                "snapshots": ["00000000"],
-                "origins": [{}],
-            }), encoding="utf-8")
+            record = self._record(directory)
+            record["command_count"] = 2
+            path.write_text(json.dumps(record), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "数量元数据"):
                 replay_world.load_record(path)
 
@@ -40,12 +42,74 @@ class ReplayWorldTest(unittest.TestCase):
             library = Path(directory) / "rw_engine.dll"
             library.write_bytes(b"test-library")
             output = Path(directory) / "record.json"
-            original = replay_world.build_record(
-                ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+            with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
+                original = replay_world.build_record(
+                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
             output.write_text(json.dumps(original), encoding="utf-8")
             loaded = replay_world.load_record(output)
             self.assertEqual(original["commands"], loaded["commands"])
             self.assertEqual(original["snapshots"], loaded["snapshots"])
+
+    def test_load_record_rejects_tampered_integrity_fields(self):
+        cases = (("command_sha256", "命令摘要"), ("snapshot_sha256", "快照摘要"),
+                 ("origin_sha256", "来源摘要"),
+                 ("state_words", "状态字数量"))
+        with tempfile.TemporaryDirectory() as directory:
+            for field, message in cases:
+                record = self._record(directory)
+                record[field] = "0" * 64 if field.endswith("sha256") else 2
+                path = Path(directory) / f"{field}.json"
+                path.write_text(json.dumps(record), encoding="utf-8")
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                    replay_world.load_record(path)
+
+    def test_replay_rejects_changed_content_before_loading(self):
+        cases = (("commands", ["changed", "dump"], "命令摘要"),
+                 ("snapshots", ["00000001"], "快照摘要"),
+                 ("origins", [{"input_line": 2, "step": 1}], "来源摘要"))
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "rw_engine.dll"
+            library.write_bytes(b"test-library")
+            path = Path(directory) / "record.json"
+            for field, value, message in cases:
+                with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
+                    record = replay_world.build_record(
+                        ["dump", "dump"], ["00000000"], [{"input_line": 1, "step": 1}], library)
+                record[field] = value
+                path.write_text(json.dumps(record), encoding="utf-8")
+                with self.subTest(field=field), mock.patch.object(replay_world, "load_terrain") as load:
+                    with self.assertRaisesRegex(ValueError, message):
+                        replay_world.replay_record(path, library)
+                    load.assert_not_called()
+
+    def test_load_record_rejects_invalid_tokens_origins_and_abi(self):
+        cases = (("snapshots", ["0000000G"], "非法状态字"),
+                 ("origins", [{"input_line": 1, "step": 2}], "origins"),
+                 ("abi_version", 99, "ABI 版本"))
+        with tempfile.TemporaryDirectory() as directory:
+            for field, value, message in cases:
+                record = self._record(directory)
+                record[field] = value
+                path = Path(directory) / f"{field}.json"
+                path.write_text(json.dumps(record), encoding="utf-8")
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                    replay_world.load_record(path)
+
+    def test_replay_rejects_different_library_before_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record_path = Path(directory) / "record.json"
+            recorded_library = Path(directory) / "recorded.dll"
+            library = Path(directory) / "current.dll"
+            recorded_library.write_bytes(b"recorded-library")
+            library.write_bytes(b"current-library")
+            with mock.patch.object(replay_world, "library_abi_version", return_value=replay_world.ABI_VERSION):
+                record = replay_world.build_record(
+                    ["dump"], ["00000000"], [{"input_line": 1, "step": 1}], recorded_library)
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            with mock.patch.object(replay_world, "run_c") as run_c:
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    replay_world.replay_record(record_path, library)
+                run_c.assert_not_called()
 
 
 if __name__ == "__main__":

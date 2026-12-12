@@ -1,6 +1,6 @@
 # 实际验证记录
 
-验证日期：2026-12-01 至 2026-12-05。以下是本机运行结果，不代表其他编译器、操作系统或完整对局已获验证。各阶段的库哈希对应当时产物，生命周期后续记录见[死亡目标引用](#死亡目标引用2026-12-03-至-2026-12-04)、[基础建筑死亡与地图通知](#基础建筑死亡与地图通知2026-12-04)和[挂载生命周期](#挂载生命周期2026-12-05)。
+验证日期：2026-12-01 至 2026-12-12。以下是本机运行结果，不代表其他编译器、操作系统或完整对局已获验证。各阶段的库哈希对应当时产物，生命周期后续记录见[死亡目标引用](#死亡目标引用2026-12-03-至-2026-12-04)、[基础建筑死亡与地图通知](#基础建筑死亡与地图通知2026-12-04)和[挂载生命周期](#挂载生命周期2026-12-05)。
 
 2026-12-03 本地存储整理：可复用第三方工具统一迁到 `C:/LIbs`，版本记录在该目录 README。已完成差分的大型 `.out` 文件改为同目录 `.out.gz`，压缩后逐文件解压核对 SHA-256 与长度，再删除明文副本；原始报告与失败记录保留，归档清单在 `.local/output-archive-manifest.json`。这些私有文件不进入版本库。
 
@@ -487,7 +487,7 @@ C 新测试首先因缺少两个运输 API 得到链接失败，实施后构建�
 
 新增接口先得到缺符号红测。最终 C 契约、16 个基础生命周期、52 个挂载、5 个货舱、8 个事件分配失败点全部通过，另直接验证嵌套延后载具的强制清舱及先修改合法成员再遇无生命成员时整体回滚。15 个 Rust/Java/Python 示例实际运行通过。两路只读审查未发现可复现实现缺陷，提出的嵌套、部分回滚和未建成/无残骸覆盖缺口均已补证据。
 
-桌面与 HPS 随包 JAR 相同，APK 仍在 JVM 执行。类型死亡抑制、动态清舱表达式、完整装卸、Android ART、完整对局、存档重载、回放及联网锁步尚未完成；死亡坠落、跨帧落地清舱和液体沉没已在下一阶段接入并单独回放验证。最终验证库 SHA-256：
+桌面与 HPS 随包 JAR 相同，APK 仍在 JVM 执行。类型死亡抑制、动态清舱表达式、完整装卸、Android ART、完整对局、存档重载、完整回放及联网锁步尚未完成；离线世界命令回放已在后续阶段接入。死亡坠落、跨帧落地清舱和液体沉没已在下一阶段接入并单独回放验证。最终验证库 SHA-256：
 
 ```text
 8b8d7c7d565d1c9dedc2e0b46a7f64c4113ee9985d26b5efd0983f30d93838c2
@@ -501,7 +501,7 @@ C 新测试首先因缺少两个运输 API 得到链接失败，实施后构建�
 
 先得到缺少策略常量的编译红测，随后 C 契约、16 个基础生命周期、52 个挂载、5 个货舱和 8 个事件分配失败点通过。新增断言区分基础与生命周期受击结果，验证已死对象检查、异常浮点环境不改状态、清舱与强制移除绕过策略。15 个三语言示例通过。独立只读审查未发现阻断缺陷，文档及基础接口断言缺口已补齐。
 
-桌面与 HPS 随包 JAR 相同，APK 在 JVM 执行。动态清舱表达式、完整装卸和自定义受击、Android ART、完整对局及存档/回放/网络验收仍未完成；死亡坠落、跨帧落地清舱、液体沉没和落地后的残骸策略已通过四组 HPS 回放。验证库 SHA-256：
+桌面与 HPS 随包 JAR 相同，APK 在 JVM 执行。完整原版动态表达式系统、完整装卸和自定义受击、Android ART、完整对局及存档重载/完整回放/网络验收仍未完成；C ABI 的动态清舱回调已接入并通过定向契约测试；死亡坠落、跨帧落地清舱、液体沉没和落地后的残骸策略已通过四组 HPS 回放。离线世界命令回放已在本节后续单独验证。验证库 SHA-256：
 
 ```text
 a24d2e3d29b9b9f99c68506181862c4dad214562c0d0e2cb7b692e7e24eba67c
@@ -517,17 +517,37 @@ a24d2e3d29b9b9f99c68506181862c4dad214562c0d0e2cb7b692e7e24eba67c
 
 本轮同时完成 `python tools/build.py --test --build-dir build-fresh`（C contract/world/terrain/combat、9 个帧路线/死亡回滚、16 个生命周期分配失败、52 个挂载、5 个货舱、8 个事件、4 个坠落/帧死亡回滚全部通过），`python tools/run_examples.py --build-dir build-fresh`（Python/Java/Rust 原始位输出一致），以及失效货舱 ID 回归（返回 `RW_NOT_FOUND` 且不部分提交）。
 
-坠落接口当前仍只覆盖基础运动、落地清舱、液体沉没和落地后的残骸策略；动态清舱表达式、完整装卸资格、具体类型副作用、Android ART、完整对局、存档/回放及联网锁步不在本轮范围。
+坠落接口当前仍只覆盖基础运动、落地清舱、液体沉没和落地后的残骸策略；完整原版动态表达式系统、完整装卸资格、具体类型副作用、Android ART、完整对局、存档重载、完整回放及联网锁步不在本轮范围。
 
-## 世界命令离线记录与重放（2026-12-11）
+## 动态清舱条件（2026-12-12）
 
-新增 `tools/replay_world.py`，复用 `tools/compare_world.py` 的 C ABI 驱动路径，将命令原文、动态库 SHA-256、快照来源行号和逐次状态原始位保存为版本化 `rw-world-replay` JSON。重放会重新执行全部命令并逐快照比较，最多报告 10 个首批差异及其输入行。
+新增 `rw_world_set_cargo_condition`，保持 `rw_object_state` 和 `rw_lifecycle_state` 的 ABI 布局不变，在 C 私有世界条目中保存借用的回调和 context。死亡、普通移除和延后坠落落地三条自动清舱入口都复用同一求值逻辑：空舱不调用回调，同一父对象的一次清舱只调用一次，返回值对全部货物生效；负错误码沿现有双缓冲事务回滚。显式 `rw_world_clear_cargo` 不调用回调，继续使用调用方传入的 `kill_contents`。
 
-使用 `compare_world.command_scenarios(seed=115, steps=12)` 生成的真实命令流，在 `build-fresh/rw_engine.dll` 上记录 **340 条命令、133 个快照、49,698 个状态字**；相同 DLL 重放结果为 **0 个差异**。该记录验证已实现世界、地形、路径、移动、编队和生命周期状态的离线确定性，仍不代表完整对局存档、跨版本兼容或联网锁步。
+`tests/test_combat.c` 新增动态结果覆盖、父对象快照字段、空舱跳过、显式清舱隔离、非法回调返回、参数校验、错误回滚、致死受击和三条自动入口调用次数断言。回调重入同一 world 的写入或惰性写入返回 `RW_INVALID`；world 及所属路径任务的 void destroy 在回调期间不释放资源，须在回调结束后重试。审查发现路径任务释放原先遗漏此限制，现已补齐 owner 检查；等待及已交付任务在回调尝试销毁、外层错误回滚后仍可读取，回调结束后可以正常销毁。跨帧落地回调失败另验证父子状态、货舱和时钟整体回滚。
+
+本轮从提交基线导出 `build-callback-candidate/`，只加入本批改动，用于排除工作区另一项未提交状态哈希功能的影响。以下命令均退出 0：
+
+```sh
+python build-callback-candidate/tools/build.py --test --build-dir build-callback-candidate/build
+python build-callback-candidate/tools/run_examples.py --build-dir build-callback-candidate/build
+python -m unittest discover -s build-callback-candidate/tests -p 'test_*.py'
+```
+
+C contract/world/terrain/combat 通过；路线/死亡、基础生命周期、挂载、货舱、事件和坠落/帧死亡分别通过 9、16、52、5、8、4 个分配失败点，未保留分配或部分状态。Python/Java/Rust 共 15 个示例实际运行，三个 lifecycle 示例均注册真实回调，以返回 0 覆盖静态 KILL，并断言只调用一次、货物生命仍为 100，随后注销条件。Java 实际使用 FFM upcall stub，Rust 使用 extern C 回调；Python 另验证整数、裸指针、错误签名的 CFUNCTYPE 被拒绝。Python 单元测试 12 项全部通过。Rust 保留既有未使用声明告警；回调和 context 的保活仍由宿主负责。
+
+最终审查另发现 Java `close()` 在 C 拒绝回调内销毁后仍清空句柄，真实 upcall 回归先复现 `World closed`。绑定现对可能触发回调的生命周期入口记录调用深度，在回调中关闭时抛出 `IllegalStateException` 并保留资源；正常及异常返回都恢复深度，结束后可再次关闭。新增示例在回调内捕获关闭错误，随后继续读取货物并正常释放世界。修复后再次运行上述 `run_examples.py`，15 个示例全部通过；C 源码与库产物未改变。
+
+同一候选 DLL 重放已保存的四组真实 HPS 死亡坠落输入，每组 42 快照，分别比较 31,066、31,071、31,066、31,071 个状态字，全部零差异。输入和参考文件 SHA-256 与历史记录一致；沿用历史探针状态口径，未比较宿主其他单位占位。报告为 `.local/death-fall-callback-candidate-replay.json`。本轮没有重新启动 HPS，也没有运行 Android ART；动态回调是 C/宿主契约验证，不代表完整原版动态表达式系统完成。
+
+## 世界命令离线记录与重放（2026-12-12）
+
+`tools/replay_world.py` 复用 `tools/compare_world.py` 的 C ABI 驱动路径，将 ABI 版本、动态库 SHA-256、命令/快照/来源 SHA-256、状态字数量、命令原文、快照来源行号和逐次状态原始位保存为 v2 `rw-world-replay` JSON。摘要使用键排序、紧凑分隔符的 JSON 编码，保留列表元素和来源字典的边界。加载时严格检查摘要、状态字格式、数量、来源序号和 ABI；重放在执行 C ABI 前先拒绝动态库 SHA-256 或 ABI 不匹配，再逐快照比较，最多报告 10 个首批差异及其输入行。单元测试实际改动命令、快照和仍合法的来源行号，确认在加载引擎执行前拒绝摘要不一致的记录。
+
+使用 `compare_world.command_scenarios(seed=115, steps=12)` 生成的真实命令流，v2 记录 **340 条命令、133 个快照、49,698 个状态字**；记录和重放均使用上述隔离候选的 `build-callback-candidate/build/rw_engine.dll`，SHA-256 为 `977a7eca604a3b3a9497519e21a98e03a2dcecc67b80d675ad2ecd3416820c06`，重放结果为 **0 个差异**。报告为 `.local/replay-smoke/replay-candidate-report.json`。无密钥摘要只检测与记录摘要不一致的改动，不认证来源，也不能防止内容与摘要被一起改写。该命令流验证已实现世界子系统的离线确定性，仍不代表完整对局存档、跨版本兼容或联网锁步。
 
 复现命令：
 
 ```sh
-python tools/replay_world.py record --library build-fresh/rw_engine.dll --input .local/replay-smoke/commands.txt --output .local/replay-smoke/world-replay.json
-python tools/replay_world.py replay --library build-fresh/rw_engine.dll --input .local/replay-smoke/world-replay.json
+python build-callback-candidate/tools/replay_world.py record --library build-callback-candidate/build/rw_engine.dll --input .local/replay-smoke/commands.txt --output .local/replay-smoke/world-replay-candidate.json
+python build-callback-candidate/tools/replay_world.py replay --library build-callback-candidate/build/rw_engine.dll --input .local/replay-smoke/world-replay-candidate.json --output .local/replay-smoke/replay-candidate-report.json
 ```

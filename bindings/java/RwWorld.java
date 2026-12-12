@@ -64,9 +64,11 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
     private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setDeathFall,getDeathFall;
-    private final MethodHandle setCargo,getCargo,clearCargo,setAttachmentCargo;
+    private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
+    // 生命周期调用可能同步 upcall；C 拒绝销毁时，Java 也必须保留句柄和 library arena。
+    private int lifecycleCalls;
 
     private MethodHandle bind(String name,FunctionDescriptor descriptor) {
         return Linker.nativeLinker().downcallHandle(library.find(name).orElseThrow(),descriptor);
@@ -158,6 +160,7 @@ public final class RwWorld implements AutoCloseable {
             setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCargo=bind("rw_world_get_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             clearCargo=bind("rw_world_clear_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            setCargoCondition=bind("rw_world_set_cargo_condition",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
@@ -179,8 +182,19 @@ public final class RwWorld implements AutoCloseable {
     public void get(int id,MemorySegment unit,MemorySegment collision) throws Throwable {
         check((int)get.invokeExact(handle(),id,sized(unit,UNIT.byteSize()),sized(collision,COLLISION.byteSize())));
     }
-    public void remove(int id) throws Throwable { check((int)remove.invokeExact(handle(),id)); }
-    public void step(float delta) throws Throwable { check((int)step.invokeExact(handle(),delta)); }
+    private void invokeLifecycle(MethodHandle method,int id) throws Throwable {
+        MemorySegment pointer=handle();
+        ++lifecycleCalls;
+        try { check((int)method.invokeExact(pointer,id)); }
+        finally { --lifecycleCalls; }
+    }
+    public void remove(int id) throws Throwable { invokeLifecycle(remove,id); }
+    public void step(float delta) throws Throwable {
+        MemorySegment pointer=handle();
+        ++lifecycleCalls;
+        try { check((int)step.invokeExact(pointer,delta)); }
+        finally { --lifecycleCalls; }
+    }
     public void setCostLayer(int type,MemorySegment cells) throws Throwable {
         if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
         int size=Math.toIntExact(cells.byteSize()/TILE_COST.byteSize());
@@ -345,6 +359,19 @@ public final class RwWorld implements AutoCloseable {
     public void clearCargo(int id,boolean killContents) throws Throwable {
         check((int)clearCargo.invokeExact(handle(),id,killContents ? 1:0));
     }
+    /**
+     * 设置自动清舱动态 KILL 回调；回调和 context 传 null 或 MemorySegment.NULL 时使用空指针。
+     * upcall stub 与 context 的生命周期必须覆盖后续清舱调用，且回调不得重入此 world 的写入 API。
+     * @param id 载具 ID
+     * @param callback 返回 0/1 或负错误码的同步 upcall stub；null 清除条件
+     * @param context 传给回调的借用指针，清除条件时必须为空
+     * @throws Throwable 参数无效、C 状态错误或 FFM 调用失败
+     */
+    public void setCargoCondition(int id,MemorySegment callback,MemorySegment context) throws Throwable {
+        MemorySegment callbackPointer=callback == null ? MemorySegment.NULL : callback;
+        MemorySegment contextPointer=context == null ? MemorySegment.NULL : context;
+        check((int)setCargoCondition.invokeExact(handle(),id,callbackPointer,contextPointer));
+    }
     /** 首次挂载前设置每槽是否从货舱自动补槽。 */
     public void setAttachmentCargo(int id,MemorySegment enabled) throws Throwable {
         if (enabled.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo slot flag");
@@ -401,13 +428,17 @@ public final class RwWorld implements AutoCloseable {
     public void teamUnitCounts(int team,MemorySegment counts) throws Throwable {
         check((int)teamUnitCounts.invokeExact(handle(),team,RwCombat.sized(counts,TEAM_UNIT_COUNTS,true)));
     }
-    public void kill(int id) throws Throwable { check((int)kill.invokeExact(handle(),id)); }
-    public void checkDeath(int id) throws Throwable { check((int)checkDeath.invokeExact(handle(),id)); }
-    public void removeWreck(int id) throws Throwable { check((int)removeWreck.invokeExact(handle(),id)); }
-    public void removeObject(int id) throws Throwable { check((int)removeObject.invokeExact(handle(),id)); }
+    public void kill(int id) throws Throwable { invokeLifecycle(kill,id); }
+    public void checkDeath(int id) throws Throwable { invokeLifecycle(checkDeath,id); }
+    public void removeWreck(int id) throws Throwable { invokeLifecycle(removeWreck,id); }
+    public void removeObject(int id) throws Throwable { invokeLifecycle(removeObject,id); }
     public void damage(int id,float amount,MemorySegment factors,int attackerId,MemorySegment result) throws Throwable {
-        check((int)damage.invokeExact(handle(),id,amount,RwCombat.factors(factors),attackerId,
-            RwCombat.sized(result,RwCombat.RESULT,true)));
+        MemorySegment pointer=handle();
+        ++lifecycleCalls;
+        try {
+            check((int)damage.invokeExact(pointer,id,amount,RwCombat.factors(factors),attackerId,
+                RwCombat.sized(result,RwCombat.RESULT,true)));
+        } finally { --lifecycleCalls; }
     }
     public void collide(float delta,int time,int tick) throws Throwable {
         check((int)collide.invokeExact(handle(),delta,time,tick));
@@ -419,10 +450,16 @@ public final class RwWorld implements AutoCloseable {
     public void clock(MemorySegment time,MemorySegment tick) throws Throwable {
         check((int)clock.invokeExact(handle(),sized(time,4),sized(tick,4)));
     }
+    /**
+     * 释放世界和动态库；同步生命周期回调结束后才能关闭。
+     * @throws IllegalStateException 回调中重入关闭或原生销毁调用失败；保留句柄供后续重试
+     */
     @Override public void close() {
         if (world.equals(MemorySegment.NULL)) return;
+        if (lifecycleCalls!=0) throw new IllegalStateException("Cannot close world during a lifecycle callback");
         try { destroy.invokeExact(world); }
         catch (Throwable error) { throw new IllegalStateException(error); }
-        finally { world=MemorySegment.NULL; arena.close(); }
+        world=MemorySegment.NULL;
+        arena.close();
     }
 }

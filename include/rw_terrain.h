@@ -71,6 +71,7 @@ RW_API int32_t rw_world_queue_path(rw_world *world, const rw_path_request *reque
 RW_API int32_t rw_path_job_timing(const rw_path_job *job, rw_path_timing *timing);
 /* 等待中返回 0 并将 count 置零；可读时返回 1，容量不足返回 RW_CAPACITY 并报告所需长度。 */
 RW_API int32_t rw_path_job_read(const rw_path_job *job, rw_grid_point *points, uint32_t capacity, uint32_t *count);
+/* 所属 world 的宿主回调期间不释放；调用方须在回调结束后重新调用。 */
 RW_API void rw_path_job_destroy(rw_path_job *job);
 
 #define RW_UNIT_PATH_CAPACITY 120u
