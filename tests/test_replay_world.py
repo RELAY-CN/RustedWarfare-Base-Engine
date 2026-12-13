@@ -94,6 +94,7 @@ class ReplayWorldTest(unittest.TestCase):
 
     def test_load_record_rejects_invalid_tokens_origins_and_abi(self):
         cases = (("snapshots", ["0000000G"], "非法状态字"),
+                 ("snapshots", [" \t"], "非法状态字"),
                  ("origins", [{"input_line": 1, "step": 2}], "origins"),
                  ("abi_version", 99, "ABI 版本"), ("abi_version", True, "ABI 版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
@@ -142,13 +143,35 @@ class ReplayWorldTest(unittest.TestCase):
             self.assertEqual("world_state_hash", mismatches[0]["kind"])
             self.assertEqual(1, mismatches[0]["input_line"])
 
+    def _library(self):
+        library = replay_world.library_path(replay_world.ROOT / "build-fresh")
+        if not library.is_file():
+            self.skipTest("先运行 tools/build.py --test --build-dir build-fresh")
+        return library
+
+    def test_empty_world_preserves_zero_word_snapshots(self):
+        from rw_world import WorldConfig
+        from compare_world import hexwords, words
+        library = self._library()
+        lines = ["new " + hexwords(words(WorldConfig(1, 2, 2, 20, 20))),
+                 "inspect", "travel 3f800000", "orders 3f800000", "march 3f800000"]
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Path(directory) / "commands.txt"
+            output = Path(directory) / "record.json"
+            commands.write_text("\n".join(lines), encoding="utf-8")
+            replay_world.record_commands(commands, output, library)
+            record, actual, mismatches = replay_world.replay_record(output, library)
+        self.assertEqual([""] * 4, actual)
+        self.assertEqual(0, record["state_words"])
+        self.assertEqual([2, 3, 4, 5], [item["input_line"] for item in record["origins"]])
+        self.assertEqual(5, len(record["state_checks"]))
+        self.assertEqual([], mismatches)
+
     def test_observer_detects_map_state_omitted_by_public_snapshot(self):
         # 真实 DLL 的最小端到端检查：空世界的公开 dump 不展示地图内容。
         from rw_world import WorldConfig
         from compare_world import hexwords, words
-        library = replay_world.library_path(replay_world.ROOT / "build-fresh")
-        if not library.is_file():
-            self.skipTest("先运行 tools/build.py --test --build-dir build-fresh")
+        library = self._library()
         lib = replay_world.load_terrain(library)
         lines = ["new " + hexwords(words(WorldConfig(1,2,2,20,20))), "dump",
                  "layer 1 4 000000ff 00000000 00000000 00000000", "dump",

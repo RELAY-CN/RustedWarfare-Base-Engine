@@ -54,7 +54,8 @@ def _nonnegative_int(value):
 
 def _validate_snapshot_tokens(snapshots):
     for index, snapshot in enumerate(snapshots, 1):
-        if not snapshot.split() or any(not _WORD.fullmatch(token) for token in snapshot.split()):
+        # 空世界的逐单位快照是空串，仍须保留这一帧的来源和哈希。
+        if snapshot.isspace() or any(not _WORD.fullmatch(token) for token in snapshot.split()):
             raise ValueError(f"回放记录的 snapshots[{index}] 含非法状态字")
 
 
