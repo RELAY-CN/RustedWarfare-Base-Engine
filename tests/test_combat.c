@@ -374,7 +374,7 @@ static int attachment_transform_boundaries(void) {
             CHECK(RW_OK == rw_world_set_footprint(w,id,&footprint));
         }
         CHECK(RW_OK == rw_world_enable_lifecycle(w,id,
-            RW_DEATH_KEEP_WRECK|(id==3 ? RW_DEATH_BUILDING:0),1));
+            RW_DEATH_KEEP_WRECK|(id==3 ? RW_DEATH_BUILDING:0),id!=3));
     }
     uint32_t keep[]={1,1};
     rw_attachment_transform transforms[]={{.height=10,.lock_rotation=1,.idle_dir=45},
@@ -391,11 +391,17 @@ static int attachment_transform_boundaries(void) {
     CHECK(RW_OK == rw_world_get_object(w,2,&before[0]) && before[0].unit.motion.heading==135);
     CHECK(RW_OK == rw_world_get_object(w,3,&before[1]) && before[1].unit.motion.heading==0);
     /* 普通非移动单位仍旋转；末槽写入后首槽越界，单父和整帧均不能留下部分状态。 */
+    before[1].health.build_progress=.25f;
+    CHECK(RW_OK == rw_world_set_health(w,3,&before[1].health));
+    CHECK(RW_OK == rw_world_set_paid_build_progress(w,3,.125f));
+    CHECK(RW_OK == rw_world_get_object(w,3,&before[1]) && !before[1].lifecycle.team_registered);
     parent.unit.motion.heading=180;
     CHECK(RW_OK == rw_world_set(w,&parent.unit));
     CHECK(RW_OK == rw_world_set_height(w,1,999995));
     for (int step=0; step<2; ++step) {
         CHECK(RW_INVALID == (step ? rw_world_step(w,0):rw_world_update_attachments(w,1)));
+        float paid;
+        CHECK(RW_OK == rw_world_get_paid_build_progress(w,3,&paid) && paid==.125f);
         for (uint32_t id=2; id<=3; ++id) {
             float height;
             CHECK(RW_OK == rw_world_get_object(w,id,&after) && !memcmp(&before[id-2],&after,sizeof(after)));
@@ -406,6 +412,108 @@ static int attachment_transform_boundaries(void) {
         int32_t ms,tick;
         CHECK(RW_OK == rw_world_clock(w,&ms,&tick) && ms==-1 && tick==0);
     }
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int attachment_build(void) {
+    rw_world_config cfg={4,64,64,20,20,123,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    rw_health_state h={.health=100,.max_health=100};
+    for (uint32_t id=1; id<=4; ++id) {
+        rw_unit_state u=world_unit(id);
+        h.build_progress=id==1 ? .5f : id==2 ? .25f : 1;
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,0,id==1));
+    }
+    uint32_t keep[]={1,1,1};
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,3,1));
+    float paid=99;
+    CHECK(RW_NOT_FOUND == rw_world_get_paid_build_progress(w,9,&paid) && paid==99);
+    CHECK(RW_INVALID == rw_world_get_paid_build_progress(w,1,NULL));
+    CHECK(RW_INVALID == rw_world_set_paid_build_progress(w,2,NAN));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,2,&paid) && paid==1);
+    CHECK(RW_OK == rw_world_set_attachment_build(w,1,(uint32_t[]){0,0,0},3));
+    CHECK(RW_OK == rw_world_configure_attachments(w,1,keep,3,1));
+    CHECK(RW_OK == rw_world_configure_attachments(w,2,keep,2,1));
+    uint32_t enabled[]={0,1};
+    CHECK(RW_INVALID == rw_world_set_attachment_build(w,2,enabled,1));
+    CHECK(RW_INVALID == rw_world_set_attachment_build(w,2,(uint32_t[]){1,2},2));
+    CHECK(RW_OK == rw_world_set_attachment_build(w,2,enabled,2));
+    enabled[0]=1;
+    rw_attachment_transform transforms[]={{.height=10},{.height=5}};
+    CHECK(RW_OK == rw_world_set_attachment_transforms(w,2,transforms,2));
+    /* 重设槽定义恢复默认值，普通挂载直到更新时才传播进度。 */
+    CHECK(RW_OK == rw_world_attach(w,1,2,0));
+    rw_object_state child;
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.build_progress==.25f);
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.build_progress==.5f);
+    CHECK(!child.lifecycle.team_registered && !(child.unit.flags & RW_UNIT_ACTIVE));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,2,&paid) && paid==.5f);
+    CHECK(RW_INVALID == rw_world_set_attachment_build(w,1,keep,3));
+    uint32_t ids[]={4,3};
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,NULL,2));
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,(uint32_t[]){2,3},2));
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,(uint32_t[]){1,3},2));
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,ids,1));
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,(uint32_t[]){3,3},2));
+    CHECK(RW_NOT_FOUND == rw_world_attach_created(w,2,(uint32_t[]){9,3},2));
+    CHECK(RW_OK == rw_world_set_height(w,2,999995));
+    CHECK(RW_INVALID == rw_world_attach_created(w,2,ids,2));
+    rw_attachment_state state;
+    CHECK(RW_OK == rw_world_get_attachments(w,3,&state,NULL,0) && state.parent_id==0);
+    CHECK(RW_OK == rw_world_get_object(w,3,&child) && child.health.build_progress==1);
+    CHECK(!child.lifecycle.team_registered && (child.unit.flags & RW_UNIT_ACTIVE));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,3,&paid) && paid==1);
+    CHECK(RW_OK == rw_world_set_height(w,2,0));
+    CHECK(RW_OK == rw_world_attach_created(w,2,ids,2));
+    CHECK(RW_OK == rw_world_get_attachments(w,3,&state,NULL,0) && state.attached_ms==-9999);
+    CHECK(RW_OK == rw_world_get_object(w,3,&child) && child.health.build_progress==.5f);
+    CHECK(child.lifecycle.team_registered && !(child.unit.flags & RW_UNIT_ACTIVE));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,3,&paid) && paid==.5f);
+    CHECK(RW_OK == rw_world_get_object(w,4,&child) && child.health.build_progress==1);
+    CHECK(RW_OK == rw_world_get_height(w,4,&paid) && paid==10);
+    rw_team_unit_counts counts;
+    CHECK(RW_OK == rw_world_team_unit_counts(w,0,&counts));
+    CHECK(counts.total==2 && counts.incomplete==2 && counts.completed==0);
+    h.build_progress=-0.0f;
+    CHECK(RW_OK == rw_world_set_health(w,1,&h));
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_object(w,3,&child) && signbit(child.health.build_progress));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,3,&paid) && paid==0 && signbit(paid));
+    h.build_progress=1.25f;
+    CHECK(RW_OK == rw_world_set_health(w,1,&h));
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.build_progress==1);
+    CHECK(child.lifecycle.team_registered && (child.unit.flags & RW_UNIT_ACTIVE));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,2,&paid) && paid==1.25f);
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,3,&paid) && paid==1);
+    CHECK(RW_OK == rw_world_team_unit_counts(w,0,&counts));
+    CHECK(counts.total==3 && counts.incomplete==0 && counts.completed==3);
+    h.build_progress=.75f;
+    CHECK(RW_OK == rw_world_set_health(w,1,&h));
+    CHECK(RW_OK == rw_world_update_attachments(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.build_progress==1);
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,2,&paid) && paid==1.25f);
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,1,&paid) && paid==1);
+    CHECK(RW_INVALID == rw_world_set_build_progress(w,4,NAN));
+    CHECK(RW_NOT_FOUND == rw_world_set_build_progress(w,9,.25f));
+    CHECK(RW_OK == rw_world_set_build_progress(w,4,1.25f));
+    CHECK(RW_OK == rw_world_get_object(w,4,&child) && child.health.build_progress==1);
+    CHECK(!child.lifecycle.team_registered);
+    CHECK(RW_OK == rw_world_set_build_progress(w,4,-0.0f));
+    CHECK(RW_OK == rw_world_get_object(w,4,&child) && signbit(child.health.build_progress));
+    CHECK(child.lifecycle.team_registered && !(child.unit.flags & RW_UNIT_ACTIVE));
+    CHECK(RW_OK == rw_world_get_paid_build_progress(w,4,&paid) && paid==1);
+    CHECK(RW_OK == rw_world_set_build_progress(w,4,1.25f));
+    CHECK(RW_OK == rw_world_get_object(w,4,&child) && child.health.build_progress==1);
+    CHECK(child.unit.flags & RW_UNIT_ACTIVE);
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,.375f));
+    CHECK(RW_OK == rw_world_attach_created(w,1,(uint32_t[]){0,0,0},3));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.build_progress==.375f);
     rw_world_destroy(w);
     return 0;
 }
@@ -1526,7 +1634,8 @@ int main(void) {
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
     CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
-    CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_targets() && !attachment_transport());
+    CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
+    CHECK(!attachment_targets() && !attachment_transport());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition() && !health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;

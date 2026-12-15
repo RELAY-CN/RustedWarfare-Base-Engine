@@ -18,6 +18,7 @@ public final class ReferenceLifecycle {
     boolean includeTransforms;
     boolean includeTargetTimers;
     boolean includeTransport;
+    boolean includeBuild;
     boolean includeCargo;
     final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
     Class<?> customType, attachmentSlotType;
@@ -65,6 +66,7 @@ public final class ReferenceLifecycle {
         includeTransforms=false;
         includeTargetTimers=false;
         includeTransport=false;
+        includeBuild=false;
         includeCargo=false;
         falling.clear();
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
@@ -124,6 +126,9 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
             Field turrets=ReferenceUnits.field(metadata,"fQ");
             turrets.set(definition,Array.newInstance(turrets.getType().getComponentType(),0));
+            // 创建时原版按队伍色索引贴图，无界面夹具保留十个空槽。
+            Field images=ReferenceUnits.field(metadata,"ar");
+            images.set(definition,Array.newInstance(images.getType().getComponentType(),10));
             ReferenceUnits.set(u,"B",ReferenceUnits.field(customType,"B").getType().getConstructor().newInstance());
             Field factory=ReferenceUnits.field(customType,ref.apk ? "dN":"dL");
             factory.set(u,factory.getType().getConstructor(ref.orderable).newInstance(u));
@@ -161,6 +166,7 @@ public final class ReferenceLifecycle {
             delayed.getClass().getMethod("a").invoke(delayed);
         }
         for (int i=0;i<8;++i) ReferenceUnits.set(u,healthFields[i],Float.intBitsToFloat(health[i]));
+        ReferenceUnits.set(u,ref.apk ? "cp":"cn",1.0f);
         ReferenceUnits.set(u,healthFields[8],health[8]);
         ReferenceUnits.set(u,healthFields[9],world.reference(health[9]));
         ReferenceUnits.set(u,healthFields[10],health[10]!=0);
@@ -240,6 +246,57 @@ public final class ReferenceLifecycle {
             ReferenceUnits.set(slot,"D",enabled); any|=enabled;
         }
         ReferenceUnits.set(definition,"aB",any);
+    }
+
+    void attachmentBuild(Scanner in) throws Exception {
+        Object parent = world.reference(in.nextInt());
+        List<?> slots = (List<?>) ReferenceUnits.get(ReferenceUnits.get(parent, "x"), "aA");
+        if (in.nextInt() != slots.size()) {
+            throw new IllegalArgumentException("Build slot count mismatch");
+        }
+        for (Object slot : slots) {
+            ReferenceUnits.set(slot, "x", in.nextInt() != 0);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    void attachCreated(Scanner in) throws Exception {
+        Object parent = world.reference(in.nextInt());
+        List<?> slots = (List<?>) ReferenceUnits.get(ReferenceUnits.get(parent, "x"), "aA");
+        if (in.nextInt() != slots.size()) {
+            throw new IllegalArgumentException("Created slot count mismatch");
+        }
+        String pkg = ref.prefix + "game.units.custom.";
+        Class<?> component = Class.forName(pkg + "b.m");
+        Class<?> entry = Class.forName(pkg + (ref.apk ? "cj" : "bq"));
+        Class<?> type = Class.forName(pkg + "v");
+        Class<?> factory = ReferenceUnits.field(type, "d").getType();
+        Class<?> spawn = ReferenceUnits.field(attachmentSlotType, "w").getType();
+        for (Class<?> cls : new Class<?>[]{component, entry, type, factory, spawn}) {
+            ReferenceMath.verifySource(cls, world.referenceJar);
+        }
+        for (Object slot : slots) {
+            Object child = world.reference(in.nextInt());
+            if (child == null) {
+                ReferenceUnits.set(slot, "w", null);
+                continue;
+            }
+            // 只提供已登记的子单位实例。原版负责创建顺序、挂载、队伍变化和组件更新。
+            Object unit = type.getConstructor().newInstance();
+            ReferenceUnits.set(unit, "d", Proxy.newProxyInstance(factory.getClassLoader(), new Class<?>[]{factory},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("a") && method.getParameterCount() == 0) {
+                        return child;
+                    }
+                    throw new UnsupportedOperationException(method.toString());
+                }));
+            Object definition = spawn.getConstructor().newInstance();
+            var list = (List<Object>) ReferenceUnits.field(spawn, "a").getType().getConstructor().newInstance();
+            list.add(entry.getConstructor(type).newInstance(unit));
+            ReferenceUnits.set(definition, "a", list);
+            ReferenceUnits.set(slot, "w", definition);
+        }
+        component.getMethod("a", customType).invoke(ReferenceUnits.field(component, "a").get(null), parent);
     }
 
     @SuppressWarnings("unchecked")
@@ -521,6 +578,11 @@ public final class ReferenceLifecycle {
             Object parent=world.get(u,"cN");
             ReferenceUnits.bits(out,world.id(parent));
         }
+        if (includeBuild) {
+            for (Object u : created) {
+                ReferenceUnits.bits(out, baseValue(u, ref.apk ? "cp" : "cn"));
+            }
+        }
         if (includeCargo) for (Object u:created) {
             List<?> members=customType.isInstance(u) ? (List<?>)ReferenceUnits.get(u,"B"):List.of();
             ReferenceUnits.bits(out,members.size());
@@ -580,6 +642,18 @@ public final class ReferenceLifecycle {
                     case "transforms" -> attachmentTransforms(in);
                     case "attachmentTargets" -> attachmentTargets(in);
                     case "attachmentCargo" -> attachmentCargo(in);
+                    case "attachmentBuild" -> { attachmentBuild(in); includeBuild=true; }
+                    case "attachCreated" -> { attachCreated(in); includeBuild=true; }
+                    case "paidBuild" -> {
+                        Object u = world.reference(in.nextInt());
+                        ReferenceUnits.set(u, ref.apk ? "cp" : "cn", Float.intBitsToFloat(ReferenceUnits.read(in, 1)[0]));
+                        includeBuild = true;
+                    }
+                    case "buildProgress" -> {
+                        Object u = world.reference(in.nextInt());
+                        ref.unitBase.getMethod(ref.apk ? "p" : "r", float.class)
+                            .invoke(u, Float.intBitsToFloat(ReferenceUnits.read(in, 1)[0]));
+                    }
                     case "cargo" -> cargo(in);
                     case "clearCargo" -> {
                         Object u=world.reference(in.nextInt()); boolean kill=in.nextInt()!=0;

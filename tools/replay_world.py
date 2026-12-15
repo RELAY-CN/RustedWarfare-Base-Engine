@@ -14,7 +14,7 @@ from rw_terrain import load as load_terrain
 FORMAT = "rw-world-replay"
 VERSION = 3
 ABI_VERSION = 1
-STATE_HASH_VERSION = 1
+STATE_HASH_VERSION = 2
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _WORD = re.compile(r"[0-9a-f]{8}\Z")
 _HASH = re.compile(r"[0-9a-f]{16}\Z")

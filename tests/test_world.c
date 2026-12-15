@@ -27,7 +27,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&a));
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
-    CHECK(UINT64_C(0xba84347a5ff6e89e) == world_hash(a));
+    CHECK(UINT64_C(0x9445d06b116d79dd) == world_hash(a));
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
     CHECK(RW_INVALID == rw_world_state_hash(NULL,&low,&high));
@@ -57,6 +57,16 @@ static void state_hash_contract(void) {
     int16_t groups[64];
     CHECK(RW_OK == rw_world_get_groups(a,RW_MOVE_LAND,groups,64));
     CHECK(before == world_hash(a)); /* 只读预热不改变逻辑状态。 */
+    CHECK(RW_OK == rw_world_set_paid_build_progress(a,2,.75f));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_paid_build_progress(a,2,1));
+    CHECK(before == world_hash(a));
+    CHECK(RW_OK == rw_world_set_attachment_build(a,1,(uint32_t[]){0,1},2));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_attachment_build(a,1,(uint32_t[]){1,1},2));
+    CHECK(before == world_hash(a)); /* 显式全开与默认值等价。 */
+    CHECK(RW_INVALID == rw_world_attach_created(a,1,(uint32_t[]){2,2},2));
+    CHECK(before == world_hash(a));
     CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){3,2},2));
     CHECK(before != world_hash(a));
     CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){2,3},2));

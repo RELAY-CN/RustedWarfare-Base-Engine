@@ -573,6 +573,15 @@ int main(void) {
     fail_at=0;
     REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)) && live_allocations==initial_live);
     REQUIRE(RW_ATTACHMENT_ONLY_PARENT_TARGET == w->current.entries[0].attachment_targets[0]);
+    REQUIRE(RW_OK == rw_world_set_attachment_build(w,1,(uint32_t[]){0},1));
+    saved=w->current.entries[0]; initial_live=live_allocations;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_set_attachment_build(w,1,&keep,1));
+    allocation_calls=0;
+    REQUIRE(RW_ALLOCATION == rw_world_attach_created(w,1,(uint32_t[]){2},1));
+    fail_at=0;
+    REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)) && live_allocations==initial_live);
+    REQUIRE(!w->current.entries[0].attachment_build[0]);
     REQUIRE(RW_OK == rw_world_attach(w,1,2,0));
     allocation_calls=0; fail_at=1;
     REQUIRE(RW_OK == rw_world_update_attachments(w,1) && allocation_calls==0);

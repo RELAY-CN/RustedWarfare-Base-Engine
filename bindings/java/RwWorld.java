@@ -65,6 +65,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo;
+    private final MethodHandle setAttachmentBuild, attachCreated, setBuildProgress, setPaidBuildProgress, getPaidBuildProgress;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
     // 生命周期调用可能同步 upcall；C 拒绝销毁时，Java 也必须保留句柄和 library arena。
@@ -164,6 +165,14 @@ public final class RwWorld implements AutoCloseable {
             clearCargo=bind("rw_world_clear_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             setCargoCondition=bind("rw_world_set_cargo_condition",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            var slots = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT);
+            setAttachmentBuild = bind("rw_world_set_attachment_build", slots);
+            attachCreated = bind("rw_world_attach_created", slots);
+            var progress = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_FLOAT);
+            setBuildProgress = bind("rw_world_set_build_progress", progress);
+            setPaidBuildProgress = bind("rw_world_set_paid_build_progress", progress);
+            getPaidBuildProgress = bind("rw_world_get_paid_build_progress",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
             setEvents=bind("rw_world_set_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getEvents=bind("rw_world_get_events",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             eventCount=bind("rw_world_event_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
@@ -374,12 +383,62 @@ public final class RwWorld implements AutoCloseable {
         MemorySegment contextPointer=context == null ? MemorySegment.NULL : context;
         check((int)setCargoCondition.invokeExact(handle(),id,callbackPointer,contextPointer));
     }
+    private static int slotCount(MemorySegment values) {
+        if (values.byteSize() % JAVA_INT.byteSize() != 0) {
+            throw new IllegalArgumentException("Partial attachment slot");
+        }
+        int count = Math.toIntExact(values.byteSize() / JAVA_INT.byteSize());
+        RwCombat.sized(values, MemoryLayout.sequenceLayout(count, JAVA_INT), false);
+        return count;
+    }
     /** 首次挂载前设置每槽是否从货舱自动补槽。 */
     public void setAttachmentCargo(int id,MemorySegment enabled) throws Throwable {
-        if (enabled.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo slot flag");
-        int count=Math.toIntExact(enabled.byteSize()/4);
-        RwCombat.sized(enabled,MemoryLayout.sequenceLayout(count,JAVA_INT),false);
-        check((int)setAttachmentCargo.invokeExact(handle(),id,enabled,count));
+        check((int) setAttachmentCargo.invokeExact(handle(), id, enabled, slotCount(enabled)));
+    }
+    /**
+     * 在首次挂载前设置建造进度继承规则。
+     * @param id 父单位 ID
+     * @param enabled 每槽一个 0 或 1，默认全开
+     * @throws Throwable 缓冲无效或本机调用失败
+     */
+    public void setAttachmentBuild(int id, MemorySegment enabled) throws Throwable {
+        check((int) setAttachmentBuild.invokeExact(handle(), id, enabled, slotCount(enabled)));
+    }
+    /**
+     * 逆序挂载新建子单位，成功挂载后统一更新一次父组件。
+     * @param id 父单位 ID
+     * @param childIds 每槽一个子单位 ID，0 表示跳过
+     * @throws Throwable 缓冲无效或本机调用失败，整批回滚
+     */
+    public void attachCreated(int id, MemorySegment childIds) throws Throwable {
+        check((int) attachCreated.invokeExact(handle(), id, childIds, slotCount(childIds)));
+    }
+    /**
+     * 跨越完工阈值时重新登记活单位，保留已结算进度。
+     * @param id 已启用生命周期的活单位 ID
+     * @param progress 主建造进度
+     * @throws Throwable 进度无效或本机调用失败
+     */
+    public void setBuildProgress(int id, float progress) throws Throwable {
+        check((int) setBuildProgress.invokeExact(handle(), id, progress));
+    }
+    /**
+     * 装入独立于主进度的已结算建造进度。
+     * @param id 单位 ID
+     * @param progress 已结算进度
+     * @throws Throwable 进度无效或本机调用失败
+     */
+    public void setPaidBuildProgress(int id, float progress) throws Throwable {
+        check((int) setPaidBuildProgress.invokeExact(handle(), id, progress));
+    }
+    /**
+     * 读取已结算建造进度。
+     * @param id 单位 ID
+     * @param progress 接收单个 float 的可写缓冲
+     * @throws Throwable 缓冲无效或本机调用失败
+     */
+    public void getPaidBuildProgress(int id, MemorySegment progress) throws Throwable {
+        check((int) getPaidBuildProgress.invokeExact(handle(), id, RwCombat.sized(progress, JAVA_FLOAT, true)));
     }
     /** 按当前时钟更新一个父单位；step 已自动调用，不应重复执行。 */
     public void updateAttachments(int id) throws Throwable { check((int)updateAttachments.invokeExact(handle(),id)); }

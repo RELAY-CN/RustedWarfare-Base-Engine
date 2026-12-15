@@ -566,3 +566,17 @@ v3 在每条命令后记录哈希，并在 route/plan/schedule 内部每帧额�
 2026-12-13 补测空世界。依次执行 `new`、`inspect`、`travel`、`orders`、`march`，v3 录制和重放均保留 4 个空字符串快照、0 个状态字和 5 个哈希检查点。纯空白或非法十六进制状态字仍被拒绝。旧 v2 记录需用原始命令重新录制。
 
 当前回放命令只覆盖移动、碰撞、地图、寻路和编队，未接入战斗和生命周期命令；C 哈希本身覆盖已装入的这些状态。FNV-1a 不是原版 checksum 或密码学认证，宿主回调的逻辑与 context 不在编码内。本轮未执行新 HPS/Android 采样、32 位构建或大型地图性能测试，不代表完整对局、存档加载和网络锁步验收。
+
+## 挂载建造进度与哈希版本 2（2026-12-15）
+
+创建测试向原版类型工厂提供预置子实例，保留创建组件、队伍处理、挂载和更新逻辑。覆盖空槽、普通挂载、逐槽关闭继承、负零、最接近 1 的较小 binary32、超过 1 和时间回绕。把未登记的父单位从未完工调到 1.25 时，直接装入生命快照导致三个参考端各 60 个快照中有 20 个差异。改用与挂载继承共用的主进度调整入口后，完成以下比较。
+
+```sh
+python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --asm-jar C:/LIbs/android/sdk/cmdline-tools/latest/lib/external/org/ow2/asm/asm/9.11.1/asm-9.11.1.jar --apk-jar .local/reference/apk.jar --library build-current/rw_engine.dll --attachment-build --scenes 192 --seed 115 --output .local/attachment-build-final
+```
+
+桌面、HPS 随包库、APK 字节码各 **1,920 快照、462,720 个状态字，零差异**。另跑 96 个场景的 `--attachment-cargo` 和 `--attachment-transport`，每端各 960 和 1,344 个快照，均零差异。桌面和 HPS 随包库的 JAR 摘要相同。APK 在 JVM 执行，未验证 Android ART。
+
+实际 HPS 1v1 游戏线程创建 `modularSpider` 与六个自动子单位，父主进度 0.375、已结算进度 0.125，六槽交替启用继承。探针覆盖首次挂载、拆装、负零、完工和死亡，断言宿主及六个槽定义已恢复。JUnit 1 项通过，无失败、错误或跳过。最终 C 库重放 **20 快照、8,910 个状态字，零差异**，报告在 `.local/hps-attachment-build-replay.json`。C 端仍由宿主提供子对象，未验收按类型创建和资源结算。
+
+C 契约检查了成环、重复 ID、全空批次、分配失败和部分写入后的单父及整帧回滚。5 个 C 测试程序、15 项 Python 测试和 15 个三语言示例通过。状态哈希版本 2 的空世界向量为 `9445d06b116d79dd`，三个 world 示例均为 `hash 2 6aed8e3f0320c393`。ABI 仍为 1，离线回放格式仍为 v3，加载时拒绝旧哈希版本。重新录制并重放 340 条世界命令，133 个快照、49,698 个状态字和 340 个哈希检查点零差异。该命令流与上面的生命周期差分独立。DLL SHA-256 为 `f051fe9e79b21c69195c728a3dd6243abbe9d9521f30e151d455e3b13d8ef308`。

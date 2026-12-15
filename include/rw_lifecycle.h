@@ -116,7 +116,16 @@ RW_API int32_t rw_world_set_cargo_condition(rw_world *world, uint32_t id,
 /* 首次挂载前装入各槽 addTransportedUnits（0/1），数量须等于定义槽数。 */
 RW_API int32_t rw_world_set_attachment_cargo(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);
-/* 按当前世界时间执行货舱补槽及已配置的空间、目标和运输传播，失败整批回滚，不推进时钟或空间桶。
+/* 首次挂载前复制各槽 createIncompleteIfParentIs（0/1），默认全开，数量须等于非零定义槽数。 */
+RW_API int32_t rw_world_set_attachment_build(rw_world *world, uint32_t id,
+    const uint32_t *enabled, uint32_t count);
+/* 调整已启用生命周期的活单位主进度，跨越完工阈值时重新登记。已完工再传入 >=1 保留原值。
+ * 不改变已结算进度。装入原始快照请用 rw_world_set_health。 */
+RW_API int32_t rw_world_set_build_progress(rw_world *world, uint32_t id, float progress);
+/* 已结算建造进度初始为 1，独立于生命值快照。值须有限且绝对值不超过 1000000。 */
+RW_API int32_t rw_world_set_paid_build_progress(rw_world *world, uint32_t id, float progress);
+RW_API int32_t rw_world_get_paid_build_progress(const rw_world *world, uint32_t id, float *progress);
+/* 按当前世界时间执行货舱补槽及空间、建造、目标和运输传播，失败整批回滚，不推进时钟或空间桶。
  * step 在每个父单位的移动阶段之后自动调用；宿主使用 step 时不要再次调用。 */
 RW_API int32_t rw_world_update_attachments(rw_world *world, uint32_t parent_id);
 
@@ -127,6 +136,10 @@ RW_API int32_t rw_world_configure_attachments(rw_world *world, uint32_t id,
 /* 双方须已启用生命周期且存活；拒绝占槽、重复挂载与循环关系。
  * 允许并保留真实运输引用，只有裸 TRANSPORTED 标志的子单位须先装入引用。 */
 RW_API int32_t rw_world_attach(rw_world *world, uint32_t parent_id, uint32_t child_id, uint32_t slot);
+/* 创建阶段按定义槽逆序挂载宿主新建的子单位，0 跳过，count 必须等于非零槽数。
+ * 有挂载时仅在整批结束后更新一次父组件。任一失败回滚整批，宿主传入的对象仍保留。 */
+RW_API int32_t rw_world_attach_created(rw_world *world, uint32_t parent_id,
+    const uint32_t *child_ids, uint32_t count);
 /* 解绑并按类型能力和当前死亡状态重算碰撞，不恢复挂载前的标志。 */
 RW_API int32_t rw_world_detach(rw_world *world, uint32_t child_id);
 /* 返回全部定义槽。容量不足只写 state，不修改 slots。 */

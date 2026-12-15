@@ -88,6 +88,7 @@ fn main() {
         assert_eq!(0, rw_world_set_height(world, 3, 5.));
         assert_eq!(0, rw_world_set_attachment_targets(world, 3, [ONLY_PARENT_TARGET].as_ptr(), 1));
         assert_eq!(0, rw_world_set_attachment_cargo(world, 3, [1].as_ptr(), 1));
+        assert_eq!(0, rw_world_set_attachment_build(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
         assert_eq!(0, rw_world_set_transport_parent(world, 3, 0));
@@ -111,9 +112,20 @@ fn main() {
         assert_eq!(0, rw_world_detach(world, 4));
         let mut cargo = [4];
         let mut cargo_count = 0;
+        assert_eq!(0, rw_world_set_build_progress(world, 3, 0.5));
+        assert_eq!(0, rw_world_set_paid_build_progress(world, 4, 0.25));
+        assert_eq!(0, rw_world_attach_created(world, 3, cargo.as_ptr(), 1));
+        let mut paid = 0.;
+        assert_eq!(0, rw_world_get_paid_build_progress(world, 4, &mut paid));
+        assert_eq!(0, rw_world_get_object(world, 4, &mut state));
+        assert_eq!((0.5, 0.5), (state.health.build_progress, paid));
+        assert_eq!(0, rw_world_set_build_progress(world, 3, 1.));
+        assert_eq!(0, rw_world_detach(world, 4));
         assert_eq!(0, rw_world_set_cargo(world, 3, cargo.as_ptr(), 1));
         assert_eq!(0, rw_world_set_transport_parent(world, 4, 3));
         assert_eq!(0, rw_world_update_attachments(world, 3));
+        assert_eq!(0, rw_world_get_paid_build_progress(world, 4, &mut paid));
+        assert_eq!(1., paid);
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(1, cargo_count); assert_eq!([4], cargo);
         assert_eq!(0, rw_world_get_transport_parent(world, 4, &mut carrier)); assert_eq!(0, carrier);

@@ -92,6 +92,7 @@ public final class Lifecycle {
                 world.setAttachmentTransforms(3,transforms); world.setHeight(3,5);
                 world.setAttachmentTargets(3,arena.allocateFrom(JAVA_INT,RwWorld.ONLY_PARENT_TARGET));
                 world.setAttachmentCargo(3,arena.allocateFrom(JAVA_INT,1));
+                world.setAttachmentBuild(3, arena.allocateFrom(JAVA_INT, 1));
                 world.setTargetTimer(4,9);
                 world.attach(3,4,0);
                 world.setTransportParent(3,0); world.setTransportParent(4,3);
@@ -113,7 +114,22 @@ public final class Lifecycle {
                     throw new AssertionError("Attachment parent and timestamp");
                 world.detach(4);
                 var cargo=arena.allocateFrom(JAVA_INT,4); var cargoCount=arena.allocate(JAVA_INT);
+                world.setBuildProgress(3, .5f);
+                world.setPaidBuildProgress(4, .25f);
+                world.attachCreated(3, cargo);
+                var paid = arena.allocate(JAVA_FLOAT);
+                world.getPaidBuildProgress(4, paid);
+                world.getObject(4, state);
+                if (paid.get(JAVA_FLOAT, 0) != .5f || state.get(JAVA_FLOAT, RwWorld.OBJECT_HEALTH + 28) != .5f) {
+                    throw new AssertionError("Created child must inherit both build values");
+                }
+                world.setBuildProgress(3, 1);
+                world.detach(4);
                 world.setCargo(3,cargo); world.setTransportParent(4,3); world.updateAttachments(3);
+                world.getPaidBuildProgress(4, paid);
+                if (paid.get(JAVA_FLOAT, 0) != 1) {
+                    throw new AssertionError("Cargo attachment must finish construction");
+                }
                 world.getCargo(3,cargoCount,cargo); world.getTransportParent(4,carrier);
                 if (cargoCount.get(JAVA_INT,0)!=1 || cargo.get(JAVA_INT,0)!=4 || carrier.get(JAVA_INT,0)!=0)
                     throw new AssertionError("Cargo attachment must keep membership and clear transport");

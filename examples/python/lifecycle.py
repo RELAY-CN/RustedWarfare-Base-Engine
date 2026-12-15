@@ -79,6 +79,7 @@ try:
     assert lib.rw_world_set_height(world, 3, 5) == 0
     assert lib.rw_world_set_attachment_targets(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_attachment_cargo(world, 3, (C.c_uint32 * 1)(1), 1) == 0
+    assert lib.rw_world_set_attachment_build(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
     assert lib.rw_world_set_transport_parent(world, 3, 0) == 0
@@ -97,9 +98,18 @@ try:
     assert attachment.parent_id == 3 and attachment.attached_ms == -1
     assert lib.rw_world_detach(world, 4) == 0
     cargo, cargo_count = (C.c_uint32 * 1)(4), C.c_uint32()
+    assert lib.rw_world_set_build_progress(world, 3, .5) == 0
+    assert lib.rw_world_set_paid_build_progress(world, 4, .25) == 0
+    assert lib.rw_world_attach_created(world, 3, cargo, 1) == 0
+    paid = C.c_float()
+    assert lib.rw_world_get_paid_build_progress(world, 4, C.byref(paid)) == 0 and paid.value == .5
+    assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0 and state.health.build_progress == .5
+    assert lib.rw_world_set_build_progress(world, 3, 1) == 0
+    assert lib.rw_world_detach(world, 4) == 0
     assert lib.rw_world_set_cargo(world, 3, cargo, 1) == 0
     assert lib.rw_world_set_transport_parent(world, 4, 3) == 0
     assert lib.rw_world_update_attachments(world, 3) == 0
+    assert lib.rw_world_get_paid_build_progress(world, 4, C.byref(paid)) == 0 and paid.value == 1
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0
     assert cargo_count.value == 1 and cargo[0] == 4
     assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 0

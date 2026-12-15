@@ -133,6 +133,16 @@ unsafe extern "C" {
     pub fn rw_world_set_cargo_condition(world: *mut c_void, id: u32,
         condition: Option<CargoCondition>, context: *mut c_void) -> i32;
     pub fn rw_world_set_attachment_cargo(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
+    /// 首次挂载前设置每槽是否继承父建造进度，默认全开。
+    pub fn rw_world_set_attachment_build(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
+    /// 按槽传入新建子单位 ID，0 跳过，整批挂载后只更新一次父组件。
+    pub fn rw_world_attach_created(world: *mut c_void, parent_id: u32, child_ids: *const u32, count: u32) -> i32;
+    /// 调整活单位主进度，跨越完工阈值时重新登记，保留已结算进度。
+    pub fn rw_world_set_build_progress(world: *mut c_void, id: u32, progress: f32) -> i32;
+    /// 装入独立的已结算建造进度。
+    pub fn rw_world_set_paid_build_progress(world: *mut c_void, id: u32, progress: f32) -> i32;
+    /// 读取已结算建造进度，失败不写输出。
+    pub fn rw_world_get_paid_build_progress(world: *const c_void, id: u32, progress: *mut f32) -> i32;
     pub fn rw_world_configure_attachments(world: *mut c_void, id: u32, keep_alive: *const u32,
                                           count: u32, collidable: u32) -> i32;
     pub fn rw_world_attach(world: *mut c_void, parent_id: u32, child_id: u32, slot: u32) -> i32;

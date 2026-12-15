@@ -192,6 +192,36 @@ def transform_cases(seed, scenes, targets=False, inherit=False, transport=False)
     return lines
 
 
+def build_cases(seed, scenes):
+    """用真实创建组件和普通挂载对照建造进度、已结算进度、队伍登记及挂载时间。"""
+    rng = random.Random(seed)
+    lines = []
+    starts = (-0.0, .375, 1 - 2**-24, 1.0, 1.25, -.25)
+    for scene in range(scenes):
+        now = (0, 123, 2147483600)[scene % 3]
+        lines.append("new " + hexwords(words(WorldConfig(4, 64, 64, 20, 20, now, 0))))
+        levels = (starts[scene % len(starts)], 1.0, .125, .5)
+        for identity, progress in enumerate(levels, 1):
+            unit = UnitState(id=identity, team=0, flags=1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = (140 if identity == 1 else 0), 0, 1
+            health = HealthState(health=100, max_health=100, build_progress=progress, last_damage_ms=-9999)
+            registered = int(identity not in (1, 4) or scene % 2)
+            lines.append("custom " + hexwords(words(unit) + words(health)) + f" 3 {registered}")
+            if identity != 4:
+                lines.append(f"paidBuild {identity} {bits(rng.random()):08x}")
+        lines.append("attachments 1 1 3 1 1 1")
+        transforms = [AttachmentTransform(height=i + 1, blend_duration_ms=500) for i in range(3)]
+        lines.append("transforms 1 3 " + hexwords([v for t in transforms for v in words(t)]))
+        # 变换夹具会关闭其他组件开关，这里显式装入三个槽各自的继承策略。
+        lines.append(f"attachmentBuild 1 3 {int(scene % 4 != 1)} 1 {int(scene % 4 != 2)}")
+        lines += ["dump", "attachCreated 1 3 2 0 3", "dump", f"attach 1 4 1 {now}", "dump",
+                  f"updateAttachments 1 {now} 00000000", "dump"]
+        for progress in (-0.0, rng.random(), 1 - 2**-24, 1.25, 1.5, .25):
+            now = C.c_int32(now + 100).value
+            lines += [f"buildProgress 1 {bits(progress):08x}", f"updateAttachments 1 {now} 3f800000", "dump"]
+    return lines
+
+
 def cargo_cases(seed, scenes):
     """执行真实货舱补槽和解绑，比较成员顺序、运输引用及事件队列。"""
     rng = random.Random(seed)
@@ -387,7 +417,9 @@ def death_fall_cases(seed, scenes):
     return lines
 
 
-def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False, include_events=False, include_transforms=False, include_target_timers=False, include_transport=False, include_cargo=False, include_fall=False):
+def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False,
+             include_events=False, include_transforms=False, include_target_timers=False,
+             include_transport=False, include_cargo=False, include_fall=False, include_build=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -453,6 +485,12 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_transport_parent(world, identity, C.byref(parent)):
                 raise RuntimeError("Cannot read transport parent")
             values.append(parent.value)
+    if include_build:
+        for identity in created:
+            progress = C.c_float()
+            if lib.rw_world_get_paid_build_progress(world, identity, C.byref(progress)):
+                raise RuntimeError(f"Cannot read paid build progress for {identity}")
+            values.append(bits(progress.value))
     if include_cargo:
         for identity in created:
             count = C.c_uint32()
@@ -506,6 +544,7 @@ def run_c(library, lines):
     include_transport = False
     include_cargo = False
     include_fall = False
+    include_build = False
     map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
@@ -525,6 +564,7 @@ def run_c(library, lines):
                 include_transport = False
                 include_cargo = False
                 include_fall = False
+                include_build = False
                 map_cells, pending_lifecycle = 0, {}
             elif op in ("add", "custom"):
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
@@ -574,12 +614,20 @@ def run_c(library, lines):
                 timer = struct.unpack("<f", struct.pack("<I", int(tokens[1], 16)))[0]
                 status = lib.rw_world_set_target_timer(world, int(tokens[0]), timer)
                 include_target_timers = True
-            elif op in ("attachmentCargo", "cargo"):
+            elif op in ("attachmentCargo", "cargo", "attachmentBuild", "attachCreated"):
                 identity, count, *values = map(int, tokens)
-                if count != len(values): raise ValueError("Cargo count mismatch")
-                method = lib.rw_world_set_cargo if op == "cargo" else lib.rw_world_set_attachment_cargo
+                if count != len(values): raise ValueError(f"{op} count mismatch")
+                method = {"attachmentCargo": lib.rw_world_set_attachment_cargo, "cargo": lib.rw_world_set_cargo,
+                          "attachmentBuild": lib.rw_world_set_attachment_build,
+                          "attachCreated": lib.rw_world_attach_created}[op]
                 status = method(world, identity, (C.c_uint32 * count)(*values), count)
                 if op == "cargo": include_cargo = True
+                if op in ("attachmentBuild", "attachCreated"): include_build = True
+            elif op == "paidBuild":
+                status = lib.rw_world_set_paid_build_progress(world, int(tokens[0]), decode(tokens[1:], C.c_float))
+                include_build = True
+            elif op == "buildProgress":
+                status = lib.rw_world_set_build_progress(world, int(tokens[0]), decode(tokens[1:], C.c_float))
             elif op == "transport":
                 status = lib.rw_world_set_transport_parent(world, *map(int, tokens))
                 include_transport = True
@@ -669,7 +717,9 @@ def run_c(library, lines):
                 if status: raise RuntimeError(f"C clock status {status} at input {index+1}")
                 status = lib.rw_world_collide(world, 0, ms.value, tick.value)
                 if not status:
-                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments, include_events, include_transforms, include_target_timers, include_transport, include_cargo, include_fall))
+                    expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
+                                             include_attachments, include_events, include_transforms, include_target_timers,
+                                             include_transport, include_cargo, include_fall, include_build))
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
@@ -698,6 +748,8 @@ def run(args, output, report):
         lines = cargo_death_cases(args.seed, args.scenes)
     elif args.attachment_cargo:
         lines = cargo_cases(args.seed, args.scenes)
+    elif args.attachment_build:
+        lines = build_cases(args.seed, args.scenes)
     elif args.attachment_targets or args.attachment_transport:
         lines = transform_cases(args.seed, args.scenes, args.targets, inherit=True, transport=args.attachment_transport)
     else:
@@ -749,12 +801,16 @@ def main():
     parser.add_argument("--attachment-targets", action="store_true", help="Compare attachment forced/empty parent targets and scan timers with spatial updates")
     parser.add_argument("--attachment-transport", action="store_true", help="Compare real transport parent propagation with attachment space and target updates")
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
+    parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
     parser.add_argument("--death-fall", action="store_true", help="Compare real custom updates, fall motion, landing cargo and liquid sinking")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
-    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets, args.attachment_transport, args.attachment_cargo, args.cargo_death, args.health_death, args.death_fall)) > 1: parser.error("Choose one lifecycle scenario family")
+    if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
+            args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
+            args.health_death, args.death_fall)) > 1:
+        parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
         parser.error("Private reference outputs must be under this repository's .local/")
@@ -765,6 +821,7 @@ def main():
               "attachment_targets": args.attachment_targets,
               "attachment_transport": args.attachment_transport,
               "attachment_cargo": args.attachment_cargo,
+              "attachment_build": args.attachment_build,
               "cargo_death": args.cargo_death,
               "health_death": args.health_death,
               "death_fall": args.death_fall,
