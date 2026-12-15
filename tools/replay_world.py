@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 
 from build import ROOT, library_path
+from compare_lifecycle import run_commands as run_lifecycle
 from compare_world import run_c
+from rw_lifecycle import load as load_lifecycle
 from rw_terrain import load as load_terrain
 
 
 FORMAT = "rw-world-replay"
+LIFECYCLE_FORMAT = "rw-lifecycle-replay"
 VERSION = 3
 ABI_VERSION = 1
 STATE_HASH_VERSION = 2
@@ -42,6 +45,11 @@ def _digest(values):
     """规范化序列和字典后计算摘要，保留元素边界且不依赖 JSON 排版。"""
     content = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _command_digest(lines, record_format):
+    # 既有世界 v3 保持原摘要。生命周期有同名异义命令，摘要必须区分解释方式。
+    return _digest(lines if record_format == FORMAT else {"format": record_format, "commands": lines})
 
 
 def _positive_int(value):
@@ -81,7 +89,7 @@ def _validate_state_checks(checks, command_count):
         raise ValueError("回放记录的 state_checks 未覆盖全部命令")
 
 
-def execute_commands(lib, lines):
+def execute_commands(lib, lines, *, lifecycle_lib=None):
     """复用命令执行器，并在命令边界及内部帧记录完整世界哈希。"""
     if lib.rw_world_state_hash_version() != STATE_HASH_VERSION:
         raise ValueError("动态库状态哈希版本不受支持")
@@ -95,7 +103,10 @@ def execute_commands(lib, lines):
         checks.append({"input_line": input_line, "substep": substep,
                        "hash": f"{high.value:08x}{low.value:08x}"})
 
-    snapshots, origins = run_c(lib, lines, on_state=capture)
+    if lifecycle_lib is None:
+        snapshots, origins = run_c(lib, lines, on_state=capture)
+    else:
+        snapshots, origins = run_lifecycle(lifecycle_lib, lib, lines, on_state=capture)
     return snapshots, origins, checks
 
 
@@ -107,7 +118,7 @@ def read_commands(path):
     return lines
 
 
-def build_record(lines, snapshots, origins, library, *, state_checks):
+def build_record(lines, snapshots, origins, library, *, state_checks, lifecycle=False):
     """组装版本化记录，拒绝快照和来源数量不一致。"""
     if len(snapshots) != len(origins):
         raise ValueError("快照与来源数量不一致")
@@ -115,13 +126,14 @@ def build_record(lines, snapshots, origins, library, *, state_checks):
     _validate_state_checks(state_checks, len(lines))
     if library_abi_version(library) != ABI_VERSION:
         raise ValueError("动态库 ABI 版本不受支持")
+    record_format = LIFECYCLE_FORMAT if lifecycle else FORMAT
     return {
-        "format": FORMAT,
+        "format": record_format,
         "version": VERSION,
         "abi_version": ABI_VERSION,
         "state_hash_version": STATE_HASH_VERSION,
         "library_sha256": library_sha256(library),
-        "command_sha256": _digest(lines),
+        "command_sha256": _command_digest(lines, record_format),
         "snapshot_sha256": _digest(snapshots),
         "origin_sha256": _digest(origins),
         "state_check_sha256": _digest(state_checks),
@@ -141,7 +153,8 @@ def load_record(path):
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"无法读取回放记录：{path}") from error
-    if not isinstance(record, dict) or record.get("format") != FORMAT or record.get("version") != VERSION:
+    if (not isinstance(record, dict) or record.get("format") not in (FORMAT, LIFECYCLE_FORMAT)
+            or record.get("version") != VERSION):
         raise ValueError(f"不支持的回放格式：{path}")
     if not _positive_int(record.get("abi_version")) or record["abi_version"] != ABI_VERSION:
         raise ValueError("回放记录的 ABI 版本无效")
@@ -172,7 +185,7 @@ def load_record(path):
     if (not isinstance(record.get("state_words"), int) or isinstance(record["state_words"], bool) or
             record["state_words"] != expected_words):
         raise ValueError("回放记录的状态字数量元数据不一致")
-    if record["command_sha256"] != _digest(commands):
+    if record["command_sha256"] != _command_digest(commands, record["format"]):
         raise ValueError("回放记录的命令摘要不一致")
     if record["snapshot_sha256"] != _digest(snapshots):
         raise ValueError("回放记录的快照摘要不一致")
@@ -219,12 +232,12 @@ def compare_snapshots(expected, actual, commands, origins):
     return mismatches
 
 
-def record_commands(command_file, output, library):
+def record_commands(command_file, output, library, *, lifecycle=False):
     """执行命令流并写出可重放的版本化记录。"""
     lines = read_commands(command_file)
     lib = load_terrain(library)
-    snapshots, origins, checks = execute_commands(lib, lines)
-    record = build_record(lines, snapshots, origins, library, state_checks=checks)
+    snapshots, origins, checks = execute_commands(lib, lines, lifecycle_lib=load_lifecycle(library) if lifecycle else None)
+    record = build_record(lines, snapshots, origins, library, state_checks=checks, lifecycle=lifecycle)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return record
@@ -239,7 +252,8 @@ def replay_record(record_file, library):
     if library_abi_version(library) != record["abi_version"]:
         raise ValueError("回放记录与当前动态库 ABI 版本不一致")
     lib = load_terrain(library)
-    actual, origins, checks = execute_commands(lib, record["commands"])
+    lifecycle_lib = load_lifecycle(library) if record["format"] == LIFECYCLE_FORMAT else None
+    actual, origins, checks = execute_commands(lib, record["commands"], lifecycle_lib=lifecycle_lib)
     if origins != record["origins"]:
         raise RuntimeError("回放快照来源与实际执行不一致")
     mismatches = compare_snapshots(record["snapshots"], actual, record["commands"], record["origins"])
@@ -260,24 +274,27 @@ def replay_record(record_file, library):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("record", "replay"))
+    parser.add_argument("--lifecycle", action="store_true", help="录制 compare_lifecycle 的命令流，重放时自动识别")
     parser.add_argument("--library", type=Path, default=library_path(ROOT / "build"))
     parser.add_argument("--input", type=Path, required=True,
                         help="record 时为文本命令流，replay 时为 JSON 记录")
     parser.add_argument("--output", type=Path,
                         help="record 时的 JSON 输出路径；replay 时可选差异报告路径")
     args = parser.parse_args()
+    if args.lifecycle and args.command != "record":
+        parser.error("--lifecycle 仅用于 record，replay 按记录格式执行")
     library = args.library.resolve()
     if not library.is_file():
         parser.error(f"动态库不存在：{library}")
     if args.command == "record":
         if not args.output:
             parser.error("record 需要 --output")
-        record = record_commands(args.input.resolve(), args.output.resolve(), library)
+        record = record_commands(args.input.resolve(), args.output.resolve(), library, lifecycle=args.lifecycle)
         print(f"Recorded {record['snapshot_count']} snapshots ({record['state_words']} words) to {args.output}")
         return
     record, actual, mismatches = replay_record(args.input.resolve(), library)
     report = {
-        "format": FORMAT,
+        "format": record["format"],
         "version": VERSION,
         "abi_version": record["abi_version"],
         "state_hash_version": record["state_hash_version"],

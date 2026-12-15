@@ -533,9 +533,47 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
 
 
 def run_c(library, lines):
-    lib, terrain = load(library), load_terrain(library)
+    """本地参考采样只需状态字，保留已有的快照接口。"""
+    snapshots, _ = run_commands(load(library), load_terrain(library), lines)
+    return snapshots
+
+
+# 固定参数必须精确匹配，防止 ctypes 忽略多余参数或把单位 ID 同时当作时间。
+_ARG_COUNTS = {
+    "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2,
+    "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
+    "pose": 6, "updateAttachments": 3, "emit": 3, "process": 0, "attach": 4,
+    "detach": 2, "footprint": 11, "buildings": 1, "move": 3, "kill": 2,
+    "check": 2, "erase": 2, "damage": 4, "remove": 2, "dump": 0,
+}
+# 变长参数的头部以数量结尾，随后逐项读取。tiles 按字节，其余结构按 32 位字。
+_ARRAY_ARGS = {
+    "tiles": (1, C.sizeof(MapTile)), "layers": (1, 8),
+    "transforms": (2, C.sizeof(AttachmentTransform) // 4), "events": (4, C.sizeof(EventListener) // 4),
+    "attachmentTargets": (2, 1), "attachmentCargo": (2, 1), "attachmentBuild": (2, 1),
+    "attachCreated": (2, 1), "cargo": (2, 1), "form": (2, 1), "attachments": (3, 1), "targets": (4, 1),
+}
+
+
+def check_command_size(op, tokens, line_number):
+    required = _ARG_COUNTS.get(op)
+    if op in _ARRAY_ARGS:
+        header, width = _ARRAY_ARGS[op]
+        if len(tokens) >= header:
+            try:
+                count = int(tokens[header - 1], 16 if op == "events" else 10)
+            except ValueError as error:
+                raise ValueError(f"Invalid {op} count at input {line_number}") from error
+            if count >= 0:
+                required = header + count * width
+    if required != len(tokens):
+        raise ValueError(f"Invalid command or argument count for {op} at input {line_number}")
+
+
+def run_commands(lib, terrain, lines, *, on_state=None):
+    """差分与离线回放共用同一条命令流，按实际执行顺序标记快照来源。"""
     world = C.c_void_p()
-    expected, created, teams = [], [], set()
+    expected, origins, created, teams = [], [], [], set()
     include_targets = False
     include_attachments = False
     include_events = False
@@ -549,6 +587,7 @@ def run_c(library, lines):
     try:
         for index, line in enumerate(lines):
             op, *tokens = line.split()
+            check_command_size(op, tokens, index + 1)
             status = 0
             if op == "new":
                 if world: lib.rw_world_destroy(world)
@@ -607,7 +646,6 @@ def run_c(library, lines):
                 include_transforms = True
             elif op == "attachmentTargets":
                 identity, count, *flags = map(int, tokens)
-                if count != len(flags): raise ValueError("Attachment target count mismatch")
                 status = lib.rw_world_set_attachment_targets(world, identity, (C.c_uint32 * count)(*flags), count)
                 include_target_timers = True
             elif op == "targetTimer":
@@ -616,7 +654,6 @@ def run_c(library, lines):
                 include_target_timers = True
             elif op in ("attachmentCargo", "cargo", "attachmentBuild", "attachCreated"):
                 identity, count, *values = map(int, tokens)
-                if count != len(values): raise ValueError(f"{op} count mismatch")
                 method = {"attachmentCargo": lib.rw_world_set_attachment_cargo, "cargo": lib.rw_world_set_cargo,
                           "attachmentBuild": lib.rw_world_set_attachment_build,
                           "attachCreated": lib.rw_world_attach_created}[op]
@@ -661,7 +698,6 @@ def run_c(library, lines):
                 status = lib.rw_world_process_events(world)
             elif op == "attachments":
                 identity, collidable, count, *keep = map(int, tokens)
-                if count != len(keep): raise ValueError("Attachment slot count mismatch")
                 status = lib.rw_world_configure_attachments(world, identity, (C.c_uint32 * count)(*keep), count, collidable)
                 include_attachments = True
             elif op in ("attach", "detach"):
@@ -670,7 +706,6 @@ def run_c(library, lines):
                 status = getattr(lib, "rw_world_" + op)(world, *map(int, tokens[:-1]))
             elif op == "layers":
                 map_cells = int(tokens[0])
-                if len(tokens) != 1 + map_cells * 8: raise ValueError("Layer size mismatch")
                 for kind in range(8):
                     cells = decode(tokens[1 + kind * map_cells:1 + (kind + 1) * map_cells], TileCost * map_cells)
                     status = terrain.rw_world_set_cost_layer(world, kind, cells, map_cells)
@@ -690,7 +725,6 @@ def run_c(library, lines):
                           terrain.rw_world_rebuild_buildings(world))
             elif op == "targets":
                 identity, attack, active, stored, *ids = map(int, tokens)
-                if stored != len(ids): raise ValueError("Target count does not match input")
                 state = TargetState(attack, active, stored)
                 status = lib.rw_world_set_targets(world, identity, C.byref(state), (C.c_uint32 * stored)(*ids))
                 include_targets = True
@@ -720,12 +754,15 @@ def run_c(library, lines):
                     expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build))
+                    origins.append({"input_line": index + 1, "step": len(expected)})
             else:
                 raise ValueError(f"Unknown operation: {op}")
             if status: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
+            if on_state is not None:
+                on_state(world, index + 1, 0)
     finally:
         if world: lib.rw_world_destroy(world)
-    return expected
+    return expected, origins
 
 
 def run(args, output, report):
@@ -756,9 +793,8 @@ def run(args, output, report):
         lines = (transform_cases if args.attachment_transforms else event_cases if args.events else attachment_cases if args.attachments else building_cases if args.buildings else cases)(args.seed, args.scenes, args.targets)
     source = output / "input.txt"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    expected = run_c(args.library, lines)
+    expected, origins = run_commands(load(args.library), load_terrain(args.library), lines)
     (output / "expected.out").write_text("\n".join(expected) + "\n", encoding="utf-8")
-    origins = [{"input_line": i+1} for i, line in enumerate(lines) if line == "dump"]
     groups = ["lifecycle"] * len(expected)
     report["library_sha256"] = sha(args.library)
     for name, jar in [("desktop", desktop), ("hps", hps)] + ([("apk", args.apk_jar.resolve())] if args.apk_jar else []):

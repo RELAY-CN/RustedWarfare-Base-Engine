@@ -168,6 +168,74 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertEqual(5, len(record["state_checks"]))
         self.assertEqual([], mismatches)
 
+    def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
+        from compare_lifecycle import build_cases, event_cases, run_c
+        library = self._library()
+        lines = build_cases(115, 2) + event_cases(115, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Path(directory) / "commands.txt"
+            output = Path(directory) / "record.json"
+            commands.write_text("\n".join(lines), encoding="utf-8")
+            replay_world.record_commands(commands, output, library, lifecycle=True)
+            record, actual, mismatches = replay_world.replay_record(output, library)
+        self.assertEqual("rw-lifecycle-replay", record["format"])
+        self.assertEqual(run_c(library, lines), actual)
+        self.assertEqual([], mismatches)
+        self.assertEqual([i for i, line in enumerate(lines, 1) if line == "dump"],
+                         [origin["input_line"] for origin in record["origins"]])
+        checks = record["state_checks"]
+        self.assertEqual([(i, 0) for i in range(1, len(lines) + 1)],
+                         [(c["input_line"], c["substep"]) for c in checks])
+        index = lines.index("attachCreated 1 3 2 0 3")
+        self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
+
+    def test_lifecycle_hash_reports_transient_paid_change_without_dump(self):
+        from compare_lifecycle import build_cases
+        library = self._library()
+        lines = build_cases(115, 1)
+        lines = lines[:lines.index("dump")] + ["paidBuild 4 80000000", "paidBuild 4 3f800000"]
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Path(directory) / "commands.txt"
+            output = Path(directory) / "record.json"
+            commands.write_text("\n".join(lines), encoding="utf-8")
+            record = replay_world.record_commands(commands, output, library, lifecycle=True)
+            checks = record["state_checks"]
+            self.assertEqual(checks[-3]["hash"], checks[-1]["hash"])
+            self.assertNotEqual(checks[-2]["hash"], checks[-1]["hash"])
+            checks[-2]["hash"] = checks[-1]["hash"]
+            record["state_check_sha256"] = replay_world._digest(checks)
+            output.write_text(json.dumps(record), encoding="utf-8")
+            _, actual, mismatches = replay_world.replay_record(output, library)
+        self.assertEqual([], actual)
+        self.assertEqual(1, len(mismatches))
+        self.assertEqual("paidBuild 4 80000000", mismatches[0]["input"])
+        self.assertEqual(len(lines)-1, mismatches[0]["input_line"])
+
+    def test_record_rejects_switched_command_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "record.json"
+            record = self._record(directory)
+            record["format"] = "rw-lifecycle-replay"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "命令摘要"):
+                replay_world.load_record(path)
+
+    def test_lifecycle_rejects_malformed_commands_before_recording(self):
+        from compare_lifecycle import build_cases
+        library = self._library()
+        lines = build_cases(115, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Path(directory) / "commands.txt"
+            output = Path(directory) / "record.json"
+            for invalid in ("form 0 2 1", "paidBuild 1 3f800000 00000000", "kill 1",
+                            "emit 1 3", "dump extra", "transforms 1 2 00000000", "tiles 1 0",
+                            "events", "tiles", "attachmentBuild 1", "targets 1 2 3", "layers -1"):
+                with self.subTest(invalid=invalid):
+                    commands.write_text("\n".join(lines[:3] + [invalid]), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "input 4"):
+                        replay_world.record_commands(commands, output, library, lifecycle=True)
+                    self.assertFalse(output.exists())
+
     def test_observer_detects_map_state_omitted_by_public_snapshot(self):
         # 真实 DLL 的最小端到端检查：空世界的公开 dump 不展示地图内容。
         from rw_world import WorldConfig

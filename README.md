@@ -26,11 +26,15 @@
 
 建筑变更通知、局部净空和帧末延期刷新已接入世界。路径请求可在提交时刷新代价并同步求解，按原版锁步或回放时限交付。`rw_world_state_hash` 对当前已提交的世界状态计算版本化 64 位哈希，包括保留对象、空间桶、地图、订单、事件和路径任务；动态回调的逻辑和外部状态仍需宿主另行校验。
 
-`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。旧 v1/v2 记录及使用哈希版本 1 的 v3 记录需用原命令流重新录制。当前命令流覆盖移动、碰撞、地图、寻路和编队，战斗、生命周期、完整存档及联网锁步仍待接入。录制与重放可使用以下命令。
+`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。旧 v1/v2 记录及使用哈希版本 1 的 v3 记录需用原命令流重新录制。
+
+默认录制 `compare_world.py` 的移动、碰撞、地图、寻路和编队命令。录制 `compare_lifecycle.py` 生成的 `input.txt` 时加 `--lifecycle`，覆盖挂载、建造进度、受击、事件、清舱和死亡等操作。两种命令各自录制，重放自动识别。完整存档和联网锁步仍待接入。
 
 ```sh
 python tools/replay_world.py record --library build/rw_engine.dll --input .local/world-commands.txt --output .local/world-replay.json
 python tools/replay_world.py replay --library build/rw_engine.dll --input .local/world-replay.json
+python tools/replay_world.py record --lifecycle --library build/rw_engine.dll --input .local/attachment-build-final/input.txt --output .local/lifecycle-replay.json
+python tools/replay_world.py replay --library build/rw_engine.dll --input .local/lifecycle-replay.json
 ```
 
 自动开局与完整单位生命周期、攻击/巡逻/建造等命令、武器、经济、AI、网络同步和完整存档仍待实现，见 [架构与后续边界](docs/architecture.md)。
