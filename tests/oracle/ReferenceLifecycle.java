@@ -311,6 +311,7 @@ public final class ReferenceLifecycle {
     Object eventKind(int kind) throws Exception {
         String name=switch(kind) { case 1 -> "destroyed"; case 2 -> "attachmentRemoved";
             case 3 -> "newMessage"; case 4 -> "transportUnloadedOrRemovedUnit"; case 5 -> "leftTransport";
+            case 6 -> "transportingNewUnit"; case 7 -> "enteredTransport";
             default -> throw new IllegalArgumentException("Unknown event"); };
         for (Object value:Class.forName(ref.prefix+"game.units.custom.af").getEnumConstants())
             if (((Enum<?>)value).name().equals(name)) return value;
@@ -655,6 +656,12 @@ public final class ReferenceLifecycle {
                             .invoke(u, Float.intBitsToFloat(ReferenceUnits.read(in, 1)[0]));
                     }
                     case "cargo" -> cargo(in);
+                    case "loadCargo", "removeCargo" -> {
+                        Object parent=world.reference(in.nextInt()), child=world.reference(in.nextInt());
+                        String method=op.equals("loadCargo") ? (ref.apk ? "t":"C"):(ref.apk ? "c":"e");
+                        customType.getMethod(method,ref.unitBase).invoke(parent,child);
+                        includeCargo=true;
+                    }
                     case "clearCargo" -> {
                         Object u=world.reference(in.nextInt()); boolean kill=in.nextInt()!=0;
                         if (ref.apk) {

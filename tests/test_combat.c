@@ -647,6 +647,60 @@ static int attachment_transport(void) {
     return 0;
 }
 
+static int cargo_transfer(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={3,64,64,20,20,123,0};
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    const rw_event_listener listeners[]={
+        {RW_EVENT_TRANSPORTING_NEW_UNIT,RW_EVENT_ADD_ENERGY,0,0,1},
+        {RW_EVENT_ENTERED_TRANSPORT,RW_EVENT_ADD_ENERGY,0,0,2},
+        {RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,RW_EVENT_ADD_ENERGY,0,0,4},
+        {RW_EVENT_LEFT_TRANSPORT,RW_EVENT_ADD_ENERGY,0,0,8}};
+    rw_event_state events={1,0,4};
+    for (uint32_t id=1; id<=3; ++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+        CHECK(RW_OK == rw_world_set_events(w,id,&events,listeners));
+    }
+    CHECK(RW_INVALID == rw_world_load_cargo_unchecked(NULL,1,2));
+    CHECK(RW_NOT_FOUND == rw_world_load_cargo_unchecked(w,1,4));
+    CHECK(RW_NOT_FOUND == rw_world_remove_cargo(w,4,2));
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,3));
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+    uint32_t ids[3], count, parent;
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,3) && count==3 && ids[0]==2 && ids[1]==3 && ids[2]==2);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && parent==1);
+    rw_object_state object;
+    CHECK(RW_OK == rw_world_get_object(w,2,&object) && (object.unit.flags & RW_UNIT_TRANSPORTED));
+    CHECK(RW_OK == rw_world_remove_cargo(w,3,2) && rw_world_event_count(w)==6);
+    CHECK(RW_OK == rw_world_remove_cargo(w,1,2));
+    CHECK(RW_OK == rw_world_get_cargo(w,1,&count,ids,3) && count==2 && ids[0]==3 && ids[1]==2);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && parent==0);
+    CHECK(RW_OK == rw_world_get_object(w,2,&object) && !(object.unit.flags & RW_UNIT_TRANSPORTED));
+    CHECK(RW_OK == rw_world_remove_cargo(w,1,2) && rw_world_event_count(w)==8);
+    /* 真实运输父匹配时，即使货舱快照没有该成员也必须清引用并通知双方。 */
+    CHECK(RW_OK == rw_world_set_cargo(w,1,NULL,0));
+    CHECK(RW_OK == rw_world_remove_cargo(w,1,3) && rw_world_event_count(w)==10);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,3,&parent) && parent==0);
+    const uint32_t children[]={2,3,2,2,3};
+    for (uint32_t i=0; i<10; ++i) {
+        rw_queued_event event;
+        CHECK(RW_OK == rw_world_event_at(w,i,&event));
+        CHECK(event.receiver_id==(i%2 ? children[i/2]:1) && event.source_id==(i%2 ? 1:children[i/2]));
+        CHECK(event.listener.event==(i<6 ? 6u:4u)+i%2);
+    }
+    CHECK(RW_OK == rw_world_process_events(w));
+    CHECK(RW_CAPACITY == rw_world_get_events(w,1,&events,NULL,0) && events.energy==11);
+    CHECK(RW_CAPACITY == rw_world_get_events(w,2,&events,NULL,0) && events.energy==12);
+    CHECK(RW_CAPACITY == rw_world_get_events(w,3,&events,NULL,0) && events.energy==10);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_cargo(void) {
     rw_world_config cfg={6,64,64,20,20,123,0};
     rw_world *w=NULL;
@@ -1636,7 +1690,8 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !attachment_transport());
-    CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition() && !health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
+    CHECK(!cargo_transfer() && !attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
+    CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;
     rw_damage_factors factors={1,1,NAN};

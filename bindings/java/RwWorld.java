@@ -38,6 +38,7 @@ public final class RwWorld implements AutoCloseable {
     public static final int ONLY_PARENT_TARGET=1, INHERIT_TARGET_IF_EMPTY=2;
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
     public static final int TRANSPORT_UNLOADED_OR_REMOVED=4, LEFT_TRANSPORT=5;
+    public static final int TRANSPORTING_NEW_UNIT=6, ENTERED_TRANSPORT=7;
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
     public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout EVENT_LISTENER=MemoryLayout.structLayout(
@@ -65,6 +66,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo;
+    private final MethodHandle loadCargoUnchecked,removeCargo;
     private final MethodHandle setAttachmentBuild, attachCreated, setBuildProgress, setPaidBuildProgress, getPaidBuildProgress;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
@@ -163,6 +165,8 @@ public final class RwWorld implements AutoCloseable {
             setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCargo=bind("rw_world_get_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             clearCargo=bind("rw_world_clear_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            loadCargoUnchecked=bind("rw_world_load_cargo_unchecked",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            removeCargo=bind("rw_world_remove_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             setCargoCondition=bind("rw_world_set_cargo_condition",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             var slots = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT);
@@ -347,6 +351,16 @@ public final class RwWorld implements AutoCloseable {
     public void getTransportParent(int id,MemorySegment parentId) throws Throwable {
         check((int)getTransportParent.invokeExact(handle(),id,RwCombat.sized(parentId,JAVA_INT,true)));
     }
+    /** 直接装入并通知双方，跳过容量、资格判断和中立换队。 */
+    public void loadCargoUnchecked(int parentId,int childId) throws Throwable {
+        check((int)loadCargoUnchecked.invokeExact(handle(),parentId,childId));
+    }
+
+    /** 运输父匹配时移出并通知双方，保持原位置和订单。 */
+    public void removeCargo(int parentId,int childId) throws Throwable {
+        check((int)removeCargo.invokeExact(handle(),parentId,childId));
+    }
+
     /** 复制有序货舱快照，不改变运输引用或派发装卸事件。 */
     public void setCargo(int id,MemorySegment ids) throws Throwable {
         if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo ID");

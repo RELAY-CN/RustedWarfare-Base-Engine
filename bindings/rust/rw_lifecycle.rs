@@ -16,6 +16,8 @@ pub const ATTACHMENT_REMOVED: u32 = 2;
 pub const NEW_MESSAGE: u32 = 3;
 pub const TRANSPORT_UNLOADED_OR_REMOVED: u32 = 4;
 pub const LEFT_TRANSPORT: u32 = 5;
+pub const TRANSPORTING_NEW_UNIT: u32 = 6;
+pub const ENTERED_TRANSPORT: u32 = 7;
 pub const ADD_ENERGY: u32 = 1;
 pub const MESSAGE_NONE: u32 = 0;
 pub const MESSAGE_SELF: u32 = 1;
@@ -127,6 +129,10 @@ unsafe extern "C" {
     /// 复制有序货舱快照；不改变运输引用，不执行装卸动作。
     pub fn rw_world_set_cargo(world: *mut c_void, id: u32, ids: *const u32, count: u32) -> i32;
     pub fn rw_world_get_cargo(world: *const c_void, id: u32, count: *mut u32, ids: *mut u32, capacity: u32) -> i32;
+    /// 直接装入并通知双方，跳过容量、资格判断和中立换队。
+    pub fn rw_world_load_cargo_unchecked(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
+    /// 运输父匹配时移出并通知双方，保持原位置和订单。
+    pub fn rw_world_remove_cargo(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
     /// 按舱序清运输引用及重定位；kill_contents 为 1 时只置生命 -1，失败整体回滚。
     pub fn rw_world_clear_cargo(world: *mut c_void, id: u32, kill_contents: u32) -> i32;
     /// 设置自动清舱动态 KILL 条件；传 None 和空 context 恢复静态策略。

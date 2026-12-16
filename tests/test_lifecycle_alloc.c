@@ -177,7 +177,7 @@ static void attachment_rollback(void) {
 
 static void cargo_rollback(void) {
     unsigned failures=0;
-    for (unsigned mode=0; mode<4; ++mode) for (size_t nth=1;; ++nth) {
+    for (unsigned mode=0; mode<6; ++mode) for (size_t nth=1;; ++nth) {
         fail_at=0;
         rw_world *w=NULL;
         rw_world_config cfg={3,32,32,20,20,123,0};
@@ -200,6 +200,18 @@ static void cargo_rollback(void) {
         rw_event_state events={1,0,1};
         REQUIRE(RW_OK == rw_world_set_events(w,1,&events,&listener));
         REQUIRE(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+        if (mode>=4) {
+            /* 父事件恰好填满初始队列，再让子事件触发扩容。 */
+            rw_event_listener batch[7]={0};
+            for (size_t i=0; i<7; ++i)
+                batch[i].event=mode==4 ? RW_EVENT_TRANSPORTING_NEW_UNIT:RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED;
+            events.listener_count=7;
+            REQUIRE(RW_OK == rw_world_set_events(w,1,&events,batch));
+            events.listener_count=1;
+            listener.event=mode==4 ? RW_EVENT_ENTERED_TRANSPORT:RW_EVENT_LEFT_TRANSPORT;
+            REQUIRE(RW_OK == rw_world_set_events(w,2,&events,&listener));
+            if (mode==4) REQUIRE(RW_OK == rw_world_set_transport_parent(w,2,0));
+        }
         rw_world_entry before[3];
         memcpy(before,w->current.entries,sizeof(before));
         rw_attachment_slot slots[2];
@@ -209,7 +221,8 @@ static void cargo_rollback(void) {
         allocation_calls=0; fail_at=nth;
         int32_t result=mode==0 ? rw_world_set_cargo(w,1,cargo,1) :
             mode==1 ? rw_world_set_attachment_cargo(w,1,flags,2) :
-            mode==2 ? rw_world_update_attachments(w,1) : rw_world_step(w,1);
+            mode==2 ? rw_world_update_attachments(w,1) : mode==3 ? rw_world_step(w,1) :
+            mode==4 ? rw_world_load_cargo_unchecked(w,1,2) : rw_world_remove_cargo(w,1,2);
         fail_at=0;
         if (result==RW_ALLOCATION) {
             ++failures;
@@ -224,8 +237,8 @@ static void cargo_rollback(void) {
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;
     }
-    REQUIRE(failures>=5);
-    printf("Cargo allocation rollback: %u injected failures, set/rules/update/step, no retained allocations\n",failures);
+    REQUIRE(failures>=11);
+    printf("Cargo allocation rollback: %u injected failures, set/rules/update/step/load/remove, no retained allocations\n",failures);
 }
 
 static void cargo_invalid_reference(void) {

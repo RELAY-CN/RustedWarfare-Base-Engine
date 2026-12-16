@@ -121,8 +121,11 @@ fn main() {
         assert_eq!((0.5, 0.5), (state.health.build_progress, paid));
         assert_eq!(0, rw_world_set_build_progress(world, 3, 1.));
         assert_eq!(0, rw_world_detach(world, 4));
-        assert_eq!(0, rw_world_set_cargo(world, 3, cargo.as_ptr(), 1));
-        assert_eq!(0, rw_world_set_transport_parent(world, 4, 3));
+        assert_eq!(0, rw_world_load_cargo_unchecked(world, 3, 4));
+        assert_eq!(0, rw_world_remove_cargo(world, 3, 4));
+        assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
+        assert_eq!(0, cargo_count);
+        assert_eq!(0, rw_world_load_cargo_unchecked(world, 3, 4));
         assert_eq!(0, rw_world_update_attachments(world, 3));
         assert_eq!(0, rw_world_get_paid_build_progress(world, 4, &mut paid));
         assert_eq!(1., paid);

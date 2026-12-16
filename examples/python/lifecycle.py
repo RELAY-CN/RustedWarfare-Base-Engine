@@ -106,8 +106,10 @@ try:
     assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0 and state.health.build_progress == .5
     assert lib.rw_world_set_build_progress(world, 3, 1) == 0
     assert lib.rw_world_detach(world, 4) == 0
-    assert lib.rw_world_set_cargo(world, 3, cargo, 1) == 0
-    assert lib.rw_world_set_transport_parent(world, 4, 3) == 0
+    assert lib.rw_world_load_cargo_unchecked(world, 3, 4) == 0
+    assert lib.rw_world_remove_cargo(world, 3, 4) == 0
+    assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0 and cargo_count.value == 0
+    assert lib.rw_world_load_cargo_unchecked(world, 3, 4) == 0
     assert lib.rw_world_update_attachments(world, 3) == 0
     assert lib.rw_world_get_paid_build_progress(world, 4, C.byref(paid)) == 0 and paid.value == 1
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0

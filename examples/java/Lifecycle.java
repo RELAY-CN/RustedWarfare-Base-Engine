@@ -125,7 +125,12 @@ public final class Lifecycle {
                 }
                 world.setBuildProgress(3, 1);
                 world.detach(4);
-                world.setCargo(3,cargo); world.setTransportParent(4,3); world.updateAttachments(3);
+                world.loadCargoUnchecked(3,4);
+                world.removeCargo(3,4);
+                world.getCargo(3,cargoCount,cargo);
+                if (cargoCount.get(JAVA_INT,0)!=0) throw new AssertionError("Cargo must be empty after removal");
+                world.loadCargoUnchecked(3,4);
+                world.updateAttachments(3);
                 world.getPaidBuildProgress(4, paid);
                 if (paid.get(JAVA_FLOAT, 0) != 1) {
                     throw new AssertionError("Cargo attachment must finish construction");

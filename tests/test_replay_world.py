@@ -169,9 +169,9 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertEqual([], mismatches)
 
     def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
-        from compare_lifecycle import build_cases, event_cases, run_c
+        from compare_lifecycle import build_cases, cargo_transfer_cases, event_cases, run_c
         library = self._library()
-        lines = build_cases(115, 2) + event_cases(115, 1)
+        lines = build_cases(115, 2) + event_cases(115, 1) + cargo_transfer_cases(115, 1)
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"

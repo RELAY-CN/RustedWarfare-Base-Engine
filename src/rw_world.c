@@ -1791,7 +1791,7 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
 }
 
 static int valid_event(uint32_t event) {
-    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_LEFT_TRANSPORT;
+    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_ENTERED_TRANSPORT;
 }
 
 int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
@@ -1936,13 +1936,37 @@ int32_t rw_world_process_events(rw_world *w) {
     return RW_OK;
 }
 
-static int32_t detach_pending(rw_world *w, uint32_t slot) {
-    rw_world_entry *child = &w->pending.entries[slot];
-    if (!child->attachment.parent_id) return RW_OK;
-    int32_t parent_slot = find_slot(w,child->attachment.parent_id);
-    rw_world_entry *parent = &w->pending.entries[parent_slot];
-    int32_t result=copy_attachment_slots(w,parent);
+static int32_t cargo_events_pending(rw_world *w, uint32_t parent, uint32_t child, int entering) {
+    int32_t result=emit_event_pending(w,parent,
+        entering ? RW_EVENT_TRANSPORTING_NEW_UNIT:RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,
+        w->pending.entries[child].unit.id);
     if (result!=RW_OK) return result;
+    return emit_event_pending(w,child,entering ? RW_EVENT_ENTERED_TRANSPORT:RW_EVENT_LEFT_TRANSPORT,
+        w->pending.entries[parent].unit.id);
+}
+
+int32_t rw_world_load_cargo_unchecked(rw_world *w, uint32_t parent_id, uint32_t child_id) {
+    if (!w || w->callback_depth) return RW_INVALID;
+    int32_t parent_slot=find_slot(w,parent_id), child_slot=find_slot(w,child_id);
+    if (parent_slot<0 || child_slot<0) return RW_NOT_FOUND;
+    uint32_t count=w->current.entries[parent_slot].cargo_count;
+    if (count>=INT32_MAX || SIZE_MAX/(count+1)<sizeof(uint32_t)) return RW_CAPACITY;
+    uint32_t *cargo=malloc((size_t)(count+1)*sizeof(*cargo));
+    if (!cargo) return RW_ALLOCATION;
+    begin_step(w);
+    rw_world_entry *parent=&w->pending.entries[parent_slot];
+    if (count) memcpy(cargo,parent->cargo,(size_t)count*sizeof(*cargo));
+    cargo[count]=child_id;
+    parent->cargo=cargo;
+    parent->cargo_count=count+1;
+    set_transport_parent(&w->pending.entries[child_slot],parent_id);
+    int32_t result=cargo_events_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
+    return finish_attachment_update(w,result);
+}
+
+static int32_t remove_cargo_pending(rw_world *w, uint32_t parent_slot, uint32_t slot, int clear_transport) {
+    rw_world_entry *child=&w->pending.entries[slot], *parent=&w->pending.entries[parent_slot];
+    /* 解绑只依据舱内成员；显式移出依据运输父，即使快照中缺少成员也派发事件。 */
     for (uint32_t i=0; i<parent->cargo_count; ++i) if (parent->cargo[i]==child->unit.id) {
         if (parent->cargo==w->current.entries[parent_slot].cargo) {
             size_t bytes=(size_t)parent->cargo_count*sizeof(*parent->cargo);
@@ -1953,11 +1977,33 @@ static int32_t detach_pending(rw_world *w, uint32_t slot) {
         }
         --parent->cargo_count;
         memmove(parent->cargo+i,parent->cargo+i+1,(size_t)(parent->cargo_count-i)*sizeof(*parent->cargo));
-        result=emit_event_pending(w,(uint32_t)parent_slot,RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,child->unit.id);
-        if (result==RW_OK) result=emit_event_pending(w,slot,RW_EVENT_LEFT_TRANSPORT,parent->unit.id);
-        if (result!=RW_OK) return result;
+        if (!clear_transport) return cargo_events_pending(w,parent_slot,slot,0);
         break;
     }
+    if (!clear_transport) return RW_OK;
+    set_transport_parent(child,0);
+    return cargo_events_pending(w,parent_slot,slot,0);
+}
+
+int32_t rw_world_remove_cargo(rw_world *w, uint32_t parent_id, uint32_t child_id) {
+    if (!w || w->callback_depth) return RW_INVALID;
+    int32_t parent_slot=find_slot(w,parent_id), child_slot=find_slot(w,child_id);
+    if (parent_slot<0 || child_slot<0) return RW_NOT_FOUND;
+    if (w->current.entries[child_slot].transport_parent_id!=parent_id) return RW_OK;
+    begin_step(w);
+    int32_t result=remove_cargo_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
+    return finish_attachment_update(w,result);
+}
+
+static int32_t detach_pending(rw_world *w, uint32_t slot) {
+    rw_world_entry *child = &w->pending.entries[slot];
+    if (!child->attachment.parent_id) return RW_OK;
+    int32_t parent_slot = find_slot(w,child->attachment.parent_id);
+    rw_world_entry *parent = &w->pending.entries[parent_slot];
+    int32_t result=copy_attachment_slots(w,parent);
+    if (result!=RW_OK) return result;
+    result=remove_cargo_pending(w,(uint32_t)parent_slot,slot,0);
+    if (result!=RW_OK) return result;
     parent->attachments[child->attachment.slot].unit_id = 0;
     child->attachment.parent_id = 0;
     child->attachment.slot = -1;

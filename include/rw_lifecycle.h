@@ -105,6 +105,12 @@ RW_API int32_t rw_world_get_transport_parent(const rw_world *world, uint32_t id,
 RW_API int32_t rw_world_set_cargo(rw_world *world, uint32_t id, const uint32_t *ids, uint32_t count);
 RW_API int32_t rw_world_get_cargo(const rw_world *world, uint32_t id, uint32_t *count,
     uint32_t *ids, uint32_t capacity);
+/* 直接装入两个保留对象：覆盖子运输父、按序追加成员、依次派发父子事件。
+ * 不检查资格和容量，不去重或清理旧载具。适用于无需中立换队的类型。 */
+RW_API int32_t rw_world_load_cargo_unchecked(rw_world *world, uint32_t parent_id, uint32_t child_id);
+/* 仅当真实运输父匹配时移除首个匹配成员、清引用并派发离舱事件。
+ * 关系不匹配返回 RW_OK 且不改状态。不会寻位、解绑、换队或改动订单。 */
+RW_API int32_t rw_world_remove_cargo(rw_world *world, uint32_t parent_id, uint32_t child_id);
 /* 原版 h(bool)：按舱序清运输引用并移到父朝向后 9 单位，随后清舱；不解绑或派发卸载事件。
  * kill_contents 只接受 0/1；为 1 时货物须已有生命值，仅设为 -1，等待独立死亡检查。
  * 失败整体回滚，不刷新空间桶或推进时钟；可用于宿主已判定的延后清舱阶段。 */
@@ -174,7 +180,9 @@ enum rw_unit_event {
     RW_EVENT_ATTACHMENT_REMOVED = 2,
     RW_EVENT_NEW_MESSAGE = 3,
     RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED = 4,
-    RW_EVENT_LEFT_TRANSPORT = 5
+    RW_EVENT_LEFT_TRANSPORT = 5,
+    RW_EVENT_TRANSPORTING_NEW_UNIT = 6,
+    RW_EVENT_ENTERED_TRANSPORT = 7
 };
 enum rw_event_action_flags { RW_EVENT_ADD_ENERGY = 1u << 0 };
 enum rw_message_target { RW_MESSAGE_NONE = 0, RW_MESSAGE_SELF = 1, RW_MESSAGE_EVENT_SOURCE = 2 };

@@ -10,6 +10,7 @@ CLEAR_CARGO, KILL_CARGO, DEFER_CARGO = 8, 16, 32
 IGNORE_HEALTH = 64
 DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
 TRANSPORT_UNLOADED_OR_REMOVED, LEFT_TRANSPORT = 4, 5
+TRANSPORTING_NEW_UNIT, ENTERED_TRANSPORT = 6, 7
 ADD_ENERGY = 1
 MESSAGE_NONE, MESSAGE_SELF, MESSAGE_EVENT_SOURCE = 0, 1, 2
 
@@ -118,6 +119,8 @@ def load(path):
         "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
         "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "get_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.c_uint32],
+        "load_cargo_unchecked": [C.c_uint32, C.c_uint32],
+        "remove_cargo": [C.c_uint32, C.c_uint32],
         "clear_cargo": [C.c_uint32, C.c_uint32],
         "set_cargo_condition": [C.c_uint32, NullableCargoCondition, C.c_void_p],
         "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],

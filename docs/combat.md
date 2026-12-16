@@ -157,7 +157,11 @@
 
 解绑时若货舱含该子单位，只移除首个匹配项，保持其余顺序；依次向父入队 `RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED`（源为子）、向子入队 `RW_EVENT_LEFT_TRANSPORT`（源为父），再执行原有父 `RW_EVENT_ATTACHMENT_REMOVED`（源为父）。独立运输引用不随解绑清空。这些成员与事件变更共用生命周期或帧事务。
 
-这里尚不包含真实装入/卸出入口、容量及资格判断、空舱退回中立队伍。调用方不能把快照 setter 当作完整运输行为。
+`rw_world_load_cargo_unchecked(world,parent_id,child_id)` 直接覆盖子的运输父并向货舱末尾追加子 ID。先向父派发 `RW_EVENT_TRANSPORTING_NEW_UNIT`（源为子），再向子派发 `RW_EVENT_ENTERED_TRANSPORT`（源为父）。调用方负责资格和容量判断。重复装入会保留重复项，切换运输父不清理旧载具的舱单。
+
+`rw_world_remove_cargo(world,parent_id,child_id)` 比对真实运输父。不匹配时返回 `RW_OK`，状态和事件不变。匹配时移除首个对应的舱单成员、清空运输父并按父子顺序派发上述两种离舱事件。即使舱单缺少该成员，仍清引用并派发事件。挂载、位置和订单均保持原样。
+
+两种操作都要求双方为保留对象，缺失返回 `RW_NOT_FOUND`。货舱、引用和事件一起提交，分配失败时一起回滚。当前适用于无中立换队策略的类型，卸载寻位和驶离仍待接入。
 
 ### 载具清舱与死亡顺序
 
@@ -212,6 +216,8 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 加 `--attachment-transport` 在同一场景中装入真实运输引用，比较嵌套、保留已有引用、父退出运输及空间/目标组合更新。真实 HPS 直接装入 `cN` 后调用原版组件，这验证引用传播，不代表货舱装卸行为。
 
 加 `--attachment-cargo` 比较货舱顺序、空槽选择、非可下令/已挂载成员跳过、重复及死亡货物、运输引用清空、解绑事件与处理顺序。真实 HPS 在正常创建的七个对象上装入货舱并控制补槽开关，调用真实组件与解绑入口，最后恢复共享配置；完整装卸及载具死亡清舱另行验收。
+
+加 `--cargo-transfer` 比较直接装入、重复成员、运输父切换、首项移除、父子事件和事件源消息。向错误载具请求移出时，原版会记录 `Unit is not being transported`，夹具会继续核对操作前后的状态。
 
 加 `--attachment-build` 用预置子实例驱动原版创建组件，再走普通挂载及逐次进度调整。比较独立已结算进度、跨阈值登记、槽时间和位置。实际 HPS 另由真实类型创建六个子单位，控制六个槽的继承开关，结束后恢复共享定义。
 

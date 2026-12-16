@@ -222,6 +222,32 @@ def build_cases(seed, scenes):
     return lines
 
 
+def cargo_transfer_cases(seed, scenes):
+    """直接装入、首项移出和双向事件；独立改变运输父与货舱以覆盖不一致快照。"""
+    rng = random.Random(seed)
+    lines = []
+    for scene in range(scenes):
+        lines.append("new " + hexwords(words(WorldConfig(4, 64, 64, 20, 20, scene, 0))))
+        for identity in range(1, 5):
+            unit = UnitState(id=identity, team=identity % 2, flags=1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = 100 + identity * 20, 100, 1
+            health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
+            lines.append("custom " + hexwords(words(unit) + words(health)) + " 3 0")
+            lines.append(f"transport {identity} 0")
+            kinds = [6, 7, 4, 5, 3, rng.choice((4, 5, 6, 7))]
+            rng.shuffle(kinds)
+            listeners = [EventListener(kind, 1, 2, 2 if kind==7 else 0, rng.choice([1, 2, -3, .25]))
+                         for kind in kinds]
+            lines.append(f"events {identity} " + hexwords(words(EventState(identity, 0, len(listeners))) +
+                         [v for listener in listeners for v in words(listener)]))
+        a, b, c = rng.sample((2, 3, 4), 3)
+        lines += ["cargo 1 0", "dump", f"loadCargo 1 {a}", "dump", f"loadCargo 1 {b}", "dump",
+                  f"loadCargo 1 {a}", "dump", "process", "dump", f"removeCargo 1 {a}", "dump",
+                  f"loadCargo {c} {b}", "dump", f"removeCargo 1 {b}", "dump", f"removeCargo {c} {b}", "dump",
+                  f"transport {c} 1", f"removeCargo 1 {c}", "dump", "process", "dump"]
+    return lines
+
+
 def cargo_cases(seed, scenes):
     """执行真实货舱补槽和解绑，比较成员顺序、运输引用及事件队列。"""
     rng = random.Random(seed)
@@ -542,6 +568,7 @@ def run_c(library, lines):
 _ARG_COUNTS = {
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
+    "loadCargo": 2, "removeCargo": 2,
     "pose": 6, "updateAttachments": 3, "emit": 3, "process": 0, "attach": 4,
     "detach": 2, "footprint": 11, "buildings": 1, "move": 3, "kill": 2,
     "check": 2, "erase": 2, "damage": 4, "remove": 2, "dump": 0,
@@ -668,6 +695,10 @@ def run_commands(lib, terrain, lines, *, on_state=None):
             elif op == "transport":
                 status = lib.rw_world_set_transport_parent(world, *map(int, tokens))
                 include_transport = True
+            elif op in ("loadCargo", "removeCargo"):
+                method = lib.rw_world_load_cargo_unchecked if op == "loadCargo" else lib.rw_world_remove_cargo
+                status = method(world, *map(int, tokens))
+                include_cargo = True
             elif op == "clearCargo":
                 status = lib.rw_world_clear_cargo(world, *map(int, tokens))
             elif op == "pose":
@@ -783,6 +814,8 @@ def run(args, output, report):
         lines = health_death_cases(args.seed, args.scenes)
     elif args.cargo_death:
         lines = cargo_death_cases(args.seed, args.scenes)
+    elif args.cargo_transfer:
+        lines = cargo_transfer_cases(args.seed, args.scenes)
     elif args.attachment_cargo:
         lines = cargo_cases(args.seed, args.scenes)
     elif args.attachment_build:
@@ -839,13 +872,14 @@ def main():
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
+    parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
     parser.add_argument("--death-fall", action="store_true", help="Compare real custom updates, fall motion, landing cargo and liquid sinking")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
-            args.health_death, args.death_fall)) > 1:
+            args.health_death, args.death_fall, args.cargo_transfer)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -859,6 +893,7 @@ def main():
               "attachment_cargo": args.attachment_cargo,
               "attachment_build": args.attachment_build,
               "cargo_death": args.cargo_death,
+              "cargo_transfer": args.cargo_transfer,
               "health_death": args.health_death,
               "death_fall": args.death_fall,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}
