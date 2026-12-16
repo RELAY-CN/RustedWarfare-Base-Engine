@@ -11,9 +11,13 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
-    public static final int MOVE_LAND=1, PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
+    public static final int MOVE_NONE=0, MOVE_LAND=1, MOVE_BUILDING=2, MOVE_AIR=3, MOVE_WATER=4,
+        MOVE_HOVER=5, MOVE_OVER_CLIFF=6, MOVE_OVER_CLIFF_WATER=7;
+    public static final int PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
     public static final int COMMAND_APPEND=1, COMMAND_MERGE_TAIL=2, COMMAND_LOOSE=4;
     public static final MemoryLayout TILE_COST=MemoryLayout.sequenceLayout(4,JAVA_BYTE);
+    /** 依次为移动类型、忽略地形时间、受阻时间和连续畅通步数。 */
+    public static final MemoryLayout TERRAIN_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout FOOTPRINT=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,
         MemoryLayout.sequenceLayout(8,JAVA_SHORT));
     public static final MemoryLayout VEC2=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT);
@@ -39,6 +43,10 @@ public final class RwWorld implements AutoCloseable {
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
     public static final int TRANSPORT_UNLOADED_OR_REMOVED=4, LEFT_TRANSPORT=5;
     public static final int TRANSPORTING_NEW_UNIT=6, ENTERED_TRANSPORT=7;
+    public static final int TRANSPORT_COUNT_UNITS=1, TRANSPORT_UNLOADING=2, TRANSPORT_ALLOW_NEUTRAL=4,
+        TRANSPORT_BLOCK_AIR_WATER=8, TRANSPORT_BLOCK_CARRIERS=16, TRANSPORT_CANNOT_BE_LOADED=32;
+    /** 依次为容量、自身占格、标志、移动掩码、自身标签数、接收标签数。 */
+    public static final MemoryLayout TRANSPORT_RULES=MemoryLayout.sequenceLayout(6,JAVA_INT);
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
     public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout EVENT_LISTENER=MemoryLayout.structLayout(
@@ -56,6 +64,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,stateHashVersion,stateHash,destroy;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
+    private final MethodHandle setTerrainState,getTerrainState;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
     private final MethodHandle setTargets,getTargets;
@@ -67,6 +76,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo;
     private final MethodHandle loadCargoUnchecked,removeCargo;
+    private final MethodHandle setTransportRules,cargoSlotsUsed,canLoadCargo,tryLoadCargo;
     private final MethodHandle setAttachmentBuild, attachCreated, setBuildProgress, setPaidBuildProgress, getPaidBuildProgress;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
     private MemorySegment world=MemorySegment.NULL;
@@ -109,6 +119,8 @@ public final class RwWorld implements AutoCloseable {
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
             setCostLayer=bind("rw_world_set_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCostLayer=bind("rw_world_get_cost_layer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            setTerrainState=bind("rw_world_set_terrain_state",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getTerrainState=bind("rw_world_get_terrain_state",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setFootprint=bind("rw_world_set_footprint",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             rebuildBuildings=bind("rw_world_rebuild_buildings",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             queueUnitPath=bind("rw_world_queue_unit_path",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,VEC2,ADDRESS));
@@ -133,6 +145,7 @@ public final class RwWorld implements AutoCloseable {
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
                 (int)bind("rw_attachment_transform_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT_TRANSFORM.byteSize() ||
                 (int)bind("rw_death_fall_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=DEATH_FALL.byteSize() ||
+                (int)bind("rw_transport_rules_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TRANSPORT_RULES.byteSize() ||
                 (int)bind("rw_event_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_STATE.byteSize() ||
                 (int)bind("rw_event_listener_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_LISTENER.byteSize() ||
                 (int)bind("rw_queued_event_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=QUEUED_EVENT.byteSize())
@@ -165,6 +178,11 @@ public final class RwWorld implements AutoCloseable {
             setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getCargo=bind("rw_world_get_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             clearCargo=bind("rw_world_clear_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            setTransportRules=bind("rw_world_set_transport_rules",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
+            cargoSlotsUsed=bind("rw_world_cargo_slots_used",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            var cargoCheck=FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS);
+            canLoadCargo=bind("rw_world_can_load_cargo",cargoCheck);
+            tryLoadCargo=bind("rw_world_try_load_cargo",cargoCheck);
             loadCargoUnchecked=bind("rw_world_load_cargo_unchecked",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             removeCargo=bind("rw_world_remove_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             setCargoCondition=bind("rw_world_set_cargo_condition",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
@@ -214,6 +232,14 @@ public final class RwWorld implements AutoCloseable {
         if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
         int size=Math.toIntExact(cells.byteSize()/TILE_COST.byteSize());
         check((int)setCostLayer.invokeExact(handle(),type,cells,size));
+    }
+    /** 设置活单位的移动类型和受阻状态。 */
+    public void setTerrainState(int id,MemorySegment state) throws Throwable {
+        check((int)setTerrainState.invokeExact(handle(),id,RwCombat.sized(state,TERRAIN_STATE,false)));
+    }
+    /** 读取活单位的移动类型和受阻状态。 */
+    public void getTerrainState(int id,MemorySegment state) throws Throwable {
+        check((int)getTerrainState.invokeExact(handle(),id,RwCombat.sized(state,TERRAIN_STATE,true)));
     }
     /** 设置建筑类别、锚点及两种足迹；刷新阶段由宿主调用。 */
     public void setFootprint(int id,MemorySegment footprint) throws Throwable {
@@ -350,6 +376,27 @@ public final class RwWorld implements AutoCloseable {
     /** 读取已装入的运输父引用，未装入时返回 NOT_FOUND 错误。 */
     public void getTransportParent(int id,MemorySegment parentId) throws Throwable {
         check((int)getTransportParent.invokeExact(handle(),id,RwCombat.sized(parentId,JAVA_INT,true)));
+    }
+    /** 复制运输规则。标签依次为自身和接收标签，没有标签时传 MemorySegment.NULL。 */
+    public void setTransportRules(int id,MemorySegment rules,MemorySegment tags) throws Throwable {
+        RwCombat.sized(rules,TRANSPORT_RULES,false);
+        long count=Integer.toUnsignedLong(word(rules,4))+Integer.toUnsignedLong(word(rules,5));
+        if (count>0) RwCombat.sized(tags,MemoryLayout.sequenceLayout(count,JAVA_INT),false);
+        check((int)setTransportRules.invokeExact(handle(),id,rules,tags));
+    }
+    /** 读取当前有符号占格数。 */
+    public void cargoSlotsUsed(int id,MemorySegment used) throws Throwable {
+        check((int)cargoSlotsUsed.invokeExact(handle(),id,RwCombat.sized(used,JAVA_INT,true)));
+    }
+    /** 只读检查装载资格，输出 0 或 1。 */
+    public void canLoadCargo(int parentId,int childId,boolean allowOtherTeam,MemorySegment allowed) throws Throwable {
+        check((int)canLoadCargo.invokeExact(handle(),parentId,childId,allowOtherTeam ? 1:0,
+            RwCombat.sized(allowed,JAVA_INT,true)));
+    }
+    /** 资格通过时装入并输出 1，拒绝时保持世界不变并输出 0。 */
+    public void tryLoadCargo(int parentId,int childId,boolean allowOtherTeam,MemorySegment loaded) throws Throwable {
+        check((int)tryLoadCargo.invokeExact(handle(),parentId,childId,allowOtherTeam ? 1:0,
+            RwCombat.sized(loaded,JAVA_INT,true)));
     }
     /** 直接装入并通知双方，跳过容量、资格判断和中立换队。 */
     public void loadCargoUnchecked(int parentId,int childId) throws Throwable {

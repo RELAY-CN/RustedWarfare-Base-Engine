@@ -20,6 +20,7 @@ public final class ReferenceLifecycle {
     boolean includeTransport;
     boolean includeBuild;
     boolean includeCargo;
+    final List<Integer> cargoResults=new ArrayList<>();
     final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
@@ -68,6 +69,7 @@ public final class ReferenceLifecycle {
         includeTransport=false;
         includeBuild=false;
         includeCargo=false;
+        cargoResults.clear();
         falling.clear();
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
@@ -101,8 +103,10 @@ public final class ReferenceLifecycle {
             Class<?> metadata=Class.forName(ref.prefix+"game.units.custom.l");
             Object definition=ReferenceUnits.UNSAFE.allocateInstance(metadata);
             ReferenceUnits.set(u,"x",definition);
-            for (String name:new String[]{"h","gq","aA"})
+            for (String name:new String[]{"h","gq","aA","eQ"})
                 ReferenceUnits.set(definition,name,ReferenceUnits.field(metadata,name).getType().getConstructor().newInstance());
+            ReferenceUnits.set(definition,"eZ",1);
+            ReferenceUnits.set(definition,"fh",ReferenceUnits.field(metadata,"fh").getType().getEnumConstants()[1]);
             Object component=ReferenceUnits.field(Class.forName(ref.prefix+"game.units.custom.b.m"),"a").get(null);
             ((List<Object>)ReferenceUnits.get(definition,"h")).add(component);
             boolean cargoLifecycle=(keep&8)!=0;
@@ -147,8 +151,16 @@ public final class ReferenceLifecycle {
             world.set(u,"bT",(unit[34]&8)!=0);
             int team=unit[26];
             if (!world.teams.containsKey(team)) {
-                Object player=ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix+"game.e"));
-                ReferenceUnits.set(player,ref.apk ? "l":"k",team); world.teams.put(team,player);
+                // 中立装载判定比较队伍单例的引用身份。
+                Object player=team==-1 ? ReferenceUnits.field(teamBase,"i").get(null)
+                    :ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix+"game.e"));
+                if (team!=-1) ReferenceUnits.set(player,ref.apk ? "l":"k",team);
+                else {
+                    // 单例跨场景存活，上一场的建造登记不能进入新世界。
+                    Field cache=ReferenceUnits.field(teamBase,ref.apk ? "W":"T");
+                    cache.set(player,cache.getType().getConstructor().newInstance());
+                }
+                world.teams.put(team,player);
             }
             world.set(u,"bX",world.teams.get(team));
         } else world.load(unit);
@@ -306,6 +318,34 @@ public final class ReferenceLifecycle {
         members.clear();
         for (int i=0;i<count;++i) members.add(world.reference(in.nextInt()));
         includeCargo=true;
+    }
+
+    Object tags(Scanner in,int count) throws Exception {
+        if (count==0) return null;
+        var names=new StringJoiner(",");
+        for (int i=0;i<count;++i) names.add("tag"+Integer.parseUnsignedInt(in.next(),16));
+        return Class.forName(ref.prefix+"game.units.custom.g").getMethod("a",String.class)
+            .invoke(null,names.toString());
+    }
+
+    @SuppressWarnings("unchecked")
+    void transportRules(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt()), definition=ReferenceUnits.get(u,"x");
+        int[] rules=ReferenceUnits.read(in,6);
+        ReferenceUnits.set(definition,"eM",rules[0]);
+        ReferenceUnits.set(definition,"eZ",rules[1]);
+        ReferenceUnits.set(definition,"eO",(rules[2]&1)!=0);
+        ReferenceUnits.set(u,"n",(rules[2]&2)!=0);
+        ReferenceUnits.set(definition,"cB",(rules[2]&4)!=0);
+        ReferenceUnits.set(definition,"eR",(rules[2]&8)!=0);
+        ReferenceUnits.set(definition,"eS",(rules[2]&16)!=0);
+        if ((rules[2]&32)!=0) throw new IllegalArgumentException("Special unit required");
+        List<Object> allowed=(List<Object>)ReferenceUnits.get(definition,"eQ");
+        allowed.clear();
+        Object[] types=ReferenceUnits.field(definition.getClass(),"fh").getType().getEnumConstants();
+        for (int i=0;i<types.length;++i) if ((rules[3]&(1<<i))!=0) allowed.add(types[i]);
+        ReferenceUnits.set(u,ref.apk ? "ef":"ed",tags(in,rules[4]));
+        ReferenceUnits.set(definition,"eP",tags(in,rules[5]));
     }
 
     Object eventKind(int kind) throws Exception {
@@ -628,6 +668,8 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,value);
             }
         }
+        for (int result:cargoResults) ReferenceUnits.bits(out,result);
+        cargoResults.clear();
         out.println();
     }
 
@@ -656,6 +698,25 @@ public final class ReferenceLifecycle {
                             .invoke(u, Float.intBitsToFloat(ReferenceUnits.read(in, 1)[0]));
                     }
                     case "cargo" -> cargo(in);
+                    case "transportRules" -> transportRules(in);
+                    case "movement" -> {
+                        Object definition=ReferenceUnits.get(world.reference(in.nextInt()),"x");
+                        Field field=ReferenceUnits.field(definition.getClass(),"fh");
+                        field.set(definition,field.getType().getEnumConstants()[in.nextInt()]);
+                    }
+                    case "cargoSlots" -> {
+                        Method used=customType.getDeclaredMethod(ref.apk ? "do":"dI");
+                        used.setAccessible(true);
+                        cargoResults.add((Integer)used.invoke(world.reference(in.nextInt())));
+                    }
+                    case "canLoadCargo", "tryLoadCargo" -> {
+                        Object parent=world.reference(in.nextInt()), child=world.reference(in.nextInt());
+                        String method=op.equals("canLoadCargo") ? (ref.apk ? "c":"d"):(ref.apk ? "d":"e");
+                        boolean result=(Boolean)customType.getMethod(method,ref.unitBase,boolean.class)
+                            .invoke(parent,child,in.nextInt()!=0);
+                        cargoResults.add(result ? 1:0);
+                        includeCargo=true;
+                    }
                     case "loadCargo", "removeCargo" -> {
                         Object parent=world.reference(in.nextInt()), child=world.reference(in.nextInt());
                         String method=op.equals("loadCargo") ? (ref.apk ? "t":"C"):(ref.apk ? "c":"e");

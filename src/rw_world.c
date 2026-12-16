@@ -30,6 +30,8 @@ typedef struct rw_world_entry {
     uint32_t *attachment_cargo;
     uint32_t *attachment_build;
     uint32_t *cargo, cargo_count;
+    rw_transport_rules transport;
+    uint32_t *transport_tags;
     uint32_t transport_parent_id, transport_configured;
     rw_cargo_condition cargo_condition;
     void *cargo_condition_context;
@@ -162,6 +164,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     free(entry->cargo);
     entry->cargo = NULL;
     entry->cargo_count = 0;
+    free(entry->transport_tags);
+    entry->transport_tags = NULL;
     free(entry->listeners);
     entry->listeners = NULL;
 }
@@ -191,6 +195,7 @@ _Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
 _Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
 _Static_assert(sizeof(rw_attachment_state) == 28, "attachment ABI layout");
 _Static_assert(sizeof(rw_death_fall_state) == 24, "death fall ABI layout");
+_Static_assert(sizeof(rw_transport_rules) == 24, "transport rules ABI layout");
 
 uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
 uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
@@ -198,6 +203,7 @@ uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_st
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
 uint32_t rw_death_fall_state_size(void) { return (uint32_t)sizeof(rw_death_fall_state); }
+uint32_t rw_transport_rules_size(void) { return (uint32_t)sizeof(rw_transport_rules); }
 _Static_assert(sizeof(rw_event_state) == 12, "event state ABI layout");
 _Static_assert(sizeof(rw_event_listener) == 20, "event listener ABI layout");
 _Static_assert(sizeof(rw_queued_event) == 36, "queued event ABI layout");
@@ -432,7 +438,7 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     rw_world_entry *e = &world->current.entries[slot];
     *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
                           .paid_build_progress=1, .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
-                          .terrain={.movement_type=RW_MOVE_LAND},
+                          .terrain={.movement_type=RW_MOVE_LAND}, .transport={.slots_needed=1},
                           .previous=-1, .next=-1, .listed=1, .present=1,
                           .object_previous=world->current.object_tail, .object_next=-1};
     if (world->current.object_tail < 0) world->current.object_head = (int32_t)slot;
@@ -804,6 +810,93 @@ int32_t rw_world_get_cargo(const rw_world *w, uint32_t id, uint32_t *count,
     if (capacity < e->cargo_count) return RW_CAPACITY;
     if (e->cargo_count) memcpy(ids,e->cargo,(size_t)e->cargo_count*sizeof(*ids));
     return RW_OK;
+}
+
+int32_t rw_world_set_transport_rules(rw_world *w, uint32_t id, const rw_transport_rules *rules,
+                                     const uint32_t *tags) {
+    const uint32_t flags=RW_TRANSPORT_COUNT_UNITS | RW_TRANSPORT_UNLOADING | RW_TRANSPORT_ALLOW_NEUTRAL |
+        RW_TRANSPORT_BLOCK_AIR_WATER | RW_TRANSPORT_BLOCK_CARRIERS | RW_TRANSPORT_CANNOT_BE_LOADED;
+    if (!w || w->callback_depth || !rules || rules->capacity<0 || (rules->flags & ~flags) ||
+        rules->movement_mask >> RW_MOVE_TYPE_COUNT ||
+        (uint64_t)rules->tag_count + rules->accepted_tag_count > INT32_MAX) return RW_INVALID;
+    uint32_t count=rules->tag_count+rules->accepted_tag_count;
+    if (count && (!tags || SIZE_MAX/count < sizeof(*tags))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    for (uint32_t i=0; i<count; ++i) if (!tags[i]) return RW_INVALID;
+    uint32_t *copy=count ? malloc((size_t)count*sizeof(*tags)) : NULL;
+    if (count && !copy) return RW_ALLOCATION;
+    if (count) memcpy(copy,tags,(size_t)count*sizeof(*tags));
+    rw_world_entry *e=&w->current.entries[slot];
+    free(e->transport_tags);
+    e->transport_tags=copy;
+    e->transport=*rules;
+    return RW_OK;
+}
+
+int32_t rw_world_cargo_slots_used(const rw_world *w, uint32_t id, int32_t *used) {
+    if (!w || !used) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *parent=&w->current.entries[slot];
+    int32_t total=0;
+    if (parent->transport.flags & RW_TRANSPORT_COUNT_UNITS) total=(int32_t)parent->cargo_count;
+    else for (uint32_t i=0; i<parent->cargo_count; ++i) {
+        int32_t member=find_slot(w,parent->cargo[i]);
+        if (member<0) return RW_NOT_FOUND;
+        total=add_java_int(total,w->current.entries[member].transport.slots_needed);
+    }
+    *used=total;
+    return RW_OK;
+}
+
+static int matches_cargo_tags(const rw_world_entry *parent, const rw_world_entry *child) {
+    const rw_transport_rules *rules=&parent->transport;
+    if (!rules->accepted_tag_count) return 1;
+    for (uint32_t i=0; i<rules->accepted_tag_count; ++i)
+        for (uint32_t j=0; j<child->transport.tag_count; ++j)
+            if (parent->transport_tags[rules->tag_count+i]==child->transport_tags[j]) return 1;
+    return 0;
+}
+
+int32_t rw_world_can_load_cargo(const rw_world *w, uint32_t parent_id, uint32_t child_id,
+                                uint32_t allow_other_team, uint32_t *allowed) {
+    if (!w || !allowed || allow_other_team>1) return RW_INVALID;
+    int32_t p=find_slot(w,parent_id), c=find_slot(w,child_id);
+    if (p<0 || c<0) return RW_NOT_FOUND;
+    const rw_world_entry *parent=&w->current.entries[p], *child=&w->current.entries[c];
+    const rw_transport_rules *rules=&parent->transport;
+    if (!rules->capacity || (rules->flags & RW_TRANSPORT_UNLOADING) || !(parent->unit.flags & RW_UNIT_ACTIVE)) {
+        *allowed=0;
+        return RW_OK;
+    }
+    int32_t used;
+    int32_t result=rw_world_cargo_slots_used(w,parent_id,&used);
+    if (result!=RW_OK) return result;
+    int32_t needed=(rules->flags & RW_TRANSPORT_COUNT_UNITS) ? 1 : child->transport.slots_needed;
+    int32_t movement=child->terrain.movement_type;
+    /* 跨队豁免只影响队伍检查，不能绕过类型、占用或既有父关系。 */
+    *allowed=add_java_int(used,needed)<=rules->capacity && p!=c &&
+        (allow_other_team || parent->unit.team==child->unit.team ||
+         ((rules->flags & RW_TRANSPORT_ALLOW_NEUTRAL) && parent->unit.team==-1)) &&
+        matches_cargo_tags(parent,child) &&
+        (!rules->movement_mask || (rules->movement_mask & (1u<<movement))) &&
+        (!(rules->flags & RW_TRANSPORT_BLOCK_CARRIERS) || !child->transport.capacity) &&
+        (!(rules->flags & RW_TRANSPORT_BLOCK_AIR_WATER) || (movement!=RW_MOVE_AIR && movement!=RW_MOVE_WATER)) &&
+        child->footprint.kind!=RW_FOOTPRINT_BUILDING && !(child->transport.flags & RW_TRANSPORT_CANNOT_BE_LOADED) &&
+        !(child->unit.flags & (RW_UNIT_TRANSPORTED | RW_UNIT_ATTACHED));
+    return RW_OK;
+}
+
+int32_t rw_world_try_load_cargo(rw_world *w, uint32_t parent_id, uint32_t child_id,
+                                uint32_t allow_other_team, uint32_t *loaded) {
+    if (!w || w->callback_depth || !loaded) return RW_INVALID;
+    uint32_t allowed;
+    int32_t result=rw_world_can_load_cargo(w,parent_id,child_id,allow_other_team,&allowed);
+    if (result!=RW_OK) return result;
+    if (allowed) result=rw_world_load_cargo_unchecked(w,parent_id,child_id);
+    if (result==RW_OK) *loaded=allowed;
+    return result;
 }
 
 static int32_t resolve_cargo_kill(rw_world *w, rw_world_entry *parent,
@@ -3172,6 +3265,12 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash, entry->cargo_count);
     for (uint32_t i = 0; i < entry->cargo_count; ++i) state_hash_u32(hash, entry->cargo[i]);
     state_hash_u32(hash, entry->transport_parent_id); state_hash_u32(hash, entry->transport_configured);
+    const rw_transport_rules *rules=&entry->transport;
+    state_hash_i32(hash, rules->capacity); state_hash_i32(hash, rules->slots_needed);
+    state_hash_u32(hash, rules->flags); state_hash_u32(hash, rules->movement_mask);
+    state_hash_u32(hash, rules->tag_count); state_hash_u32(hash, rules->accepted_tag_count);
+    for (uint32_t i=0; i<rules->tag_count+rules->accepted_tag_count; ++i)
+        state_hash_u32(hash, entry->transport_tags[i]);
     /* 只记录是否安装条件；具体实现和宿主 context 必须由宿主另外核对。 */
     state_hash_u32(hash, entry->cargo_condition != NULL);
     state_hash_float(hash, entry->height); state_hash_u32(hash, entry->has_fall);

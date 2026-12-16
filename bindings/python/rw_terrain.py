@@ -45,6 +45,7 @@ class TerrainState(C.Structure):
     _fields_ = [("movement_type", C.c_int32), ("ignore_time", C.c_float),
                 ("blocked_time", C.c_float), ("clear_steps", C.c_int32)]
 
+MOVE_NONE, MOVE_LAND, MOVE_BUILDING, MOVE_AIR, MOVE_WATER, MOVE_HOVER, MOVE_OVER_CLIFF, MOVE_OVER_CLIFF_WATER = range(8)
 PATH_LOCKSTEP, PATH_LOW_PRIORITY, PATH_URGENT_REFRESH = 1, 2, 4
 COMMAND_APPEND, COMMAND_MERGE_TAIL, COMMAND_LOOSE = 1, 2, 4
 

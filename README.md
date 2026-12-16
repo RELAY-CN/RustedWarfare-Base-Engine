@@ -21,14 +21,14 @@
 - 基础死亡生命周期：致死受击、强制死亡、活列表与残骸列表、死亡时间、基础队伍计数、空间移除和编队清理；分配失败整体回滚。支持自定义类型抑制生命耗尽死亡，强制死亡仍有效。基础建筑死亡自动通知地图，未建成建筑直接移除。
 - 挂载支持双向槽位、解绑碰撞恢复、保活子单位、逆序嵌套死亡清理、位置和旋转更新、强制或空目标继承。宿主创建的子单位可按槽逆序批量挂载，按槽继承建造进度并更新队伍登记。原版普通移除保留生命及空间桶引用。已接入延迟事件队列、能量增量和无载荷消息。类型自动创建、完整目标资格与具体类型模拟副作用仍待接入。
 - 攻击目标与炮塔引用：世界持有稳定对象引用，死亡清除主攻击目标和实际炮塔目标；额外数组尾槽保留引用并参与对象回收。索敌与武器更新仍待实现。
-- 运输与货舱可独立保存运输父和有序成员，支持直接装入、移出、父子事件、按序补槽和解绑。死亡或普通移除时按原版顺序清舱并重定位货物，支持动态清舱条件、跨帧坠落、液体沉没和落地后的残骸保留或移除。容量资格、中立换队、卸载寻位和具体类型效果仍待实现。
+- 运输与货舱可独立保存运输父和有序成员。自定义载具能按容量、占格、队伍、标签和移动类型等条件检查装载资格，通过后装入并通知父子双方。另支持直接装入、移出、按序补槽和解绑。死亡或普通移除时按原版顺序清舱并重定位货物，支持动态清舱条件、跨帧坠落、液体沉没和落地后的残骸保留或移除。中立自动换队、卸载寻位和具体类型效果仍待实现。
 - 数值接口无堆分配。世界管理单位和路径的生命周期；普通航点跟随使用预分配缓冲，触发寻路时按需分配。
 
 建筑变更通知、局部净空和帧末延期刷新已接入世界。路径请求可在提交时刷新代价并同步求解，按原版锁步或回放时限交付。`rw_world_state_hash` 对当前已提交的世界状态计算版本化 64 位哈希，包括保留对象、空间桶、地图、订单、事件和路径任务；动态回调的逻辑和外部状态仍需宿主另行校验。
 
-`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。旧 v1/v2 记录及使用哈希版本 1 的 v3 记录需用原命令流重新录制。
+`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。**世界哈希已升级到版本 3**，旧 v1/v2 记录及使用哈希版本 1 或 2 的 v3 记录需用原命令流重新录制。
 
-默认录制 `compare_world.py` 的移动、碰撞、地图、寻路和编队命令。录制 `compare_lifecycle.py` 生成的 `input.txt` 时加 `--lifecycle`，覆盖挂载、建造进度、受击、事件、清舱和死亡等操作。两种命令各自录制，重放自动识别。完整存档和联网锁步仍待接入。
+默认录制 `compare_world.py` 的移动、碰撞、地图、寻路和编队命令。录制 `compare_lifecycle.py` 生成的 `input.txt` 时加 `--lifecycle`，覆盖挂载、建造进度、受击、事件、装载资格与占格、装入移出、清舱和死亡等操作。两种命令各自录制，重放自动识别。完整存档和联网锁步仍待接入。
 
 ```sh
 python tools/replay_world.py record --library build/rw_engine.dll --input .local/world-commands.txt --output .local/world-replay.json
@@ -86,7 +86,7 @@ java --enable-native-access=ALL-UNNAMED -cp build/examples Collision build/rw_en
 
 Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，使用 [Rust ABI 声明](bindings/rust/rw_engine.rs)。Python 用标准库 `ctypes`，Java 用标准 FFM，不需要 JNI/JNA 或第三方运行时包。
 
-同一脚本也运行三个 `world` 示例，创建 C 世界、加入两个单位、推进 120 步并读取位置、推开量、候选数、计时状态和世界哈希。三种语言均输出 `hash 2 6aed8e3f0320c393`。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
+同一脚本也运行三个 `world` 示例，创建 C 世界、加入两个单位、推进 120 步并读取位置、推开量、候选数、计时状态和世界哈希。三种语言均输出 `hash 3 55fd8bfc7c0a6fb6`。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
 
 三个世界示例都支持 `--route`。碰撞模拟后，在同一世界添加一个阻挡格，给第一个单位提交锁步路径，并读取单位接收到的四个绕行航点。随后开启 C 航点驾驶，再推进 120 帧，输出实际坐标和剩余航点数。最后通过 `rw_world_queue_move` 连续提交两个目的地，由世界自动寻路并切换命令，输出实际坐标和剩余订单数。单独运行 Python 示例可用 `python examples/python/world.py build/rw_engine.dll --route`。
 
@@ -94,7 +94,7 @@ Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，�
 
 三个 `health` 示例分别通过独立状态与世界持有的状态连续执行受击、修复和致死请求，比较同一 C 库返回的生命值、护盾、来源、计时与剩余伤害位模式。参见 [Python](examples/python/health.py)、[Java](examples/java/Health.java)、[Rust](examples/rust/health.rs) 和 [生命值接口](docs/combat.md)。基础 health 接口只报告死亡请求。
 
-三个 `lifecycle` 示例通过 `rw_world_damage` 执行致死受击，读取残骸、死亡时间、队伍注销状态及炮塔目标清理结果，再移除残骸；另断言建筑地图更新、挂载空间变换与目标计时、货舱补槽保序、清舱后的运输引用和类型死亡抑制、父子强制死亡、普通移除保留生命。参见 [Python](examples/python/lifecycle.py)、[Java](examples/java/Lifecycle.java)、[Rust](examples/rust/lifecycle.rs)。脚本共执行 15 个示例。接口约束见[生命周期接口](docs/combat.md)，对应原版差分及真实 HPS 采样见[验证记录](docs/validation.md)。
+三个 `lifecycle` 示例通过 `rw_world_damage` 执行致死受击，读取残骸、死亡时间、队伍注销状态及炮塔目标清理结果，再移除残骸。示例还检查建筑地图更新、挂载空间变换与目标计时、标签与移动类型筛选、装入占格、重复装入拒绝、补槽保序、清舱后的运输引用和类型死亡抑制、父子强制死亡、普通移除保留生命。参见 [Python](examples/python/lifecycle.py)、[Java](examples/java/Lifecycle.java)、[Rust](examples/rust/lifecycle.rs)。脚本共执行 15 个示例。接口约束见[生命周期接口](docs/combat.md)，对应原版差分及真实 HPS 采样见[验证记录](docs/validation.md)。
 
 ## C 调用
 

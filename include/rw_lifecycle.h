@@ -105,6 +105,33 @@ RW_API int32_t rw_world_get_transport_parent(const rw_world *world, uint32_t id,
 RW_API int32_t rw_world_set_cargo(rw_world *world, uint32_t id, const uint32_t *ids, uint32_t count);
 RW_API int32_t rw_world_get_cargo(const rw_world *world, uint32_t id, uint32_t *count,
     uint32_t *ids, uint32_t capacity);
+/* 宿主传入已解析的自定义运输规则；卸载状态改变时重新装入。 */
+enum rw_transport_flags {
+    RW_TRANSPORT_COUNT_UNITS = 1u << 0, /* 每个成员固定一格。 */
+    RW_TRANSPORT_UNLOADING = 1u << 1,
+    RW_TRANSPORT_ALLOW_NEUTRAL = 1u << 2, /* 仅中立载具（team=-1）可跨队。 */
+    RW_TRANSPORT_BLOCK_AIR_WATER = 1u << 3,
+    RW_TRANSPORT_BLOCK_CARRIERS = 1u << 4,
+    RW_TRANSPORT_CANNOT_BE_LOADED = 1u << 5 /* 候选自身的特殊禁运状态。 */
+};
+typedef struct rw_transport_rules {
+    int32_t capacity, slots_needed;
+    uint32_t flags, movement_mask; /* 1u << RW_MOVE_*；0 表示不限。 */
+    uint32_t tag_count, accepted_tag_count;
+} rw_transport_rules;
+RW_API uint32_t rw_transport_rules_size(void);
+/** 复制规则及连续的非零标签 ID，先自身标签，再接收标签（非空时须至少命中一个）。
+ * 容量不得为负。未设置时容量为 0、自身占 1 格，其余为零。 */
+RW_API int32_t rw_world_set_transport_rules(rw_world *world, uint32_t id,
+    const rw_transport_rules *rules, const uint32_t *tags);
+/** 按舱序计算占用，保留重复成员和 Java int 加法回绕。失败不写输出。 */
+RW_API int32_t rw_world_cargo_slots_used(const rw_world *world, uint32_t id, int32_t *used);
+/** 只读资格检查。allow_other_team 仅取 0/1；业务拒绝返回 RW_OK 和 0，错误不写输出。 */
+RW_API int32_t rw_world_can_load_cargo(const rw_world *world, uint32_t parent_id,
+    uint32_t child_id, uint32_t allow_other_team, uint32_t *allowed);
+/** 资格通过才执行直接装入事务（不自动换队）。拒绝返回 RW_OK 和 0，错误不写输出。 */
+RW_API int32_t rw_world_try_load_cargo(rw_world *world, uint32_t parent_id,
+    uint32_t child_id, uint32_t allow_other_team, uint32_t *loaded);
 /* 直接装入两个保留对象：覆盖子运输父、按序追加成员、依次派发父子事件。
  * 不检查资格和容量，不去重或清理旧载具。适用于无需中立换队的类型。 */
 RW_API int32_t rw_world_load_cargo_unchecked(rw_world *world, uint32_t parent_id, uint32_t child_id);

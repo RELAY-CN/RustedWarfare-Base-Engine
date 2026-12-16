@@ -701,6 +701,97 @@ static int cargo_transfer(void) {
     return 0;
 }
 
+static int cargo_load(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={4,64,64,20,20,123,0};
+    CHECK(24 == rw_transport_rules_size());
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=4; ++id) {
+        rw_unit_state u=world_unit(id);
+        u.team=id==3 ? 2 : id==4 ? -1 : 1;
+        rw_health_state h={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&h));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    uint32_t ok=99,parent=99;
+    int32_t used=99;
+    CHECK(RW_INVALID == rw_world_try_load_cargo(w,1,2,2,&ok) && ok==99);
+    CHECK(RW_NOT_FOUND == rw_world_can_load_cargo(w,1,9,0,&ok) && ok==99);
+    CHECK(RW_INVALID == rw_world_try_load_cargo(w,1,2,0,NULL));
+    CHECK(RW_NOT_FOUND == rw_world_cargo_slots_used(w,9,&used) && used==99);
+    CHECK(RW_OK == rw_world_try_load_cargo(w,1,2,0,&ok) && !ok);
+    rw_transport_rules carrier={.capacity=3,.slots_needed=1,.tag_count=1,.accepted_tag_count=2,
+        .movement_mask=1u<<RW_MOVE_LAND,.flags=RW_TRANSPORT_BLOCK_CARRIERS};
+    rw_transport_rules child={.slots_needed=2,.tag_count=2};
+    uint32_t tags[]={2,5,71};
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,tags));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,2,0,&ok) && !ok);
+    /* 父的自身标签、子的接收标签都不能让候选通过。 */
+    CHECK(RW_OK == rw_world_set_transport_rules(w,2,
+        &(rw_transport_rules){.slots_needed=2,.tag_count=1,.accepted_tag_count=1},(uint32_t[]){2,5}));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,2,0,&ok) && !ok);
+    CHECK(RW_OK == rw_world_set_transport_rules(w,2,&child,(uint32_t[]){2,71}));
+    tags[2]=0;
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,&carrier,tags));
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,&(rw_transport_rules){.capacity=-1},NULL));
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,&(rw_transport_rules){.flags=64},NULL));
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,&(rw_transport_rules){.movement_mask=256},NULL));
+    CHECK(RW_INVALID == rw_world_set_transport_rules(w,1,
+        &(rw_transport_rules){.tag_count=UINT32_MAX,.accepted_tag_count=1},tags));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,2,0,&ok) && ok);
+    CHECK(RW_NOT_FOUND == rw_world_get_transport_parent(w,2,&parent) && parent==99);
+    CHECK(RW_OK == rw_world_set_build_progress(w,1,.99f));
+    CHECK(RW_OK == rw_world_try_load_cargo(w,1,2,0,&ok) && !ok);
+    CHECK(RW_OK == rw_world_set_build_progress(w,1,1));
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,.25f));
+    CHECK(RW_OK == rw_world_try_load_cargo(w,1,2,0,&ok) && ok);
+    CHECK(RW_OK == rw_world_get_transport_parent(w,2,&parent) && parent==1);
+    CHECK(RW_OK == rw_world_cargo_slots_used(w,1,&used) && used==2);
+    carrier.tag_count=carrier.accepted_tag_count=0;
+    carrier.movement_mask=0;
+    carrier.flags=RW_TRANSPORT_ALLOW_NEUTRAL;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_OK == rw_world_set_transport_rules(w,4,&carrier,NULL));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,1,0,&ok) && !ok);
+    CHECK(RW_OK == rw_world_can_load_cargo(w,4,2,0,&ok) && !ok);
+    CHECK(RW_OK == rw_world_can_load_cargo(w,4,3,0,&ok) && ok);
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,3,0,&ok) && !ok);
+    CHECK(RW_OK == rw_world_try_load_cargo(w,1,3,1,&ok) && ok);
+    CHECK(RW_OK == rw_world_cargo_slots_used(w,1,&used) && used==3);
+    CHECK(RW_OK == rw_world_try_load_cargo(w,1,4,1,&ok) && !ok);
+    carrier.flags=RW_TRANSPORT_COUNT_UNITS;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_OK == rw_world_cargo_slots_used(w,1,&used) && used==2);
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && ok);
+    carrier.flags|=RW_TRANSPORT_BLOCK_CARRIERS;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && !ok);
+    carrier.flags=RW_TRANSPORT_COUNT_UNITS|RW_TRANSPORT_UNLOADING;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && !ok);
+    /* 快照允许重复。原版每次查询重读成员消耗，带符号 int 加法会回绕。 */
+    carrier.flags=RW_TRANSPORT_BLOCK_AIR_WATER;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,1,&carrier,NULL));
+    CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2,2},2));
+    child=(rw_transport_rules){.slots_needed=INT32_MAX};
+    CHECK(RW_OK == rw_world_set_transport_rules(w,2,&child,NULL));
+    CHECK(RW_OK == rw_world_cargo_slots_used(w,1,&used) && used==-2);
+    CHECK(RW_OK == rw_world_set_terrain_state(w,4,&(rw_terrain_state){.movement_type=RW_MOVE_WATER}));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && !ok);
+    CHECK(RW_OK == rw_world_set_terrain_state(w,4,&(rw_terrain_state){.movement_type=RW_MOVE_HOVER}));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && ok);
+    carrier.flags|=RW_TRANSPORT_CANNOT_BE_LOADED;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,4,&carrier,NULL));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && !ok);
+    carrier.flags&=~(uint32_t)RW_TRANSPORT_CANNOT_BE_LOADED;
+    CHECK(RW_OK == rw_world_set_transport_rules(w,4,&carrier,NULL));
+    CHECK(RW_OK == rw_world_can_load_cargo(w,1,4,1,&ok) && ok);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_cargo(void) {
     rw_world_config cfg={6,64,64,20,20,123,0};
     rw_world *w=NULL;
@@ -1000,6 +1091,8 @@ typedef struct cargo_reentry_probe {
     uint32_t child_id;
     int32_t nested_result;
     int32_t group_result;
+    int32_t rules_result, load_result;
+    uint32_t loaded;
     int16_t groups[4];
 } cargo_reentry_probe;
 
@@ -1012,6 +1105,8 @@ static int32_t cargo_condition_reentrant(void *context, const rw_object_state *p
     probe->group_result=rw_world_get_groups(probe->world,RW_MOVE_LAND,probe->groups,4);
     int32_t kill_result=rw_world_kill(probe->world,probe->child_id);
     int32_t cargo_result=rw_world_set_cargo(probe->world,parent->unit.id,NULL,0);
+    probe->rules_result=rw_world_set_transport_rules(probe->world,parent->unit.id,&(rw_transport_rules){0},NULL);
+    probe->load_result=rw_world_try_load_cargo(probe->world,parent->unit.id,probe->child_id,0,&probe->loaded);
     probe->nested_result=kill_result != RW_INVALID ? kill_result:cargo_result;
     return probe->nested_result;
 }
@@ -1138,7 +1233,7 @@ static int dynamic_cargo_condition(void) {
         CHECK(RW_OK == rw_world_set_cargo(w,1,(uint32_t[]){2},1));
         CHECK(RW_OK == rw_world_set_transport_parent(w,2,1));
         cargo_reentry_probe probe={.base={.result=0},.world=w,.child_id=2,.nested_result=RW_OK,
-                                   .group_result=RW_OK};
+                                   .group_result=RW_OK,.loaded=99};
         rw_path_request request={.start={0,0},.end={1,1},.movement_type=RW_MOVE_LAND};
         CHECK(RW_OK == rw_world_queue_path(w,&request,RW_PATH_LOCKSTEP,&probe.job));
         rw_path_timing before_timing, after_timing;
@@ -1154,6 +1249,7 @@ static int dynamic_cargo_condition(void) {
         CHECK(RW_INVALID == rw_world_kill(w,1));
         CHECK(probe.base.calls==1 && probe.base.parent_id==1 && probe.group_result==RW_INVALID &&
               probe.nested_result==RW_INVALID);
+        CHECK(probe.rules_result==RW_INVALID && probe.load_result==RW_INVALID && probe.loaded==99);
         for (uint32_t id=1; id<=2; ++id)
             CHECK(RW_OK == rw_world_get_object(w,id,&after) && !memcmp(&before[id-1],&after,sizeof(after)));
         uint32_t count, cargo;
@@ -1690,7 +1786,7 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !attachment_transport());
-    CHECK(!cargo_transfer() && !attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
+    CHECK(!cargo_transfer() && !cargo_load() && !attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;
     rw_damage_result r={.remaining=99,.death_requested=7},old=r;

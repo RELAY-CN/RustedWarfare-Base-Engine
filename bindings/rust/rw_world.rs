@@ -15,7 +15,14 @@ pub const MOVING: u32 = 1 << 8;
 pub const ATTACHED: u32 = 1 << 9;
 pub const ACTIVE: u32 = 1 << 10;
 pub const REFRESH_POSITION: u32 = 1 << 11;
+pub const MOVE_NONE: i32 = 0;
 pub const MOVE_LAND: i32 = 1;
+pub const MOVE_BUILDING: i32 = 2;
+pub const MOVE_AIR: i32 = 3;
+pub const MOVE_WATER: i32 = 4;
+pub const MOVE_HOVER: i32 = 5;
+pub const MOVE_OVER_CLIFF: i32 = 6;
+pub const MOVE_OVER_CLIFF_WATER: i32 = 7;
 pub const PATH_LOCKSTEP: u32 = 1;
 pub const COMMAND_APPEND: u32 = 1;
 pub const COMMAND_MERGE_TAIL: u32 = 2;
@@ -53,6 +60,12 @@ pub struct MoveStatus {
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct TileCost { pub terrain: i8, pub building: i8, pub object: i8, pub clearance: i8 }
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TerrainState {
+    pub movement_type: i32, pub ignore_time: f32, pub blocked_time: f32, pub clear_steps: i32,
+}
 
 /// 建筑的世界坐标锚点，以及移动与放置使用的相对格点范围。
 #[repr(C)]
@@ -119,6 +132,8 @@ unsafe extern "C" {
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
     pub fn rw_world_get_cost_layer(world: *const c_void, kind: i32, cells: *mut TileCost, count: u32) -> i32;
+    pub fn rw_world_set_terrain_state(world: *mut c_void, id: u32, state: *const TerrainState) -> i32;
+    pub fn rw_world_get_terrain_state(world: *const c_void, id: u32, state: *mut TerrainState) -> i32;
     pub fn rw_world_set_footprint(world: *mut c_void, id: u32, footprint: *const Footprint) -> i32;
     pub fn rw_world_rebuild_buildings(world: *mut c_void) -> i32;
     pub fn rw_world_queue_unit_path(world: *mut c_void, id: u32, target: Vec2, options: *const UnitPathOptions) -> i32;

@@ -14,7 +14,10 @@ from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_r
 from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2, Motion
 from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, load
-from rw_terrain import Footprint, TileRect, TileCost, MapTile, MoveOrder, load as load_terrain
+from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_NEUTRAL, TRANSPORT_COUNT_UNITS,
+                          TRANSPORT_BLOCK_AIR_WATER, TRANSPORT_BLOCK_CARRIERS, TRANSPORT_UNLOADING)
+from rw_terrain import (Footprint, TileRect, TileCost, MapTile, MoveOrder, TerrainState, MOVE_AIR,
+                        MOVE_LAND, MOVE_WATER, load as load_terrain)
 from rw_world import UnitState, WorldConfig
 
 
@@ -245,6 +248,81 @@ def cargo_transfer_cases(seed, scenes):
                   f"loadCargo 1 {a}", "dump", "process", "dump", f"removeCargo 1 {a}", "dump",
                   f"loadCargo {c} {b}", "dump", f"removeCargo 1 {b}", "dump", f"removeCargo {c} {b}", "dump",
                   f"transport {c} 1", f"removeCargo 1 {c}", "dump", "process", "dump"]
+    return lines
+
+
+def cargo_load_cases(seed, scenes):
+    """用相同候选逐项切换限制，记录原版查询、尝试、占格和成对事件。"""
+    rng = random.Random(seed)
+    lines = []
+
+    def rules(identity, capacity=0, slots=1, flags=0, mask=0, tags=(), accepted=()):
+        state = TransportRules(capacity, slots, flags, mask, len(tags), len(accepted))
+        return f"transportRules {identity} " + hexwords(words(state) + list(tags) + list(accepted))
+
+    def attempt(child, cross=0):
+        lines.extend([f"canLoadCargo 1 {child} {cross}", "cargoSlots 1", "dump",
+                      f"tryLoadCargo 1 {child} {cross}", "cargoSlots 1", "dump"])
+
+    for scene in range(scenes):
+        lines.append("new " + hexwords(words(WorldConfig(5, 64, 64, 20, 20, scene, 0))))
+        team = -1 if scene % 3 == 0 else 1
+        for identity in range(1, 6):
+            building = identity == 5
+            unit = UnitState(id=identity, team=2 if identity == 3 else team,
+                             flags=1034 if building else 1035, radius=8, mass=100)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = 100 + identity * 20, 100, 1
+            health = HealthState(health=100, max_health=100, build_progress=.5 if identity == 2 else 1,
+                                 last_damage_ms=-9999)
+            payload = hexwords(words(unit) + words(health))
+            if building:
+                lines += ["add " + payload + " 4 0", "footprint 5 00000000 00000000 0 0 0 0 0 0 0 0"]
+            else:
+                listeners = [EventListener(kind, 1, 0, 0, rng.choice([1, 2, -3, .25])) for kind in (6, 7, 4, 5)]
+                lines += ["custom " + payload + " 3 0", f"events {identity} " +
+                          hexwords(words(EventState(identity, 0, 4)) + [v for item in listeners for v in words(item)])]
+            lines.append(f"transport {identity} 0")
+        movement = scene % 8
+        tag = rng.randrange(100, 10000)
+        lines += [rules(1), rules(2, slots=2, tags=(3, tag)), rules(3), rules(4, capacity=1),
+                  f"movement 2 {movement}"]
+        attempt(2)
+        lines.append(rules(1, 3, flags=TRANSPORT_UNLOADING))
+        attempt(2)
+        lines += [rules(1, 3), "buildProgress 1 3f7fffff"]
+        attempt(2)
+        lines.append("buildProgress 1 3f800000")
+        attempt(1)
+        attempt(5)
+        attempt(3)
+        lines.append(rules(1, 3, flags=TRANSPORT_ALLOW_NEUTRAL))
+        attempt(3)
+        if team == -1:
+            lines.append("removeCargo 1 3")
+        attempt(3, 1)
+        lines += ["removeCargo 1 3", rules(1, 3, flags=TRANSPORT_BLOCK_CARRIERS)]
+        attempt(4)
+        lines += [rules(1, 3), "attachments 4 1 1 1", f"attach 4 2 0 {scene}"]
+        attempt(2)
+        lines += [f"detach 2 {scene}", rules(1, 3, accepted=(1, 2))]
+        attempt(2)
+        lines.append(rules(1, 3, mask=1 << ((movement + 1) % 8), accepted=(tag, 4)))
+        attempt(2)
+        lines.append(rules(1, 3, flags=TRANSPORT_BLOCK_AIR_WATER))
+        attempt(2)
+        if movement not in (MOVE_AIR, MOVE_WATER):
+            lines.append("removeCargo 1 2")
+        lines.append(rules(1, 3, mask=(1 << movement) | (1 << MOVE_LAND), accepted=(4, tag)))
+        attempt(2)
+        lines.append(rules(1, 5))
+        attempt(2)
+        lines += ["removeCargo 1 2", "cargo 1 2 3 3", rules(1, 3)]
+        attempt(2)
+        lines.append(rules(1, 3, flags=TRANSPORT_COUNT_UNITS))
+        attempt(2)
+        lines += ["removeCargo 1 2", rules(1, 3), rules(3, slots=(0, -1, 2147483647)[scene % 3])]
+        attempt(4)
+        lines += ["process", "cargoSlots 1", "dump"]
     return lines
 
 
@@ -569,6 +647,7 @@ _ARG_COUNTS = {
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
     "loadCargo": 2, "removeCargo": 2,
+    "canLoadCargo": 3, "tryLoadCargo": 3, "movement": 2, "cargoSlots": 1,
     "pose": 6, "updateAttachments": 3, "emit": 3, "process": 0, "attach": 4,
     "detach": 2, "footprint": 11, "buildings": 1, "move": 3, "kill": 2,
     "check": 2, "erase": 2, "damage": 4, "remove": 2, "dump": 0,
@@ -584,6 +663,13 @@ _ARRAY_ARGS = {
 
 def check_command_size(op, tokens, line_number):
     required = _ARG_COUNTS.get(op)
+    if op == "transportRules" and len(tokens) >= 7:
+        try:
+            own, accepted = (int(value, 16) for value in tokens[5:7])
+        except ValueError as error:
+            raise ValueError(f"Invalid transportRules count at input {line_number}") from error
+        if own >= 0 and accepted >= 0:
+            required = 7 + own + accepted
     if op in _ARRAY_ARGS:
         header, width = _ARRAY_ARGS[op]
         if len(tokens) >= header:
@@ -597,10 +683,22 @@ def check_command_size(op, tokens, line_number):
         raise ValueError(f"Invalid command or argument count for {op} at input {line_number}")
 
 
+def uint32_args(tokens, line_number):
+    # ctypes 会把超范围 ID 和标志截断，可能对另一个对象执行合法装载。
+    try:
+        values = list(map(int, tokens))
+    except ValueError as error:
+        raise ValueError(f"Invalid integer at input {line_number}") from error
+    if any(not 0 <= value <= 0xffffffff for value in values):
+        raise ValueError(f"Argument outside uint32 at input {line_number}")
+    return values
+
+
 def run_commands(lib, terrain, lines, *, on_state=None):
     """差分与离线回放共用同一条命令流，按实际执行顺序标记快照来源。"""
     world = C.c_void_p()
     expected, origins, created, teams = [], [], [], set()
+    cargo_results = []
     include_targets = False
     include_attachments = False
     include_events = False
@@ -622,6 +720,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 config = decode(tokens, WorldConfig)
                 status = lib.rw_world_create(C.byref(config), C.byref(world))
                 created, teams = [], set()
+                cargo_results.clear()
                 include_targets = False
                 include_attachments = False
                 include_events = False
@@ -680,7 +779,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 status = lib.rw_world_set_target_timer(world, int(tokens[0]), timer)
                 include_target_timers = True
             elif op in ("attachmentCargo", "cargo", "attachmentBuild", "attachCreated"):
-                identity, count, *values = map(int, tokens)
+                identity, count, *values = uint32_args(tokens, index + 1)
                 method = {"attachmentCargo": lib.rw_world_set_attachment_cargo, "cargo": lib.rw_world_set_cargo,
                           "attachmentBuild": lib.rw_world_set_attachment_build,
                           "attachCreated": lib.rw_world_attach_created}[op]
@@ -693,14 +792,39 @@ def run_commands(lib, terrain, lines, *, on_state=None):
             elif op == "buildProgress":
                 status = lib.rw_world_set_build_progress(world, int(tokens[0]), decode(tokens[1:], C.c_float))
             elif op == "transport":
-                status = lib.rw_world_set_transport_parent(world, *map(int, tokens))
+                status = lib.rw_world_set_transport_parent(world, *uint32_args(tokens, index + 1))
                 include_transport = True
+            elif op == "transportRules":
+                identity, = uint32_args(tokens[:1], index + 1)
+                try:
+                    rules = decode(tokens[1:7], TransportRules)
+                    tags = decode(tokens[7:], C.c_uint32 * (len(tokens) - 7))
+                except (ValueError, struct.error) as error:
+                    raise ValueError(f"Invalid transportRules word at input {index + 1}") from error
+                status = set_transport_rules(lib, world, identity, rules, tags)
+            elif op == "movement":
+                identity, movement = uint32_args(tokens, index + 1)
+                state = TerrainState()
+                status = terrain.rw_world_get_terrain_state(world, identity, C.byref(state))
+                if not status:
+                    state.movement_type = movement
+                    status = terrain.rw_world_set_terrain_state(world, identity, C.byref(state))
+            elif op == "cargoSlots":
+                used = C.c_int32()
+                status = lib.rw_world_cargo_slots_used(world, *uint32_args(tokens, index + 1), C.byref(used))
+                cargo_results.append(used.value)
+            elif op in ("canLoadCargo", "tryLoadCargo"):
+                method = lib.rw_world_can_load_cargo if op == "canLoadCargo" else lib.rw_world_try_load_cargo
+                result = C.c_uint32()
+                status = method(world, *uint32_args(tokens, index + 1), C.byref(result))
+                cargo_results.append(result.value)
+                include_cargo = True
             elif op in ("loadCargo", "removeCargo"):
                 method = lib.rw_world_load_cargo_unchecked if op == "loadCargo" else lib.rw_world_remove_cargo
-                status = method(world, *map(int, tokens))
+                status = method(world, *uint32_args(tokens, index + 1))
                 include_cargo = True
             elif op == "clearCargo":
-                status = lib.rw_world_clear_cargo(world, *map(int, tokens))
+                status = lib.rw_world_clear_cargo(world, *uint32_args(tokens, index + 1))
             elif op == "pose":
                 identity = int(tokens[0])
                 raw = [int(value, 16) for value in tokens[1:]]
@@ -785,6 +909,9 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                     expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build))
+                    if cargo_results:
+                        expected[-1] += " " + hexwords(cargo_results)
+                        cargo_results.clear()
                     origins.append({"input_line": index + 1, "step": len(expected)})
             else:
                 raise ValueError(f"Unknown operation: {op}")
@@ -816,6 +943,8 @@ def run(args, output, report):
         lines = cargo_death_cases(args.seed, args.scenes)
     elif args.cargo_transfer:
         lines = cargo_transfer_cases(args.seed, args.scenes)
+    elif args.cargo_load:
+        lines = cargo_load_cases(args.seed, args.scenes)
     elif args.attachment_cargo:
         lines = cargo_cases(args.seed, args.scenes)
     elif args.attachment_build:
@@ -873,13 +1002,14 @@ def main():
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
+    parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
     parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
     parser.add_argument("--death-fall", action="store_true", help="Compare real custom updates, fall motion, landing cargo and liquid sinking")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
-            args.health_death, args.death_fall, args.cargo_transfer)) > 1:
+            args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -894,6 +1024,7 @@ def main():
               "attachment_build": args.attachment_build,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
+              "cargo_load": args.cargo_load,
               "health_death": args.health_death,
               "death_fall": args.death_fall,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}

@@ -18,6 +18,12 @@ pub const TRANSPORT_UNLOADED_OR_REMOVED: u32 = 4;
 pub const LEFT_TRANSPORT: u32 = 5;
 pub const TRANSPORTING_NEW_UNIT: u32 = 6;
 pub const ENTERED_TRANSPORT: u32 = 7;
+pub const TRANSPORT_COUNT_UNITS: u32 = 1;
+pub const TRANSPORT_UNLOADING: u32 = 2;
+pub const TRANSPORT_ALLOW_NEUTRAL: u32 = 4;
+pub const TRANSPORT_BLOCK_AIR_WATER: u32 = 8;
+pub const TRANSPORT_BLOCK_CARRIERS: u32 = 16;
+pub const TRANSPORT_CANNOT_BE_LOADED: u32 = 32;
 pub const ADD_ENERGY: u32 = 1;
 pub const MESSAGE_NONE: u32 = 0;
 pub const MESSAGE_SELF: u32 = 1;
@@ -77,6 +83,14 @@ pub struct DeathFallState {
     pub keep_wreck: u32, pub landed: u32, pub finished: u32,
 }
 
+/// 已解析的运输规则，标签缓冲区依次存放自身和接收标签。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TransportRules {
+    pub capacity: i32, pub slots_needed: i32, pub flags: u32, pub movement_mask: u32,
+    pub tag_count: u32, pub accepted_tag_count: u32,
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct EventListener {
@@ -129,6 +143,15 @@ unsafe extern "C" {
     /// 复制有序货舱快照；不改变运输引用，不执行装卸动作。
     pub fn rw_world_set_cargo(world: *mut c_void, id: u32, ids: *const u32, count: u32) -> i32;
     pub fn rw_world_get_cargo(world: *const c_void, id: u32, count: *mut u32, ids: *mut u32, capacity: u32) -> i32;
+    pub fn rw_transport_rules_size() -> u32;
+    pub fn rw_world_set_transport_rules(world: *mut c_void, id: u32, rules: *const TransportRules,
+        tags: *const u32) -> i32;
+    pub fn rw_world_cargo_slots_used(world: *const c_void, id: u32, used: *mut i32) -> i32;
+    /// 查询与尝试均以输出 0 表示资格不符，错误时保留输出。
+    pub fn rw_world_can_load_cargo(world: *const c_void, parent_id: u32, child_id: u32,
+        allow_other_team: u32, allowed: *mut u32) -> i32;
+    pub fn rw_world_try_load_cargo(world: *mut c_void, parent_id: u32, child_id: u32,
+        allow_other_team: u32, loaded: *mut u32) -> i32;
     /// 直接装入并通知双方，跳过容量、资格判断和中立换队。
     pub fn rw_world_load_cargo_unchecked(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
     /// 运输父匹配时移出并通知双方，保持原位置和订单。

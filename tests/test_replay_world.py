@@ -98,6 +98,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("origins", [{"input_line": 1, "step": 2}], "origins"),
                  ("abi_version", 99, "ABI 版本"), ("abi_version", True, "ABI 版本"),
                  ("state_hash_version", 1, "状态哈希版本"),
+                 ("state_hash_version", 2, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
@@ -169,9 +170,9 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertEqual([], mismatches)
 
     def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
-        from compare_lifecycle import build_cases, cargo_transfer_cases, event_cases, run_c
+        from compare_lifecycle import build_cases, cargo_load_cases, cargo_transfer_cases, event_cases, run_c
         library = self._library()
-        lines = build_cases(115, 2) + event_cases(115, 1) + cargo_transfer_cases(115, 1)
+        lines = build_cases(115, 2) + event_cases(115, 1) + cargo_transfer_cases(115, 1) + cargo_load_cases(115, 2)
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"
@@ -187,6 +188,10 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertEqual([(i, 0) for i in range(1, len(lines) + 1)],
                          [(c["input_line"], c["substep"]) for c in checks])
         index = lines.index("attachCreated 1 3 2 0 3")
+        self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
+        index = lines.index("tryLoadCargo 1 2 0")
+        self.assertEqual(checks[index-1]["hash"], checks[index]["hash"])
+        index = lines.index("tryLoadCargo 1 3 1")
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
 
     def test_lifecycle_hash_reports_transient_paid_change_without_dump(self):
@@ -229,7 +234,14 @@ class ReplayWorldTest(unittest.TestCase):
             output = Path(directory) / "record.json"
             for invalid in ("form 0 2 1", "paidBuild 1 3f800000 00000000", "kill 1",
                             "emit 1 3", "dump extra", "transforms 1 2 00000000", "tiles 1 0",
-                            "events", "tiles", "attachmentBuild 1", "targets 1 2 3", "layers -1"):
+                            "events", "tiles", "attachmentBuild 1", "targets 1 2 3", "layers -1",
+                            "transportRules 1 1 1 0 0 1 1 a", "transportRules 1 1 1 0 0 -1 1",
+                            "transportRules 1 1 1 0 0 1 0 100000000", "transportRules 1 1 -1 0 0 0 0",
+                            "tryLoadCargo 1 2", "canLoadCargo 1 2 1 0", "cargoSlots",
+                            "transportRules 4294967297 1 1 0 0 0 0", "movement 1 4294967297",
+                            "canLoadCargo 1 1 4294967296", "tryLoadCargo 1 -4294967295 0",
+                            "cargoSlots 4294967297", "loadCargo 1 4294967297", "removeCargo 4294967297 1",
+                            "transport 1 4294967296", "clearCargo 1 4294967297", "cargo 1 1 4294967297"):
                 with self.subTest(invalid=invalid):
                     commands.write_text("\n".join(lines[:3] + [invalid]), encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "input 4"):

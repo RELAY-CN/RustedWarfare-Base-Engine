@@ -163,6 +163,35 @@
 
 两种操作都要求双方为保留对象，缺失返回 `RW_NOT_FOUND`。货舱、引用和事件一起提交，分配失败时一起回滚。当前适用于无中立换队策略的类型，卸载寻位和驶离仍待接入。
 
+### 自定义载具的装载资格与占格
+
+宿主把解析后的规则交给 `rw_world_set_transport_rules(world,id,&rules,tags)`。每次替换都复制完整规则和标签，卸载状态或单位标签改变时需重新传入。未配置时容量为 0、自身占 1 格，其余字段为零。显式传入的零占格会保留。`rw_transport_rules_size()` 返回 24 字节。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `capacity` | `int32_t` | 载具总容量，0 表示不能装入，负数非法 |
+| `slots_needed` | `int32_t` | 该单位作为货物时占用的格数，保留零和负值 |
+| `flags` | `uint32_t` | 下表标志按位或，未定义位非法 |
+| `movement_mask` | `uint32_t` | 允许的 `1u << RW_MOVE_*` 组合，0 表示不限，仅低 8 位有效 |
+| `tag_count`、`accepted_tag_count` | `uint32_t` | 自身标签数和接收标签数，合计不超过 `INT32_MAX` |
+
+`tags` 连续存放两段稳定的非零 `uint32_t` ID，先自身标签，再接收标签。总数为零可传空指针。载具接收标签非空时，候选自身标签至少命中一项。C 和 Rust 调用方须提供足长数组，Java 绑定和 Python 的 `set_transport_rules` 在进入 C 前检查长度。替换失败保留原规则。
+
+| 标志 | 值 | 作用 |
+| --- | ---: | --- |
+| `RW_TRANSPORT_COUNT_UNITS` | 1 | 成员和新候选各占一格 |
+| `RW_TRANSPORT_UNLOADING` | 2 | 载具正在卸载，拒绝装入 |
+| `RW_TRANSPORT_ALLOW_NEUTRAL` | 4 | 队伍为 -1 的载具可接收其他队伍的候选 |
+| `RW_TRANSPORT_BLOCK_AIR_WATER` | 8 | 拒绝移动类型为 AIR 或 WATER 的自定义单位 |
+| `RW_TRANSPORT_BLOCK_CARRIERS` | 16 | 拒绝容量大于零的候选 |
+| `RW_TRANSPORT_CANNOT_BE_LOADED` | 32 | 候选自身的特殊禁运状态，由宿主提供 |
+
+`rw_world_cargo_slots_used(world,id,&used)` 读取有符号占格数。默认每次按舱序累加成员当前的 `slots_needed`，重复成员分别计入。累计和加入候选时都按 Java 32 位有符号整数回绕，结果不超过容量即可通过容量检查。
+
+`rw_world_can_load_cargo(world,parent_id,child_id,allow_other_team,&allowed)` 只读检查资格。载具必须建成（ACTIVE）、容量非零、未在卸载且能容纳候选。双方须同队，除非中立载具满足上表条件或 `allow_other_team=1`。该参数只接受 0/1，仅豁免队伍检查。候选还须通过标签、移动类型和禁运检查，不能是载具自身、建筑、已在运输或已挂载的单位。移动类型取自 `rw_terrain_state`，建筑取自 `RW_FOOTPRINT_BUILDING`。不另设候选完工或存活条件。
+
+`rw_world_try_load_cargo(world,parent_id,child_id,allow_other_team,&loaded)` 先执行同一检查，通过后用直接装入事务更新运输父、成员和事件。查询通过或装入成功返回 `RW_OK` 并写 1。资格不符返回 `RW_OK` 并写 0，世界状态和事件不变。对象缺失、参数非法或分配失败均返回相应错误并保留输出。允许中立载具接收跨队单位时，双方队伍保持原值。
+
 ### 载具清舱与死亡顺序
 
 `rw_world_clear_cargo(world,id,kill_contents)` 按舱序清除货物运输父，并写入父朝向后方 9 单位的 XY，保持高度与朝向，最后清空舱单。重复成员逐次处理；自身引用改变父位置后，后续成员使用改变后的位置。清舱不解绑、不派发卸载事件、不推进时间或刷新空间桶。`kill_contents` 只接受 0/1；为 1 时只将每个成员生命设为 -1，不立即执行死亡。未知对象或需要生命值但尚未装入时返回 `RW_NOT_FOUND`；坐标越过支持域返回 `RW_INVALID`。任何错误均回滚整次清舱。
@@ -218,6 +247,8 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 加 `--attachment-cargo` 比较货舱顺序、空槽选择、非可下令/已挂载成员跳过、重复及死亡货物、运输引用清空、解绑事件与处理顺序。真实 HPS 在正常创建的七个对象上装入货舱并控制补槽开关，调用真实组件与解绑入口，最后恢复共享配置；完整装卸及载具死亡清舱另行验收。
 
 加 `--cargo-transfer` 比较直接装入、重复成员、运输父切换、首项移除、父子事件和事件源消息。向错误载具请求移出时，原版会记录 `Unit is not being transported`，夹具会继续核对操作前后的状态。
+
+加 `--cargo-load` 比较原版自定义载具的资格查询、装入尝试、实际占格和事件。生命周期命令 `transportRules` 接收十进制单位 ID、按结构顺序排列的六个十六进制字及两段标签字。`movement` 只改移动类型。`canLoadCargo`、`tryLoadCargo` 和 `cargoSlots` 的返回结果按调用顺序追加到同一场景的下一次 `dump` 末尾。
 
 加 `--attachment-build` 用预置子实例驱动原版创建组件，再走普通挂载及逐次进度调整。比较独立已结算进度、跨阈值登记、槽时间和位置。实际 HPS 另由真实类型创建六个子单位，控制六个槽的继承开关，结束后恢复共享定义。
 

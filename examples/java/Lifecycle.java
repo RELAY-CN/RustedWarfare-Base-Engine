@@ -129,7 +129,33 @@ public final class Lifecycle {
                 world.removeCargo(3,4);
                 world.getCargo(3,cargoCount,cargo);
                 if (cargoCount.get(JAVA_INT,0)!=0) throw new AssertionError("Cargo must be empty after removal");
-                world.loadCargoUnchecked(3,4);
+                var tags=arena.allocateFrom(JAVA_INT,71);
+                var rules=arena.allocateFrom(JAVA_INT,2,1,0,1<<RwWorld.MOVE_WATER,0,1);
+                try {
+                    world.setTransportRules(3,rules,MemorySegment.NULL);
+                    throw new AssertionError("Missing tags accepted");
+                } catch (IllegalArgumentException expected) {
+                    // FFM 必须在进入 C 之前拒绝过短缓冲区。
+                }
+                world.setTransportRules(3,rules,tags);
+                world.setTransportRules(4,arena.allocateFrom(JAVA_INT,0,2,0,0,1,0),tags);
+                var loaded=arena.allocate(JAVA_INT);
+                world.canLoadCargo(3,4,false,loaded);
+                if (loaded.get(JAVA_INT,0)!=0) throw new AssertionError("Land cargo accepted");
+                var terrain=arena.allocate(RwWorld.TERRAIN_STATE);
+                world.getTerrainState(4,terrain);
+                RwWorld.putInt(terrain,0,RwWorld.MOVE_WATER);
+                world.setTerrainState(4,terrain);
+                world.canLoadCargo(3,4,false,loaded);
+                if (loaded.get(JAVA_INT,0)!=1) throw new AssertionError("Expected eligible cargo");
+                world.tryLoadCargo(3,4,false,loaded);
+                if (loaded.get(JAVA_INT,0)!=1) throw new AssertionError("Expected successful load");
+                world.cargoSlotsUsed(3,cargoCount);
+                if (cargoCount.get(JAVA_INT,0)!=2) throw new AssertionError("Expected two slots");
+                world.tryLoadCargo(3,4,false,loaded);
+                if (loaded.get(JAVA_INT,0)!=0) throw new AssertionError("Duplicate load accepted");
+                RwWorld.putInt(terrain,0,RwWorld.MOVE_LAND);
+                world.setTerrainState(4,terrain);
                 world.updateAttachments(3);
                 world.getPaidBuildProgress(4, paid);
                 if (paid.get(JAVA_FLOAT, 0) != 1) {

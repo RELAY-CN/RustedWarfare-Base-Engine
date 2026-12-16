@@ -27,7 +27,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&a));
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
-    CHECK(UINT64_C(0x9445d06b116d79dd) == world_hash(a));
+    CHECK(UINT64_C(0x3e0c9143d9838b9c) == world_hash(a));
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
     CHECK(RW_INVALID == rw_world_state_hash(NULL,&low,&high));
@@ -54,6 +54,17 @@ static void state_hash_contract(void) {
     }
     CHECK(world_hash(a) == world_hash(b));
     uint64_t before=world_hash(a);
+    rw_transport_rules rules={.capacity=3,.slots_needed=1,.accepted_tag_count=1};
+    CHECK(RW_OK == rw_world_set_transport_rules(a,1,&rules,(uint32_t[]){17}));
+    uint64_t configured=world_hash(a);
+    CHECK(configured != before);
+    uint32_t loaded=99;
+    CHECK(RW_OK == rw_world_try_load_cargo(a,1,2,0,&loaded) && !loaded);
+    CHECK(configured == world_hash(a));
+    CHECK(RW_OK == rw_world_set_transport_rules(a,1,&rules,(uint32_t[]){18}));
+    CHECK(configured != world_hash(a));
+    CHECK(RW_OK == rw_world_set_transport_rules(a,1,&(rw_transport_rules){.slots_needed=1},NULL));
+    CHECK(before == world_hash(a));
     int16_t groups[64];
     CHECK(RW_OK == rw_world_get_groups(a,RW_MOVE_LAND,groups,64));
     CHECK(before == world_hash(a)); /* 只读预热不改变逻辑状态。 */

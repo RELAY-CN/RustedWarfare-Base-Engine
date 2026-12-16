@@ -11,6 +11,8 @@ IGNORE_HEALTH = 64
 DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
 TRANSPORT_UNLOADED_OR_REMOVED, LEFT_TRANSPORT = 4, 5
 TRANSPORTING_NEW_UNIT, ENTERED_TRANSPORT = 6, 7
+TRANSPORT_COUNT_UNITS, TRANSPORT_UNLOADING, TRANSPORT_ALLOW_NEUTRAL = 1, 2, 4
+TRANSPORT_BLOCK_AIR_WATER, TRANSPORT_BLOCK_CARRIERS, TRANSPORT_CANNOT_BE_LOADED = 8, 16, 32
 ADD_ENERGY = 1
 MESSAGE_NONE, MESSAGE_SELF, MESSAGE_EVENT_SOURCE = 0, 1, 2
 
@@ -70,6 +72,19 @@ class DeathFallState(C.Structure):
         (name, C.c_uint32) for name in ("keep_wreck", "landed", "finished")]
 
 
+class TransportRules(C.Structure):
+    """已解析的运输规则，标签缓冲区依次存放自身和接收标签。"""
+    _fields_ = [("capacity", C.c_int32), ("slots_needed", C.c_int32)] + [
+        (name, C.c_uint32) for name in ("flags", "movement_mask", "tag_count", "accepted_tag_count")]
+
+
+def set_transport_rules(lib, world, identity, rules, tags=None):
+    """在 ctypes 将数组转换为裸指针前，核对两段标签共用的 c_uint32 数组长度。"""
+    if rules.tag_count + rules.accepted_tag_count > (len(tags) if tags is not None else 0):
+        raise ValueError("Incomplete transport tag buffer")
+    return lib.rw_world_set_transport_rules(world, identity, C.byref(rules), tags)
+
+
 class EventListener(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
 
@@ -88,6 +103,7 @@ def load(path):
                          ("rw_attachment_state_size", AttachmentState), ("rw_event_state_size", EventState),
                          ("rw_attachment_transform_size", AttachmentTransform),
                          ("rw_death_fall_state_size", DeathFallState),
+                         ("rw_transport_rules_size", TransportRules),
                          ("rw_event_listener_size", EventListener), ("rw_queued_event_size", QueuedEvent)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -119,6 +135,10 @@ def load(path):
         "get_transport_parent": [C.c_uint32, C.POINTER(C.c_uint32)],
         "set_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "get_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.c_uint32],
+        "set_transport_rules": [C.c_uint32, C.POINTER(TransportRules), C.POINTER(C.c_uint32)],
+        "cargo_slots_used": [C.c_uint32, C.POINTER(C.c_int32)],
+        "can_load_cargo": [C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "try_load_cargo": [C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "load_cargo_unchecked": [C.c_uint32, C.c_uint32],
         "remove_cargo": [C.c_uint32, C.c_uint32],
         "clear_cargo": [C.c_uint32, C.c_uint32],
