@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
                           load, CargoCondition, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH,
-                          CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules)
+                          CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules,
+                          TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
@@ -80,6 +81,7 @@ try:
     assert lib.rw_world_set_attachment_targets(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_attachment_cargo(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_attachment_build(world, 3, (C.c_uint32 * 1)(1), 1) == 0
+    assert lib.rw_world_set_attachment_keep_team(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
     assert lib.rw_world_set_transport_parent(world, 3, 0) == 0
@@ -106,11 +108,13 @@ try:
     assert lib.rw_world_get_object(world, 4, C.byref(state)) == 0 and state.health.build_progress == .5
     assert lib.rw_world_set_build_progress(world, 3, 1) == 0
     assert lib.rw_world_detach(world, 4) == 0
+    assert set_transport_rules(lib, world, 3, TransportRules(2, 1, TRANSPORT_NEUTRAL_WHEN_EMPTY)) == 0
     assert lib.rw_world_load_cargo_unchecked(world, 3, 4) == 0
     assert lib.rw_world_remove_cargo(world, 3, 4) == 0
+    assert lib.rw_world_get_object(world, 3, C.byref(state)) == 0 and state.unit.team == -1
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0 and cargo_count.value == 0
     tags = (C.c_uint32 * 1)(71)
-    rules = TransportRules(2, 1, movement_mask=1 << MOVE_WATER, accepted_tag_count=1)
+    rules = TransportRules(2, 1, TRANSPORT_ALLOW_NEUTRAL | TRANSPORT_ADOPT_TEAM, 1 << MOVE_WATER, accepted_tag_count=1)
     try:
         set_transport_rules(lib, world, 3, TransportRules(tag_count=1, accepted_tag_count=1), tags)
         raise AssertionError("Short tag buffer accepted")
@@ -126,6 +130,7 @@ try:
     assert terrain.rw_world_set_terrain_state(world, 4, C.byref(terrain_state)) == 0
     assert lib.rw_world_can_load_cargo(world, 3, 4, 0, C.byref(loaded)) == 0 and loaded.value == 1
     assert lib.rw_world_try_load_cargo(world, 3, 4, 0, C.byref(loaded)) == 0 and loaded.value == 1
+    assert lib.rw_world_get_object(world, 3, C.byref(state)) == 0 and state.unit.team == unit.team
     assert lib.rw_world_cargo_slots_used(world, 3, C.byref(used)) == 0 and used.value == 2
     assert lib.rw_world_try_load_cargo(world, 3, 4, 0, C.byref(loaded)) == 0 and loaded.value == 0
     terrain_state.movement_type = MOVE_LAND

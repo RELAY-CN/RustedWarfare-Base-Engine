@@ -170,9 +170,12 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertEqual([], mismatches)
 
     def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
-        from compare_lifecycle import build_cases, cargo_load_cases, cargo_transfer_cases, event_cases, run_c
+        from compare_lifecycle import (build_cases, cargo_load_cases, cargo_team_cases,
+                                       cargo_transfer_cases, event_cases, run_c)
         library = self._library()
-        lines = build_cases(115, 2) + event_cases(115, 1) + cargo_transfer_cases(115, 1) + cargo_load_cases(115, 2)
+        transfer = cargo_transfer_cases(115, 1)
+        lines = build_cases(115, 2) + event_cases(115, 1) + transfer + cargo_load_cases(115, 2)
+        lines += cargo_team_cases(115, 2) + transfer
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"
@@ -181,6 +184,8 @@ class ReplayWorldTest(unittest.TestCase):
             record, actual, mismatches = replay_world.replay_record(output, library)
         self.assertEqual("rw-lifecycle-replay", record["format"])
         self.assertEqual(run_c(library, lines), actual)
+        # teamState 只影响当前场，下一场应与单独运行时的快照逐字相同。
+        self.assertEqual(run_c(library, transfer), actual[-transfer.count("dump"):])
         self.assertEqual([], mismatches)
         self.assertEqual([i for i, line in enumerate(lines, 1) if line == "dump"],
                          [origin["input_line"] for origin in record["origins"]])
@@ -192,6 +197,8 @@ class ReplayWorldTest(unittest.TestCase):
         index = lines.index("tryLoadCargo 1 2 0")
         self.assertEqual(checks[index-1]["hash"], checks[index]["hash"])
         index = lines.index("tryLoadCargo 1 3 1")
+        self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
+        index = lines.index("attachmentKeepTeam 1 3 0 1 0")
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
 
     def test_lifecycle_hash_reports_transient_paid_change_without_dump(self):
@@ -235,6 +242,7 @@ class ReplayWorldTest(unittest.TestCase):
             for invalid in ("form 0 2 1", "paidBuild 1 3f800000 00000000", "kill 1",
                             "emit 1 3", "dump extra", "transforms 1 2 00000000", "tiles 1 0",
                             "events", "tiles", "attachmentBuild 1", "targets 1 2 3", "layers -1",
+                            "teamState 1", "attachmentKeepTeam 1 2 1", "attachmentKeepTeam 1 1 4294967297",
                             "transportRules 1 1 1 0 0 1 1 a", "transportRules 1 1 1 0 0 -1 1",
                             "transportRules 1 1 1 0 0 1 0 100000000", "transportRules 1 1 -1 0 0 0 0",
                             "tryLoadCargo 1 2", "canLoadCargo 1 2 1 0", "cargoSlots",

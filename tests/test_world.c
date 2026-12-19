@@ -76,6 +76,10 @@ static void state_hash_contract(void) {
     CHECK(before != world_hash(a));
     CHECK(RW_OK == rw_world_set_attachment_build(a,1,(uint32_t[]){1,1},2));
     CHECK(before == world_hash(a)); /* 显式全开与默认值等价。 */
+    CHECK(RW_OK == rw_world_set_attachment_keep_team(a,1,(uint32_t[]){1,0},2));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_attachment_keep_team(a,1,(uint32_t[]){0,0},2));
+    CHECK(before == world_hash(a));
     CHECK(RW_INVALID == rw_world_attach_created(a,1,(uint32_t[]){2,2},2));
     CHECK(before == world_hash(a));
     CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){3,2},2));

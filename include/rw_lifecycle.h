@@ -112,7 +112,10 @@ enum rw_transport_flags {
     RW_TRANSPORT_ALLOW_NEUTRAL = 1u << 2, /* 仅中立载具（team=-1）可跨队。 */
     RW_TRANSPORT_BLOCK_AIR_WATER = 1u << 3,
     RW_TRANSPORT_BLOCK_CARRIERS = 1u << 4,
-    RW_TRANSPORT_CANNOT_BE_LOADED = 1u << 5 /* 候选自身的特殊禁运状态。 */
+    RW_TRANSPORT_CANNOT_BE_LOADED = 1u << 5, /* 候选自身的特殊禁运状态。 */
+    RW_TRANSPORT_ADOPT_TEAM = 1u << 6, /* 中立载具装入后采用乘员队伍，不放宽资格。 */
+    RW_TRANSPORT_NEUTRAL_WHEN_EMPTY = 1u << 7, /* 离舱事件后空舱时回中立。 */
+    RW_TRANSPORT_KEEP_CARGO_TEAM = 1u << 8 /* 换队时跳过货舱，挂载槽仍按各自规则传播。 */
 };
 typedef struct rw_transport_rules {
     int32_t capacity, slots_needed;
@@ -129,14 +132,14 @@ RW_API int32_t rw_world_cargo_slots_used(const rw_world *world, uint32_t id, int
 /** 只读资格检查。allow_other_team 仅取 0/1；业务拒绝返回 RW_OK 和 0，错误不写输出。 */
 RW_API int32_t rw_world_can_load_cargo(const rw_world *world, uint32_t parent_id,
     uint32_t child_id, uint32_t allow_other_team, uint32_t *allowed);
-/** 资格通过才执行直接装入事务（不自动换队）。拒绝返回 RW_OK 和 0，错误不写输出。 */
+/** 资格通过才执行直接装入事务。拒绝返回 RW_OK 和 0，错误不写输出。 */
 RW_API int32_t rw_world_try_load_cargo(rw_world *world, uint32_t parent_id,
     uint32_t child_id, uint32_t allow_other_team, uint32_t *loaded);
-/* 直接装入两个保留对象：覆盖子运输父、按序追加成员、依次派发父子事件。
- * 不检查资格和容量，不去重或清理旧载具。适用于无需中立换队的类型。 */
+/* 直接装入两个保留对象：覆盖子运输父、按序追加成员、按规则换队、依次派发父子事件。
+ * 不检查资格和容量，不去重或清理旧载具。 */
 RW_API int32_t rw_world_load_cargo_unchecked(rw_world *world, uint32_t parent_id, uint32_t child_id);
 /* 仅当真实运输父匹配时移除首个匹配成员、清引用并派发离舱事件。
- * 关系不匹配返回 RW_OK 且不改状态。不会寻位、解绑、换队或改动订单。 */
+ * 事件后按规则空舱回中立。关系不匹配返回 RW_OK 且不改状态。不会寻位、解绑或改动订单。 */
 RW_API int32_t rw_world_remove_cargo(rw_world *world, uint32_t parent_id, uint32_t child_id);
 /* 原版 h(bool)：按舱序清运输引用并移到父朝向后 9 单位，随后清舱；不解绑或派发卸载事件。
  * kill_contents 只接受 0/1；为 1 时货物须已有生命值，仅设为 -1，等待独立死亡检查。
@@ -151,6 +154,10 @@ RW_API int32_t rw_world_set_attachment_cargo(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);
 /* 首次挂载前复制各槽 createIncompleteIfParentIs（0/1），默认全开，数量须等于非零定义槽数。 */
 RW_API int32_t rw_world_set_attachment_build(rw_world *world, uint32_t id,
+    const uint32_t *enabled, uint32_t count);
+/** 首次挂载前复制各槽 onParentTeamChangeKeepCurrentTeam（0/1），默认全关。
+ * 数量须等于非零定义槽数。开启的槽跳过父单位换队传播，不影响独立的货舱传播。 */
+RW_API int32_t rw_world_set_attachment_keep_team(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);
 /* 调整已启用生命周期的活单位主进度，跨越完工阈值时重新登记。已完工再传入 >=1 保留原值。
  * 不改变已结算进度。装入原始快照请用 rw_world_set_health。 */
@@ -209,7 +216,8 @@ enum rw_unit_event {
     RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED = 4,
     RW_EVENT_LEFT_TRANSPORT = 5,
     RW_EVENT_TRANSPORTING_NEW_UNIT = 6,
-    RW_EVENT_ENTERED_TRANSPORT = 7
+    RW_EVENT_ENTERED_TRANSPORT = 7,
+    RW_EVENT_TEAM_CHANGED = 8 /* 无来源，货舱和挂载子单位先于父单位。 */
 };
 enum rw_event_action_flags { RW_EVENT_ADD_ENERGY = 1u << 0 };
 enum rw_message_target { RW_MESSAGE_NONE = 0, RW_MESSAGE_SELF = 1, RW_MESSAGE_EVENT_SOURCE = 2 };

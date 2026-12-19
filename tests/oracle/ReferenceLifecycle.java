@@ -19,6 +19,7 @@ public final class ReferenceLifecycle {
     boolean includeTargetTimers;
     boolean includeTransport;
     boolean includeBuild;
+    boolean includeTeams;
     boolean includeCargo;
     final List<Integer> cargoResults=new ArrayList<>();
     final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
@@ -68,6 +69,7 @@ public final class ReferenceLifecycle {
         includeTargetTimers=false;
         includeTransport=false;
         includeBuild=false;
+        includeTeams=false;
         includeCargo=false;
         cargoResults.clear();
         falling.clear();
@@ -260,14 +262,14 @@ public final class ReferenceLifecycle {
         ReferenceUnits.set(definition,"aB",any);
     }
 
-    void attachmentBuild(Scanner in) throws Exception {
+    void attachmentSwitch(Scanner in, String field) throws Exception {
         Object parent = world.reference(in.nextInt());
         List<?> slots = (List<?>) ReferenceUnits.get(ReferenceUnits.get(parent, "x"), "aA");
         if (in.nextInt() != slots.size()) {
-            throw new IllegalArgumentException("Build slot count mismatch");
+            throw new IllegalArgumentException("Attachment slot count mismatch");
         }
         for (Object slot : slots) {
-            ReferenceUnits.set(slot, "x", in.nextInt() != 0);
+            ReferenceUnits.set(slot, field, in.nextInt() != 0);
         }
     }
 
@@ -339,6 +341,9 @@ public final class ReferenceLifecycle {
         ReferenceUnits.set(definition,"cB",(rules[2]&4)!=0);
         ReferenceUnits.set(definition,"eR",(rules[2]&8)!=0);
         ReferenceUnits.set(definition,"eS",(rules[2]&16)!=0);
+        ReferenceUnits.set(definition,"cC",(rules[2]&64)!=0);
+        ReferenceUnits.set(definition,"cD",(rules[2]&128)!=0);
+        ReferenceUnits.set(definition,"eX",(rules[2]&256)!=0);
         if ((rules[2]&32)!=0) throw new IllegalArgumentException("Special unit required");
         List<Object> allowed=(List<Object>)ReferenceUnits.get(definition,"eQ");
         allowed.clear();
@@ -351,7 +356,7 @@ public final class ReferenceLifecycle {
     Object eventKind(int kind) throws Exception {
         String name=switch(kind) { case 1 -> "destroyed"; case 2 -> "attachmentRemoved";
             case 3 -> "newMessage"; case 4 -> "transportUnloadedOrRemovedUnit"; case 5 -> "leftTransport";
-            case 6 -> "transportingNewUnit"; case 7 -> "enteredTransport";
+            case 6 -> "transportingNewUnit"; case 7 -> "enteredTransport"; case 8 -> "teamChanged";
             default -> throw new IllegalArgumentException("Unknown event"); };
         for (Object value:Class.forName(ref.prefix+"game.units.custom.af").getEnumConstants())
             if (((Enum<?>)value).name().equals(name)) return value;
@@ -552,7 +557,7 @@ public final class ReferenceLifecycle {
     }
 
     void dump(PrintWriter out) throws Exception {
-        if (includeTransforms) world.index.getClass().getMethod("a").invoke(world.index);
+        if (includeTransforms || includeTeams) world.index.getClass().getMethod("a").invoke(world.index);
         ReferenceUnits.bits(out,world.time);
         ReferenceUnits.bits(out,world.units.size());
         for (Object u:world.units) ReferenceUnits.bits(out,world.id(u));
@@ -577,6 +582,7 @@ public final class ReferenceLifecycle {
             for (Object value:new Object[]{orderable ? world.get(u,"W"):0,orderable ? world.get(u,ref.apk ? "ay":"aw"):0,
                     orderable && world.get(u,ref.apk ? "aW":"aU")!=null,orderable ? world.get(u,"aI"):0})
                 ReferenceUnits.bits(out,world.raw(value));
+            if (includeTeams) ReferenceUnits.bits(out,ReferenceUnits.get(world.get(u,"bX"),ref.apk ? "l":"k"));
         }
         for (int team:new TreeSet<>(world.teams.keySet())) {
             ReferenceUnits.bits(out,team);
@@ -685,7 +691,9 @@ public final class ReferenceLifecycle {
                     case "transforms" -> attachmentTransforms(in);
                     case "attachmentTargets" -> attachmentTargets(in);
                     case "attachmentCargo" -> attachmentCargo(in);
-                    case "attachmentBuild" -> { attachmentBuild(in); includeBuild=true; }
+                    case "attachmentBuild" -> { attachmentSwitch(in,"x"); includeBuild=true; }
+                    case "attachmentKeepTeam" -> attachmentSwitch(in,"z");
+                    case "teamState" -> includeTeams=true;
                     case "attachCreated" -> { attachCreated(in); includeBuild=true; }
                     case "paidBuild" -> {
                         Object u = world.reference(in.nextInt());

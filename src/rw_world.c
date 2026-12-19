@@ -28,7 +28,7 @@ typedef struct rw_world_entry {
     rw_attachment_transform *attachment_transforms;
     uint32_t *attachment_targets;
     uint32_t *attachment_cargo;
-    uint32_t *attachment_build;
+    uint32_t *attachment_options;
     uint32_t *cargo, cargo_count;
     rw_transport_rules transport;
     uint32_t *transport_tags;
@@ -159,8 +159,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->attachment_targets = NULL;
     free(entry->attachment_cargo);
     entry->attachment_cargo = NULL;
-    free(entry->attachment_build);
-    entry->attachment_build = NULL;
+    free(entry->attachment_options);
+    entry->attachment_options = NULL;
     free(entry->cargo);
     entry->cargo = NULL;
     entry->cargo_count = 0;
@@ -282,9 +282,9 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     /* 全对象列表中的残骸也拥有生命周期，不能因已离开活列表而被回收。 */
     for (int32_t i = w->current.object_head; i >= 0; i = w->current.entries[i].object_next)
         mark_reference(w, w->current.entries[i].unit.id, &length);
-    /* 原版普通移除保留空间桶引用，它同样是对象存活的根。 */
+    /* 普通移除可保留空间桶引用，随后换队还可能重新登记。两者都需要保留该对象。 */
     for (uint32_t i = 0; i < w->used; ++i)
-        if (w->current.entries[i].collision.cell_x >= 0)
+        if (w->current.entries[i].collision.cell_x >= 0 || w->current.entries[i].team_registered)
             mark_reference(w,w->current.entries[i].unit.id,&length);
     for (uint32_t i = 0; i < w->current.event_count; ++i) {
         mark_reference(w,w->current.events[i].receiver_id,&length);
@@ -674,8 +674,8 @@ int32_t rw_world_configure_attachments(rw_world *w, uint32_t id, const uint32_t 
     e->attachment_targets = NULL;
     free(e->attachment_cargo);
     e->attachment_cargo = NULL;
-    free(e->attachment_build);
-    e->attachment_build = NULL;
+    free(e->attachment_options);
+    e->attachment_options = NULL;
     e->attachment.slot_count = count;
     e->attachment.collidable_on_detach = collidable;
     return RW_OK;
@@ -815,7 +815,8 @@ int32_t rw_world_get_cargo(const rw_world *w, uint32_t id, uint32_t *count,
 int32_t rw_world_set_transport_rules(rw_world *w, uint32_t id, const rw_transport_rules *rules,
                                      const uint32_t *tags) {
     const uint32_t flags=RW_TRANSPORT_COUNT_UNITS | RW_TRANSPORT_UNLOADING | RW_TRANSPORT_ALLOW_NEUTRAL |
-        RW_TRANSPORT_BLOCK_AIR_WATER | RW_TRANSPORT_BLOCK_CARRIERS | RW_TRANSPORT_CANNOT_BE_LOADED;
+        RW_TRANSPORT_BLOCK_AIR_WATER | RW_TRANSPORT_BLOCK_CARRIERS | RW_TRANSPORT_CANNOT_BE_LOADED |
+        RW_TRANSPORT_ADOPT_TEAM | RW_TRANSPORT_NEUTRAL_WHEN_EMPTY | RW_TRANSPORT_KEEP_CARGO_TEAM;
     if (!w || w->callback_depth || !rules || rules->capacity<0 || (rules->flags & ~flags) ||
         rules->movement_mask >> RW_MOVE_TYPE_COUNT ||
         (uint64_t)rules->tag_count + rules->accepted_tag_count > INT32_MAX) return RW_INVALID;
@@ -962,8 +963,15 @@ int32_t rw_world_set_cargo_condition(rw_world *w, uint32_t id,
     return RW_OK;
 }
 
+/* 哈希 v3 的槽开关字保留低位建造开关，保队默认关闭，原有状态编码不变。 */
+enum { SLOT_BUILD = 1u, SLOT_KEEP_TEAM = 2u };
+
+static uint32_t attachment_options(const rw_world_entry *parent, uint32_t index) {
+    return parent->attachment_options ? parent->attachment_options[index] : SLOT_BUILD;
+}
+
 static int32_t set_attachment_switches(rw_world *w, uint32_t id, const uint32_t *enabled,
-                                       uint32_t count, int build) {
+                                       uint32_t count, uint32_t option) {
     if (!w || w->callback_depth || !count || !enabled) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].lifecycle_enabled) return RW_NOT_FOUND;
@@ -973,8 +981,11 @@ static int32_t set_attachment_switches(rw_world *w, uint32_t id, const uint32_t 
     for (uint32_t i=0; i<count; ++i) if (enabled[i]>1) return RW_INVALID;
     uint32_t *copy=malloc((size_t)count*sizeof(*copy));
     if (!copy) return RW_ALLOCATION;
-    memcpy(copy,enabled,(size_t)count*sizeof(*copy));
-    uint32_t **switches=build ? &e->attachment_build : &e->attachment_cargo;
+    if (option) {
+        for (uint32_t i=0; i<count; ++i)
+            copy[i]=(attachment_options(e,i) & ~option) | (enabled[i] ? option:0);
+    } else memcpy(copy,enabled,(size_t)count*sizeof(*copy));
+    uint32_t **switches=option ? &e->attachment_options : &e->attachment_cargo;
     free(*switches);
     *switches=copy;
     return RW_OK;
@@ -985,15 +996,15 @@ int32_t rw_world_set_attachment_cargo(rw_world *w, uint32_t id, const uint32_t *
 }
 
 int32_t rw_world_set_attachment_build(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
-    return set_attachment_switches(w,id,enabled,count,1);
+    return set_attachment_switches(w,id,enabled,count,SLOT_BUILD);
 }
 
-static uint32_t attachment_build_enabled(const rw_world_entry *parent, uint32_t index) {
-    return parent->attachment_build ? parent->attachment_build[index] : 1u;
+int32_t rw_world_set_attachment_keep_team(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
+    return set_attachment_switches(w,id,enabled,count,SLOT_KEEP_TEAM);
 }
 
 static void inherit_build_progress(const rw_world_entry *parent, rw_world_entry *child, uint32_t index) {
-    if (!attachment_build_enabled(parent,index)) return;
+    if (!(attachment_options(parent,index) & SLOT_BUILD)) return;
     float progress=parent->health.build_progress;
     apply_build_progress(child,progress);
     /* 已结算进度直接取父单位主进度的原始位，不随子单位主进度封顶。 */
@@ -1226,9 +1237,9 @@ int32_t rw_world_object_id_at(const rw_world *w, uint32_t ordinal, uint32_t *id)
 int32_t rw_world_team_unit_counts(const rw_world *w, int32_t team, rw_team_unit_counts *counts) {
     if (!w || !counts) return RW_INVALID;
     rw_team_unit_counts result = {0};
-    /* 三种基础计数从已登记对象投影，避免载入生命值/换队后出现第二份过时计数。 */
-    for (uint32_t i = 0; i < w->count; ++i) {
-        const rw_world_entry *e = &w->current.entries[w->order[i]];
+    /* 仍被引用的活对象即使已从活列表移除，换队后也会重新登记。 */
+    for (uint32_t i = 0; i < w->used; ++i) {
+        const rw_world_entry *e = &w->current.entries[i];
         if (!e->team_registered || e->unit.team != team) continue;
         ++result.total;
         if (e->health.build_progress < 1) ++result.incomplete;
@@ -1884,7 +1895,7 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
 }
 
 static int valid_event(uint32_t event) {
-    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_ENTERED_TRANSPORT;
+    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_TEAM_CHANGED;
 }
 
 int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
@@ -2029,13 +2040,62 @@ int32_t rw_world_process_events(rw_world *w) {
     return RW_OK;
 }
 
-static int32_t cargo_events_pending(rw_world *w, uint32_t parent, uint32_t child, int entering) {
-    int32_t result=emit_event_pending(w,parent,
+static int32_t change_team_pending(rw_world *w, uint32_t root, int32_t team) {
+    if (w->pending.entries[root].unit.team==team) return RW_OK;
+    /* 死亡解绑时外层正在使用生命周期栈。独立栈按舱序、槽序深入，退出时才发事件。 */
+    struct team_frame { uint32_t slot, next; };
+    struct team_frame *stack=calloc(w->used,sizeof(*stack));
+    if (!stack) return RW_ALLOCATION;
+    stack[0].slot=root;
+    uint32_t depth=1;
+    int32_t result=RW_OK;
+    while (depth) {
+        struct team_frame *frame=&stack[depth-1];
+        rw_world_entry *e=&w->pending.entries[frame->slot];
+        if (!frame->next) {
+            /* 先改队伍，重复成员、回边和原已同队的分支都会短路。 */
+            e->unit.team=team;
+            e->team_registered=e->lifecycle_enabled && !e->health.dead;
+        }
+        uint32_t cargo=(e->transport.flags & RW_TRANSPORT_KEEP_CARGO_TEAM) ? 0:e->cargo_count;
+        uint32_t i=frame->next++, id;
+        if (i<cargo) id=e->cargo[i];
+        else if (i-cargo<e->attachment.stored_slot_count) {
+            if (attachment_options(e,i-cargo) & SLOT_KEEP_TEAM) continue;
+            id=e->attachments[i-cargo].unit_id;
+            if (!id) continue;
+        } else {
+            result=emit_event_pending(w,frame->slot,RW_EVENT_TEAM_CHANGED,0);
+            if (result!=RW_OK) break;
+            --depth;
+            continue;
+        }
+        int32_t child=find_slot(w,id);
+        if (child<0) { result=RW_NOT_FOUND; break; }
+        if (w->pending.entries[child].unit.team!=team)
+            stack[depth++]=(struct team_frame){(uint32_t)child,0};
+    }
+    free(stack);
+    return result;
+}
+
+static int32_t cargo_transfer_pending(rw_world *w, uint32_t parent, uint32_t child, int entering) {
+    rw_world_entry *carrier=&w->pending.entries[parent];
+    int32_t result;
+    if (entering && (carrier->transport.flags & RW_TRANSPORT_ADOPT_TEAM) && carrier->unit.team==-1) {
+        result=change_team_pending(w,parent,w->pending.entries[child].unit.team);
+        if (result!=RW_OK) return result;
+    }
+    result=emit_event_pending(w,parent,
         entering ? RW_EVENT_TRANSPORTING_NEW_UNIT:RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED,
         w->pending.entries[child].unit.id);
     if (result!=RW_OK) return result;
-    return emit_event_pending(w,child,entering ? RW_EVENT_ENTERED_TRANSPORT:RW_EVENT_LEFT_TRANSPORT,
-        w->pending.entries[parent].unit.id);
+    result=emit_event_pending(w,child,entering ? RW_EVENT_ENTERED_TRANSPORT:RW_EVENT_LEFT_TRANSPORT,
+        carrier->unit.id);
+    if (result!=RW_OK) return result;
+    if (!entering && (carrier->transport.flags & RW_TRANSPORT_NEUTRAL_WHEN_EMPTY) && !carrier->cargo_count)
+        return change_team_pending(w,parent,-1);
+    return RW_OK;
 }
 
 int32_t rw_world_load_cargo_unchecked(rw_world *w, uint32_t parent_id, uint32_t child_id) {
@@ -2053,7 +2113,7 @@ int32_t rw_world_load_cargo_unchecked(rw_world *w, uint32_t parent_id, uint32_t 
     parent->cargo=cargo;
     parent->cargo_count=count+1;
     set_transport_parent(&w->pending.entries[child_slot],parent_id);
-    int32_t result=cargo_events_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
+    int32_t result=cargo_transfer_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
     return finish_attachment_update(w,result);
 }
 
@@ -2070,12 +2130,12 @@ static int32_t remove_cargo_pending(rw_world *w, uint32_t parent_slot, uint32_t 
         }
         --parent->cargo_count;
         memmove(parent->cargo+i,parent->cargo+i+1,(size_t)(parent->cargo_count-i)*sizeof(*parent->cargo));
-        if (!clear_transport) return cargo_events_pending(w,parent_slot,slot,0);
+        if (!clear_transport) return cargo_transfer_pending(w,parent_slot,slot,0);
         break;
     }
     if (!clear_transport) return RW_OK;
     set_transport_parent(child,0);
-    return cargo_events_pending(w,parent_slot,slot,0);
+    return cargo_transfer_pending(w,parent_slot,slot,0);
 }
 
 int32_t rw_world_remove_cargo(rw_world *w, uint32_t parent_id, uint32_t child_id) {
@@ -3244,7 +3304,7 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     for (uint32_t i = 0; i < entry->attachment.slot_count; ++i) {
         state_hash_u32(hash, entry->attachments[i].unit_id);
         state_hash_u32(hash, entry->attachments[i].keep_alive_when_parent_dies);
-        state_hash_u32(hash, attachment_build_enabled(entry,i));
+        state_hash_u32(hash, attachment_options(entry,i));
     }
     state_hash_u32(hash, entry->attachment_transforms != NULL);
     if (entry->attachment_transforms) for (uint32_t i = 0; i < entry->attachment.slot_count; ++i) {

@@ -155,13 +155,13 @@
 
 `rw_world_set_attachment_cargo(world,id,enabled,count)` 在首次挂载前复制每槽的 `addTransportedUnits` 开关，数量必须非零且等于定义槽数，元素只接受 0/1。更新按槽正序，对每个启用的空槽从货舱头部选择可下令、尚未挂载且非自身的成员；候选须已启用生命周期，缺失返回 `RW_NOT_FOUND`，会产生挂载循环则返回 `RW_INVALID`。成功建立双向挂载后清运输父，保留货舱顺序，再进行原有逆序子更新。已死亡候选也可能先补入，再于同次逆序更新中解绑。
 
-解绑时若货舱含该子单位，只移除首个匹配项，保持其余顺序；依次向父入队 `RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED`（源为子）、向子入队 `RW_EVENT_LEFT_TRANSPORT`（源为父），再执行原有父 `RW_EVENT_ATTACHMENT_REMOVED`（源为父）。独立运输引用不随解绑清空。这些成员与事件变更共用生命周期或帧事务。
+解绑时若货舱含该子单位，只移除首个匹配项，保持其余顺序。依次向父入队 `RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED`（源为子）、向子入队 `RW_EVENT_LEFT_TRANSPORT`（源为父），再按规则处理空舱换队。此时槽仍指向该子单位。最后清槽并向父入队 `RW_EVENT_ATTACHMENT_REMOVED`（源为父）。独立运输引用不随解绑清空。这些成员与事件变更共用生命周期或帧事务。
 
-`rw_world_load_cargo_unchecked(world,parent_id,child_id)` 直接覆盖子的运输父并向货舱末尾追加子 ID。先向父派发 `RW_EVENT_TRANSPORTING_NEW_UNIT`（源为子），再向子派发 `RW_EVENT_ENTERED_TRANSPORT`（源为父）。调用方负责资格和容量判断。重复装入会保留重复项，切换运输父不清理旧载具的舱单。
+`rw_world_load_cargo_unchecked(world,parent_id,child_id)` 直接覆盖子的运输父并向货舱末尾追加子 ID。处理装入换队后，先向父派发 `RW_EVENT_TRANSPORTING_NEW_UNIT`（源为子），再向子派发 `RW_EVENT_ENTERED_TRANSPORT`（源为父）。调用方负责资格和容量判断。重复装入会保留重复项，切换运输父不清理旧载具的舱单。
 
 `rw_world_remove_cargo(world,parent_id,child_id)` 比对真实运输父。不匹配时返回 `RW_OK`，状态和事件不变。匹配时移除首个对应的舱单成员、清空运输父并按父子顺序派发上述两种离舱事件。即使舱单缺少该成员，仍清引用并派发事件。挂载、位置和订单均保持原样。
 
-两种操作都要求双方为保留对象，缺失返回 `RW_NOT_FOUND`。货舱、引用和事件一起提交，分配失败时一起回滚。当前适用于无中立换队策略的类型，卸载寻位和驶离仍待接入。
+两种操作都要求双方为保留对象，缺失返回 `RW_NOT_FOUND`。货舱、引用、队伍、登记和事件一起提交，分配失败时一起回滚。卸载寻位和驶离仍待接入。
 
 ### 自定义载具的装载资格与占格
 
@@ -185,12 +185,23 @@
 | `RW_TRANSPORT_BLOCK_AIR_WATER` | 8 | 拒绝移动类型为 AIR 或 WATER 的自定义单位 |
 | `RW_TRANSPORT_BLOCK_CARRIERS` | 16 | 拒绝容量大于零的候选 |
 | `RW_TRANSPORT_CANNOT_BE_LOADED` | 32 | 候选自身的特殊禁运状态，由宿主提供 |
+| `RW_TRANSPORT_ADOPT_TEAM` | 64 | 中立载具装入后采用乘员队伍 |
+| `RW_TRANSPORT_NEUTRAL_WHEN_EMPTY` | 128 | 离舱事件后若舱单为空，载具回到队伍 -1 |
+| `RW_TRANSPORT_KEEP_CARGO_TEAM` | 256 | 载具换队时跳过货舱成员传播 |
 
 `rw_world_cargo_slots_used(world,id,&used)` 读取有符号占格数。默认每次按舱序累加成员当前的 `slots_needed`，重复成员分别计入。累计和加入候选时都按 Java 32 位有符号整数回绕，结果不超过容量即可通过容量检查。
 
 `rw_world_can_load_cargo(world,parent_id,child_id,allow_other_team,&allowed)` 只读检查资格。载具必须建成（ACTIVE）、容量非零、未在卸载且能容纳候选。双方须同队，除非中立载具满足上表条件或 `allow_other_team=1`。该参数只接受 0/1，仅豁免队伍检查。候选还须通过标签、移动类型和禁运检查，不能是载具自身、建筑、已在运输或已挂载的单位。移动类型取自 `rw_terrain_state`，建筑取自 `RW_FOOTPRINT_BUILDING`。不另设候选完工或存活条件。
 
-`rw_world_try_load_cargo(world,parent_id,child_id,allow_other_team,&loaded)` 先执行同一检查，通过后用直接装入事务更新运输父、成员和事件。查询通过或装入成功返回 `RW_OK` 并写 1。资格不符返回 `RW_OK` 并写 0，世界状态和事件不变。对象缺失、参数非法或分配失败均返回相应错误并保留输出。允许中立载具接收跨队单位时，双方队伍保持原值。
+`rw_world_try_load_cargo(world,parent_id,child_id,allow_other_team,&loaded)` 先执行同一检查，通过后用直接装入事务更新运输父、成员、队伍和事件。查询通过或装入成功返回 `RW_OK` 并写 1。资格不符返回 `RW_OK` 并写 0，世界状态和事件不变。对象缺失、参数非法或分配失败均返回相应错误并保留输出。
+
+### 中立载具换队
+
+跨队资格与换队策略独立。仅开启 `ALLOW_NEUTRAL` 时，载具装入后仍为中立。仅开启 `ADOPT_TEAM` 时，跨队装入仍需调用方豁免资格中的队伍检查。直接装入与通过资格检查的装入都在父子装入事件之前处理换队。显式移出或解绑产生的离舱事件之后，再检查 `NEUTRAL_WHEN_EMPTY`。单独设置运输规则、运输父、货舱快照或整舱清空均不会触发换队。
+
+换队遇到同队对象就跳过整个分支。其余对象先改变队伍，已启用生命周期且未死亡的对象重新登记，包括普通移除后仍保留的活对象。随后按舱序传播，再按槽号从小到大传播，最后向当前对象派发无来源的 `RW_EVENT_TEAM_CHANGED`（8）。同一对象经重复成员、环或多个关系到达时只换队一次。空间桶在下次常规刷新时更新。视野刷新和完整队伍经济缓存尚未接入。
+
+`rw_world_set_attachment_keep_team(world,id,enabled,count)` 在首次挂载前复制每槽的 `onParentTeamChangeKeepCurrentTeam`，数量必须等于非零定义槽数，每项仅接受 0 或 1。默认全关，重新配置槽定义时恢复默认值。开启时仅跳过该槽的传播。若同一子单位还在货舱，须另设 `KEEP_CARGO_TEAM` 才能同时跳过货舱传播。
 
 ### 载具清舱与死亡顺序
 
@@ -249,6 +260,8 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 加 `--cargo-transfer` 比较直接装入、重复成员、运输父切换、首项移除、父子事件和事件源消息。向错误载具请求移出时，原版会记录 `Unit is not being transported`，夹具会继续核对操作前后的状态。
 
 加 `--cargo-load` 比较原版自定义载具的资格查询、装入尝试、实际占格和事件。生命周期命令 `transportRules` 接收十进制单位 ID、按结构顺序排列的六个十六进制字及两段标签字。`movement` 只改移动类型。`canLoadCargo`、`tryLoadCargo` 和 `cargoSlots` 的返回结果按调用顺序追加到同一场景的下一次 `dump` 末尾。
+
+加 `--cargo-team` 比较中立装入、空舱移出、解绑和死亡时的队伍、登记计数及事件顺序。`attachmentKeepTeam` 接收单位 ID、槽数和每槽一个十进制开关。`teamState` 无参数，启用后在本场每个对象的基础状态末尾追加实际队号，便于与空间桶中的队号分别核对。
 
 加 `--attachment-build` 用预置子实例驱动原版创建组件，再走普通挂载及逐次进度调整。比较独立已结算进度、跨阈值登记、槽时间和位置。实际 HPS 另由真实类型创建六个子单位，控制六个槽的继承开关，结束后恢复共享定义。
 

@@ -10,9 +10,10 @@ CLEAR_CARGO, KILL_CARGO, DEFER_CARGO = 8, 16, 32
 IGNORE_HEALTH = 64
 DESTROYED, ATTACHMENT_REMOVED, NEW_MESSAGE = 1, 2, 3
 TRANSPORT_UNLOADED_OR_REMOVED, LEFT_TRANSPORT = 4, 5
-TRANSPORTING_NEW_UNIT, ENTERED_TRANSPORT = 6, 7
+TRANSPORTING_NEW_UNIT, ENTERED_TRANSPORT, TEAM_CHANGED = 6, 7, 8
 TRANSPORT_COUNT_UNITS, TRANSPORT_UNLOADING, TRANSPORT_ALLOW_NEUTRAL = 1, 2, 4
 TRANSPORT_BLOCK_AIR_WATER, TRANSPORT_BLOCK_CARRIERS, TRANSPORT_CANNOT_BE_LOADED = 8, 16, 32
+TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_KEEP_CARGO_TEAM = 64, 128, 256
 ADD_ENERGY = 1
 MESSAGE_NONE, MESSAGE_SELF, MESSAGE_EVENT_SOURCE = 0, 1, 2
 
@@ -145,6 +146,7 @@ def load(path):
         "set_cargo_condition": [C.c_uint32, NullableCargoCondition, C.c_void_p],
         "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_attachment_build": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
+        "set_attachment_keep_team": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "attach_created": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_build_progress": [C.c_uint32, C.c_float],
         "set_paid_build_progress": [C.c_uint32, C.c_float],

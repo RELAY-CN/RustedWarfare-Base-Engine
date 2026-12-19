@@ -177,13 +177,14 @@ static void attachment_rollback(void) {
 
 static void cargo_rollback(void) {
     unsigned failures=0;
-    for (unsigned mode=0; mode<8; ++mode) for (size_t nth=1;; ++nth) {
+    for (unsigned mode=0; mode<10; ++mode) for (size_t nth=1;; ++nth) {
         fail_at=0;
         rw_world *w=NULL;
         rw_world_config cfg={3,32,32,20,20,123,0};
         REQUIRE(RW_OK == rw_world_create(&cfg,&w));
         for (uint32_t id=1; id<=3; ++id) {
             rw_unit_state u={.id=id,.mass=100,.radius=5,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+                .team=mode==6 && id==1 ? -1 : (int32_t)id,
                 .motion={.x=100,.y=100,.y_scale=1}};
             rw_health_state h={.health=100,.max_health=100,.build_progress=1};
             REQUIRE(RW_OK == rw_world_add(w,&u));
@@ -201,6 +202,14 @@ static void cargo_rollback(void) {
         REQUIRE(RW_OK == rw_world_set_events(w,1,&events,&listener));
         REQUIRE(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
         rw_transport_rules rules={.capacity=3,.slots_needed=1,.tag_count=1};
+        if (mode==6) rules.flags=RW_TRANSPORT_ALLOW_NEUTRAL|RW_TRANSPORT_ADOPT_TEAM;
+        if (mode==9) {
+            rules.flags=RW_TRANSPORT_NEUTRAL_WHEN_EMPTY;
+            REQUIRE(RW_OK == rw_world_set_cargo(w,1,cargo,1));
+            REQUIRE(RW_OK == rw_world_attach(w,1,3,0));
+            listener.event=RW_EVENT_TEAM_CHANGED;
+            REQUIRE(RW_OK == rw_world_set_events(w,3,&events,&listener));
+        }
         REQUIRE(RW_OK == rw_world_set_transport_rules(w,1,&rules,(uint32_t[]){7}));
         if (mode>=4 && mode<=6) {
             /* 父事件恰好填满初始队列，再让子事件触发扩容。 */
@@ -228,12 +237,13 @@ static void cargo_rollback(void) {
             mode==2 ? rw_world_update_attachments(w,1) : mode==3 ? rw_world_step(w,1) :
             mode==4 ? rw_world_load_cargo_unchecked(w,1,2) : mode==5 ? rw_world_remove_cargo(w,1,2) :
             mode==6 ? rw_world_try_load_cargo(w,1,2,0,&loaded) :
-            rw_world_set_transport_rules(w,1,&rules,(uint32_t[]){8});
+            mode==7 ? rw_world_set_transport_rules(w,1,&rules,(uint32_t[]){8}) :
+            mode==8 ? rw_world_set_attachment_keep_team(w,1,flags,2) : rw_world_detach(w,3);
         fail_at=0;
         if (result==RW_ALLOCATION) {
             ++failures;
             REQUIRE(live==live_allocations && !memcmp(before,w->current.entries,sizeof(before)));
-            REQUIRE(!memcmp(cargo,w->current.entries[0].cargo,sizeof(cargo)));
+            REQUIRE(!memcmp(cargo,w->current.entries[0].cargo,before[0].cargo_count*sizeof(*cargo)));
             REQUIRE(!memcmp(slots,w->current.entries[0].attachments,sizeof(slots)));
             REQUIRE(!memcmp(&queued,w->current.events,sizeof(queued)));
             REQUIRE(w->config.time_ms==123 && w->config.tick==0 && w->current.event_count==1);
@@ -244,7 +254,7 @@ static void cargo_rollback(void) {
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;
     }
-    REQUIRE(failures>=15);
+    REQUIRE(failures>=20);
     printf("Cargo allocation rollback: %u injected failures, set/rules/update/step/load/remove, no retained allocations\n",failures);
 }
 
@@ -267,6 +277,12 @@ static void cargo_invalid_reference(void) {
     int32_t used=17;
     REQUIRE(RW_NOT_FOUND == rw_world_cargo_slots_used(w,1,&used) && used==17);
     REQUIRE(RW_NOT_FOUND == rw_world_clear_cargo(w,1,0));
+    w->current.entries[0].unit.team=-1;
+    rw_transport_rules rules={.flags=RW_TRANSPORT_ADOPT_TEAM};
+    REQUIRE(RW_OK == rw_world_set_transport_rules(w,1,&rules,NULL));
+    uint64_t before=checked_hash(w);
+    REQUIRE(RW_NOT_FOUND == rw_world_load_cargo_unchecked(w,1,2));
+    REQUIRE(before==checked_hash(w));
     uint32_t count=0, id=0;
     REQUIRE(RW_CAPACITY == rw_world_get_cargo(w,1,&count,NULL,0) && count==1);
     REQUIRE(RW_OK == rw_world_get_cargo(w,1,&count,&id,1) && id==99);
@@ -603,7 +619,7 @@ int main(void) {
     REQUIRE(RW_ALLOCATION == rw_world_attach_created(w,1,(uint32_t[]){2},1));
     fail_at=0;
     REQUIRE(!memcmp(&saved,&w->current.entries[0],sizeof(saved)) && live_allocations==initial_live);
-    REQUIRE(!w->current.entries[0].attachment_build[0]);
+    REQUIRE(!w->current.entries[0].attachment_options[0]);
     REQUIRE(RW_OK == rw_world_attach(w,1,2,0));
     allocation_calls=0; fail_at=1;
     REQUIRE(RW_OK == rw_world_update_attachments(w,1) && allocation_calls==0);

@@ -93,6 +93,7 @@ public final class Lifecycle {
                 world.setAttachmentTargets(3,arena.allocateFrom(JAVA_INT,RwWorld.ONLY_PARENT_TARGET));
                 world.setAttachmentCargo(3,arena.allocateFrom(JAVA_INT,1));
                 world.setAttachmentBuild(3, arena.allocateFrom(JAVA_INT, 1));
+                world.setAttachmentKeepTeam(3, arena.allocateFrom(JAVA_INT, 1));
                 world.setTargetTimer(4,9);
                 world.attach(3,4,0);
                 world.setTransportParent(3,0); world.setTransportParent(4,3);
@@ -125,12 +126,16 @@ public final class Lifecycle {
                 }
                 world.setBuildProgress(3, 1);
                 world.detach(4);
+                world.setTransportRules(3,arena.allocateFrom(JAVA_INT,2,1,RwWorld.TRANSPORT_NEUTRAL_WHEN_EMPTY,0,0,0),MemorySegment.NULL);
                 world.loadCargoUnchecked(3,4);
                 world.removeCargo(3,4);
+                world.getObject(3,state);
+                if (RwWorld.word(state,RwWorld.TEAM)!=-1) throw new AssertionError("Expected neutral carrier");
                 world.getCargo(3,cargoCount,cargo);
                 if (cargoCount.get(JAVA_INT,0)!=0) throw new AssertionError("Cargo must be empty after removal");
                 var tags=arena.allocateFrom(JAVA_INT,71);
-                var rules=arena.allocateFrom(JAVA_INT,2,1,0,1<<RwWorld.MOVE_WATER,0,1);
+                var rules=arena.allocateFrom(JAVA_INT,2,1,RwWorld.TRANSPORT_ALLOW_NEUTRAL|RwWorld.TRANSPORT_ADOPT_TEAM,
+                                             1<<RwWorld.MOVE_WATER,0,1);
                 try {
                     world.setTransportRules(3,rules,MemorySegment.NULL);
                     throw new AssertionError("Missing tags accepted");
@@ -150,6 +155,9 @@ public final class Lifecycle {
                 if (loaded.get(JAVA_INT,0)!=1) throw new AssertionError("Expected eligible cargo");
                 world.tryLoadCargo(3,4,false,loaded);
                 if (loaded.get(JAVA_INT,0)!=1) throw new AssertionError("Expected successful load");
+                world.getObject(3,state);
+                if (RwWorld.word(state,RwWorld.TEAM)!=RwWorld.word(unit,RwWorld.TEAM))
+                    throw new AssertionError("Expected passenger team");
                 world.cargoSlotsUsed(3,cargoCount);
                 if (cargoCount.get(JAVA_INT,0)!=2) throw new AssertionError("Expected two slots");
                 world.tryLoadCargo(3,4,false,loaded);

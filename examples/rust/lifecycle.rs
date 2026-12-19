@@ -89,6 +89,7 @@ fn main() {
         assert_eq!(0, rw_world_set_attachment_targets(world, 3, [ONLY_PARENT_TARGET].as_ptr(), 1));
         assert_eq!(0, rw_world_set_attachment_cargo(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_attachment_build(world, 3, [1].as_ptr(), 1));
+        assert_eq!(0, rw_world_set_attachment_keep_team(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
         assert_eq!(0, rw_world_set_transport_parent(world, 3, 0));
@@ -121,12 +122,18 @@ fn main() {
         assert_eq!((0.5, 0.5), (state.health.build_progress, paid));
         assert_eq!(0, rw_world_set_build_progress(world, 3, 1.));
         assert_eq!(0, rw_world_detach(world, 4));
+        let empty = TransportRules { capacity: 2, slots_needed: 1, flags: TRANSPORT_NEUTRAL_WHEN_EMPTY,
+                                     ..Default::default() };
+        assert_eq!(0, rw_world_set_transport_rules(world, 3, &empty, std::ptr::null()));
         assert_eq!(0, rw_world_load_cargo_unchecked(world, 3, 4));
         assert_eq!(0, rw_world_remove_cargo(world, 3, 4));
+        assert_eq!(0, rw_world_get_object(world, 3, &mut state));
+        assert_eq!(-1, state.unit.team);
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(0, cargo_count);
         assert_eq!(size_of::<TransportRules>(), rw_transport_rules_size() as usize);
         let parent = TransportRules { capacity: 2, slots_needed: 1, movement_mask: 1 << MOVE_WATER,
+                                      flags: TRANSPORT_ALLOW_NEUTRAL | TRANSPORT_ADOPT_TEAM,
                                       accepted_tag_count: 1, ..Default::default() };
         let child = TransportRules { slots_needed: 2, tag_count: 1, ..Default::default() };
         assert_eq!(0, rw_world_set_transport_rules(world, 3, &parent, [71].as_ptr()));
@@ -142,6 +149,8 @@ fn main() {
         assert_eq!(1, loaded);
         assert_eq!(0, rw_world_try_load_cargo(world, 3, 4, 0, &mut loaded));
         assert_eq!(1, loaded);
+        assert_eq!(0, rw_world_get_object(world, 3, &mut state));
+        assert_eq!(unit.team, state.unit.team);
         assert_eq!(0, rw_world_cargo_slots_used(world, 3, &mut used));
         assert_eq!(2, used);
         assert_eq!(0, rw_world_try_load_cargo(world, 3, 4, 0, &mut loaded));

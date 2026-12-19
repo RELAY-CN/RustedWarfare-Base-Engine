@@ -18,12 +18,16 @@ pub const TRANSPORT_UNLOADED_OR_REMOVED: u32 = 4;
 pub const LEFT_TRANSPORT: u32 = 5;
 pub const TRANSPORTING_NEW_UNIT: u32 = 6;
 pub const ENTERED_TRANSPORT: u32 = 7;
+pub const TEAM_CHANGED: u32 = 8;
 pub const TRANSPORT_COUNT_UNITS: u32 = 1;
 pub const TRANSPORT_UNLOADING: u32 = 2;
 pub const TRANSPORT_ALLOW_NEUTRAL: u32 = 4;
 pub const TRANSPORT_BLOCK_AIR_WATER: u32 = 8;
 pub const TRANSPORT_BLOCK_CARRIERS: u32 = 16;
 pub const TRANSPORT_CANNOT_BE_LOADED: u32 = 32;
+pub const TRANSPORT_ADOPT_TEAM: u32 = 64;
+pub const TRANSPORT_NEUTRAL_WHEN_EMPTY: u32 = 128;
+pub const TRANSPORT_KEEP_CARGO_TEAM: u32 = 256;
 pub const ADD_ENERGY: u32 = 1;
 pub const MESSAGE_NONE: u32 = 0;
 pub const MESSAGE_SELF: u32 = 1;
@@ -152,7 +156,7 @@ unsafe extern "C" {
         allow_other_team: u32, allowed: *mut u32) -> i32;
     pub fn rw_world_try_load_cargo(world: *mut c_void, parent_id: u32, child_id: u32,
         allow_other_team: u32, loaded: *mut u32) -> i32;
-    /// 直接装入并通知双方，跳过容量、资格判断和中立换队。
+    /// 跳过容量和资格判断，装入后按规则换队并通知双方。
     pub fn rw_world_load_cargo_unchecked(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
     /// 运输父匹配时移出并通知双方，保持原位置和订单。
     pub fn rw_world_remove_cargo(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
@@ -164,6 +168,8 @@ unsafe extern "C" {
     pub fn rw_world_set_attachment_cargo(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     /// 首次挂载前设置每槽是否继承父建造进度，默认全开。
     pub fn rw_world_set_attachment_build(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
+    /// 首次挂载前设置各槽是否保留子单位队伍，每槽一个 0 或 1，默认全关。
+    pub fn rw_world_set_attachment_keep_team(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     /// 按槽传入新建子单位 ID，0 跳过，整批挂载后只更新一次父组件。
     pub fn rw_world_attach_created(world: *mut c_void, parent_id: u32, child_ids: *const u32, count: u32) -> i32;
     /// 调整活单位主进度，跨越完工阈值时重新登记，保留已结算进度。

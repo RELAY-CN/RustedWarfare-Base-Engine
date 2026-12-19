@@ -42,9 +42,10 @@ public final class RwWorld implements AutoCloseable {
     public static final int ONLY_PARENT_TARGET=1, INHERIT_TARGET_IF_EMPTY=2;
     public static final int DESTROYED=1, ATTACHMENT_REMOVED=2, NEW_MESSAGE=3, ADD_ENERGY=1;
     public static final int TRANSPORT_UNLOADED_OR_REMOVED=4, LEFT_TRANSPORT=5;
-    public static final int TRANSPORTING_NEW_UNIT=6, ENTERED_TRANSPORT=7;
+    public static final int TRANSPORTING_NEW_UNIT=6, ENTERED_TRANSPORT=7, TEAM_CHANGED=8;
     public static final int TRANSPORT_COUNT_UNITS=1, TRANSPORT_UNLOADING=2, TRANSPORT_ALLOW_NEUTRAL=4,
-        TRANSPORT_BLOCK_AIR_WATER=8, TRANSPORT_BLOCK_CARRIERS=16, TRANSPORT_CANNOT_BE_LOADED=32;
+        TRANSPORT_BLOCK_AIR_WATER=8, TRANSPORT_BLOCK_CARRIERS=16, TRANSPORT_CANNOT_BE_LOADED=32,
+        TRANSPORT_ADOPT_TEAM=64, TRANSPORT_NEUTRAL_WHEN_EMPTY=128, TRANSPORT_KEEP_CARGO_TEAM=256;
     /** 依次为容量、自身占格、标志、移动掩码、自身标签数、接收标签数。 */
     public static final MemoryLayout TRANSPORT_RULES=MemoryLayout.sequenceLayout(6,JAVA_INT);
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
@@ -57,7 +58,7 @@ public final class RwWorld implements AutoCloseable {
         OBJECT_LIFECYCLE=OBJECT_HEALTH+RwCombat.HEALTH.byteSize();
     // ABI 字偏移，绑定只描述布局，不参与模拟计算。
     public static final int X=0,Y=1,PUSH_X=4,PUSH_Y=5,HEADING=6,THROTTLE=9,SPEED=10,
-        ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,LEADER_ID=28,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
+        ACCELERATION=11,DECELERATION=12,Y_SCALE=13,TURN_SPEED=14,RADIUS=21,MASS=22,ID=25,TEAM=26,LEADER_ID=28,LAST_CONTACT=32,FLAGS=34,NEXT_QUERY_MS=36;
     public static final int FORMATION_SIZE=3;
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
@@ -74,7 +75,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
     private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setDeathFall,getDeathFall;
-    private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo;
+    private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo,setAttachmentKeepTeam;
     private final MethodHandle loadCargoUnchecked,removeCargo;
     private final MethodHandle setTransportRules,cargoSlotsUsed,canLoadCargo,tryLoadCargo;
     private final MethodHandle setAttachmentBuild, attachCreated, setBuildProgress, setPaidBuildProgress, getPaidBuildProgress;
@@ -189,6 +190,7 @@ public final class RwWorld implements AutoCloseable {
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             var slots = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT);
             setAttachmentBuild = bind("rw_world_set_attachment_build", slots);
+            setAttachmentKeepTeam = bind("rw_world_set_attachment_keep_team", slots);
             attachCreated = bind("rw_world_attach_created", slots);
             var progress = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_FLOAT);
             setBuildProgress = bind("rw_world_set_build_progress", progress);
@@ -398,7 +400,7 @@ public final class RwWorld implements AutoCloseable {
         check((int)tryLoadCargo.invokeExact(handle(),parentId,childId,allowOtherTeam ? 1:0,
             RwCombat.sized(loaded,JAVA_INT,true)));
     }
-    /** 直接装入并通知双方，跳过容量、资格判断和中立换队。 */
+    /** 跳过容量和资格判断，装入后按规则换队并通知双方。 */
     public void loadCargoUnchecked(int parentId,int childId) throws Throwable {
         check((int)loadCargoUnchecked.invokeExact(handle(),parentId,childId));
     }
@@ -464,6 +466,10 @@ public final class RwWorld implements AutoCloseable {
      */
     public void setAttachmentBuild(int id, MemorySegment enabled) throws Throwable {
         check((int) setAttachmentBuild.invokeExact(handle(), id, enabled, slotCount(enabled)));
+    }
+    /** 首次挂载前设置各槽是否保留子单位队伍，每槽一个 0 或 1，默认全关。 */
+    public void setAttachmentKeepTeam(int id, MemorySegment enabled) throws Throwable {
+        check((int) setAttachmentKeepTeam.invokeExact(handle(), id, enabled, slotCount(enabled)));
     }
     /**
      * 逆序挂载新建子单位，成功挂载后统一更新一次父组件。
