@@ -86,6 +86,17 @@ def set_transport_rules(lib, world, identity, rules, tags=None):
     return lib.rw_world_set_transport_rules(world, identity, C.byref(rules), tags)
 
 
+class UnloadRules(C.Structure):
+    """显式卸载规则。传零距离不驶离，未调用 setter 时世界默认角度 180、距离 70。"""
+    _fields_ = [(name, C.c_float) for name in ("offset_x", "offset_y", "angle", "height_offset")] + [
+        ("keep_height", C.c_uint32), ("move_distance", C.c_float), ("keep_orders", C.c_uint32)]
+
+
+class UnloadState(C.Structure):
+    """待避碰的载具和剩余时间。当前排除对象见 UnitState.excluded_id。"""
+    _fields_ = [("carrier_id", C.c_uint32), ("remaining", C.c_float)]
+
+
 class EventListener(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("event", "action_flags", "recursion_limit", "message_target")] + [("energy_add", C.c_float)]
 
@@ -105,6 +116,7 @@ def load(path):
                          ("rw_attachment_transform_size", AttachmentTransform),
                          ("rw_death_fall_state_size", DeathFallState),
                          ("rw_transport_rules_size", TransportRules),
+                         ("rw_unload_rules_size", UnloadRules), ("rw_unload_state_size", UnloadState),
                          ("rw_event_listener_size", EventListener), ("rw_queued_event_size", QueuedEvent)):
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -142,11 +154,16 @@ def load(path):
         "try_load_cargo": [C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "load_cargo_unchecked": [C.c_uint32, C.c_uint32],
         "remove_cargo": [C.c_uint32, C.c_uint32],
+        "set_unload_rules": [C.c_uint32, C.POINTER(UnloadRules)],
+        "get_unload_state": [C.c_uint32, C.POINTER(UnloadState)],
+        "unload_cargo": [C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "unload_last_cargo": [C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "clear_cargo": [C.c_uint32, C.c_uint32],
         "set_cargo_condition": [C.c_uint32, NullableCargoCondition, C.c_void_p],
         "set_attachment_cargo": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_attachment_build": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_attachment_keep_team": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
+        "set_attachment_unload_position": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "attach_created": [C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32],
         "set_build_progress": [C.c_uint32, C.c_float],
         "set_paid_build_progress": [C.c_uint32, C.c_float],

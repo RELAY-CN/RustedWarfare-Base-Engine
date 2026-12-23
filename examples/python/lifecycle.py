@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState,
                           EventState, EventListener, QueuedEvent, NEW_MESSAGE, ADD_ENERGY, MESSAGE_SELF,
                           load, CargoCondition, KEEP_WRECK, CLEAR_COLLIDABLE, BUILDING, IGNORE_HEALTH,
-                          CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules,
+                          CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules, UnloadRules, UnloadState,
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL)
 from rw_combat import HealthState, DamageResult, TargetState
 from rw_world import WorldConfig, UnitState
@@ -82,6 +82,7 @@ try:
     assert lib.rw_world_set_attachment_cargo(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_attachment_build(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_attachment_keep_team(world, 3, (C.c_uint32 * 1)(1), 1) == 0
+    assert lib.rw_world_set_attachment_unload_position(world, 3, (C.c_uint32 * 1)(1), 1) == 0
     assert lib.rw_world_set_target_timer(world, 4, 9) == 0
     assert lib.rw_world_attach(world, 3, 4, 0) == 0
     assert lib.rw_world_set_transport_parent(world, 3, 0) == 0
@@ -140,6 +141,14 @@ try:
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0
     assert cargo_count.value == 1 and cargo[0] == 4
     assert lib.rw_world_get_transport_parent(world, 4, C.byref(carrier)) == 0 and carrier.value == 0
+    exclusion = UnloadState()
+    assert lib.rw_world_set_unload_rules(world, 3, C.byref(UnloadRules(angle=180))) == 0
+    assert lib.rw_world_unload_cargo(world, 3, 4, 1, 0, C.byref(loaded)) == 0 and loaded.value == 1
+    assert lib.rw_world_get_unload_state(world, 4, C.byref(exclusion)) == 0
+    assert (exclusion.carrier_id, exclusion.remaining) == (3, 85)
+    assert lib.rw_world_unload_last_cargo(world, 3, 1, C.byref(loaded)) == 0 and loaded.value == 0
+    assert lib.rw_world_load_cargo_unchecked(world, 3, 4) == 0
+    assert lib.rw_world_update_attachments(world, 3) == 0
     assert lib.rw_world_clear_cargo(world, 3, 1) == 0
     assert lib.rw_world_get_cargo(world, 3, C.byref(cargo_count), cargo, 1) == 0 and cargo_count.value == 0
     assert lib.rw_world_check_death(world, 4) == 0

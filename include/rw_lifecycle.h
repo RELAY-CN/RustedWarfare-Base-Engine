@@ -141,6 +141,31 @@ RW_API int32_t rw_world_load_cargo_unchecked(rw_world *world, uint32_t parent_id
 /* 仅当真实运输父匹配时移除首个匹配成员、清引用并派发离舱事件。
  * 事件后按规则空舱回中立。关系不匹配返回 RW_OK 且不改状态。不会寻位、解绑或改动订单。 */
 RW_API int32_t rw_world_remove_cargo(rw_world *world, uint32_t parent_id, uint32_t child_id);
+/** 单次卸载的局部偏移、相对朝向（度）、高度增量和驶离距离。
+ * 未设置时 angle=180、move_distance=70，其余为零。显式传入零距离表示不驶离。 */
+typedef struct rw_unload_rules {
+    float offset_x, offset_y, angle, height_offset;
+    uint32_t keep_height; /**< 在乘员自身高度上叠加增量。 */
+    float move_distance;
+    uint32_t keep_orders; /**< 宿主求值的保留订单条件，开启时只清航点。 */
+} rw_unload_rules;
+typedef struct rw_unload_state {
+    uint32_t carrier_id;
+    float remaining;
+} rw_unload_state;
+RW_API uint32_t rw_unload_rules_size(void);
+RW_API uint32_t rw_unload_state_size(void);
+/** 复制载具规则。开关只接受 0/1，浮点须有限且绝对值不超过 1000000。 */
+RW_API int32_t rw_world_set_unload_rules(rw_world *world, uint32_t id, const rw_unload_rules *rules);
+/** 读取乘员待避碰的载具和剩余时间。当前排除对象见 unit.excluded_id，归零后下一次有效更新才清除。 */
+RW_API int32_t rw_world_get_unload_state(const rw_world *world, uint32_t id, rw_unload_state *state);
+/** 取出首个匹配成员后尝试卸载，缺少成员也执行。force 跳过寻位，negative_side 选择负侧，均只取 0/1。
+ * 受阻将该对象追加到舱尾，返回 RW_OK 和 0。成功返回 RW_OK 和 1。错误回滚且不写输出。 */
+RW_API int32_t rw_world_unload_cargo(rw_world *world, uint32_t parent_id, uint32_t child_id,
+    uint32_t force, uint32_t negative_side, uint32_t *unloaded);
+/** 按舱尾卸载，移出前偶数个成员选负侧。空舱返回 RW_OK 和 0，其余约定同指定卸载。 */
+RW_API int32_t rw_world_unload_last_cargo(rw_world *world, uint32_t parent_id, uint32_t force,
+    uint32_t *unloaded);
 /* 原版 h(bool)：按舱序清运输引用并移到父朝向后 9 单位，随后清舱；不解绑或派发卸载事件。
  * kill_contents 只接受 0/1；为 1 时货物须已有生命值，仅设为 -1，等待独立死亡检查。
  * 失败整体回滚，不刷新空间桶或推进时钟；可用于宿主已判定的延后清舱阶段。 */
@@ -158,6 +183,9 @@ RW_API int32_t rw_world_set_attachment_build(rw_world *world, uint32_t id,
 /** 首次挂载前复制各槽 onParentTeamChangeKeepCurrentTeam（0/1），默认全关。
  * 数量须等于非零定义槽数。开启的槽跳过父单位换队传播，不影响独立的货舱传播。 */
 RW_API int32_t rw_world_set_attachment_keep_team(rw_world *world, uint32_t id,
+    const uint32_t *enabled, uint32_t count);
+/** 首次挂载前按定义槽数复制原位卸载开关（0/1），默认全关。原位保留姿态、高度与速度，仍检查落点。 */
+RW_API int32_t rw_world_set_attachment_unload_position(rw_world *world, uint32_t id,
     const uint32_t *enabled, uint32_t count);
 /* 调整已启用生命周期的活单位主进度，跨越完工阈值时重新登记。已完工再传入 >=1 保留原值。
  * 不改变已结算进度。装入原始快照请用 rw_world_set_health。 */

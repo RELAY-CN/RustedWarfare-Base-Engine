@@ -13,7 +13,7 @@ from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from rw_combat import DamageResult, HealthState, TargetState
 from rw_engine import Vec2, Motion
-from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, load
+from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, UnloadRules, UnloadState, load
 from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_NEUTRAL, TRANSPORT_COUNT_UNITS,
                           TRANSPORT_BLOCK_AIR_WATER, TRANSPORT_BLOCK_CARRIERS, TRANSPORT_UNLOADING,
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_KEEP_CARGO_TEAM)
@@ -561,7 +561,8 @@ def death_fall_cases(seed, scenes):
 
 def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False,
              include_events=False, include_transforms=False, include_target_timers=False,
-             include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False):
+             include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False,
+             include_unload=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -644,6 +645,13 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_cargo(world, identity, C.byref(count), ids, len(ids)):
                 raise RuntimeError("Cannot read cargo members")
             values += [count.value] + list(ids)
+    if include_unload:
+        for identity in created:
+            pending, state = UnloadState(), ObjectState()
+            if lib.rw_world_get_unload_state(world, identity, C.byref(pending)) or lib.rw_world_get_object(
+                    world, identity, C.byref(state)):
+                raise RuntimeError("Cannot read unload state")
+            values += [pending.carrier_id, bits(pending.remaining), state.unit.excluded_id]
     if include_fall:
         for identity in created:
             fall = DeathFallState()
@@ -691,13 +699,14 @@ _ARG_COUNTS = {
     "pose": 6, "updateAttachments": 3, "emit": 3, "process": 0, "attach": 4,
     "detach": 2, "footprint": 11, "buildings": 1, "move": 3, "kill": 2,
     "check": 2, "erase": 2, "damage": 4, "remove": 2, "dump": 0,
+    "unloadState": 0, "unload": 4, "unloadLast": 2, "unloadRules": 8,
 }
 # 变长参数的头部以数量结尾，随后逐项读取。tiles 按字节，其余结构按 32 位字。
 _ARRAY_ARGS = {
     "tiles": (1, C.sizeof(MapTile)), "layers": (1, 8),
     "transforms": (2, C.sizeof(AttachmentTransform) // 4), "events": (4, C.sizeof(EventListener) // 4),
     "attachmentTargets": (2, 1), "attachmentCargo": (2, 1), "attachmentBuild": (2, 1),
-    "attachmentKeepTeam": (2, 1),
+    "attachmentKeepTeam": (2, 1), "unloadSlots": (2, 1), "attachmentUnloadPosition": (2, 1),
     "attachCreated": (2, 1), "cargo": (2, 1), "form": (2, 1), "attachments": (3, 1), "targets": (4, 1),
 }
 
@@ -750,6 +759,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
     include_fall = False
     include_build = False
     include_teams = False
+    include_unload = False
     map_cells, pending_lifecycle = 0, {}
     try:
         for index, line in enumerate(lines):
@@ -773,6 +783,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_fall = False
                 include_build = False
                 include_teams = False
+                include_unload = False
                 map_cells, pending_lifecycle = 0, {}
             elif op in ("add", "custom"):
                 unit, health = decode(tokens[:38], UnitState), decode(tokens[38:49], HealthState)
@@ -823,11 +834,19 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_target_timers = True
             elif op == "teamState":
                 include_teams = True
-            elif op in ("attachmentCargo", "cargo", "attachmentBuild", "attachmentKeepTeam", "attachCreated"):
+            elif op == "unloadState":
+                include_unload = True
+            elif op == "unloadSlots":
+                identity, count, *enabled = uint32_args(tokens, index + 1)
+                status = lib.rw_world_set_attachment_unload_position(
+                    world, identity, (C.c_uint32 * count)(*enabled), count)
+            elif op in ("attachmentCargo", "cargo", "attachmentBuild", "attachmentKeepTeam",
+                        "attachmentUnloadPosition", "attachCreated"):
                 identity, count, *values = uint32_args(tokens, index + 1)
                 method = {"attachmentCargo": lib.rw_world_set_attachment_cargo, "cargo": lib.rw_world_set_cargo,
                           "attachmentBuild": lib.rw_world_set_attachment_build,
                           "attachmentKeepTeam": lib.rw_world_set_attachment_keep_team,
+                          "attachmentUnloadPosition": lib.rw_world_set_attachment_unload_position,
                           "attachCreated": lib.rw_world_attach_created}[op]
                 status = method(world, identity, (C.c_uint32 * count)(*values), count)
                 if op == "cargo": include_cargo = True
@@ -848,6 +867,11 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 except (ValueError, struct.error) as error:
                     raise ValueError(f"Invalid transportRules word at input {index + 1}") from error
                 status = set_transport_rules(lib, world, identity, rules, tags)
+            elif op == "unloadRules":
+                identity, = uint32_args(tokens[:1], index + 1)
+                rules = decode(tokens[1:], UnloadRules)
+                status = lib.rw_world_set_unload_rules(world, identity, C.byref(rules))
+                include_unload = True
             elif op == "movement":
                 identity, movement = uint32_args(tokens, index + 1)
                 state = TerrainState()
@@ -869,6 +893,14 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 method = lib.rw_world_load_cargo_unchecked if op == "loadCargo" else lib.rw_world_remove_cargo
                 status = method(world, *uint32_args(tokens, index + 1))
                 include_cargo = True
+            elif op in ("unload", "unloadLast"):
+                unloaded = C.c_uint32()
+                args = uint32_args(tokens, index + 1)
+                method = lib.rw_world_unload_cargo if op == "unload" else lib.rw_world_unload_last_cargo
+                status = method(world, *args, C.byref(unloaded))
+                cargo_results.append(unloaded.value)
+                include_unload = include_cargo = True
+                include_transport = include_transforms = include_target_timers = True
             elif op == "clearCargo":
                 status = lib.rw_world_clear_cargo(world, *uint32_args(tokens, index + 1))
             elif op == "pose":
@@ -954,7 +986,8 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 if not status:
                     expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
                                              include_attachments, include_events, include_transforms, include_target_timers,
-                                             include_transport, include_cargo, include_fall, include_build, include_teams))
+                                             include_transport, include_cargo, include_fall, include_build, include_teams,
+                                             include_unload))
                     if cargo_results:
                         expected[-1] += " " + hexwords(cargo_results)
                         cargo_results.clear()
@@ -981,7 +1014,9 @@ def run(args, output, report):
     subprocess.run(["javac", "-J-Duser.language=en", "-encoding", "UTF-8", "-cp", str(args.asm_jar.resolve()),
                     "-d", str(classes), *[str(ROOT / "tests/oracle" / n) for n in
                     ("ReferenceMath.java", "ReferenceUnits.java", "ReferenceWorld.java", "ReferenceMap.java", "ReferenceLifecycle.java")]], check=True)
-    if args.death_fall:
+    if args.cargo_unload:
+        lines = (ROOT / "tests/fixtures/cargo-unload.txt").read_text(encoding="utf-8").splitlines()
+    elif args.death_fall:
         lines = death_fall_cases(args.seed, args.scenes)
     elif args.health_death:
         lines = health_death_cases(args.seed, args.scenes)
@@ -1052,13 +1087,15 @@ def main():
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
     parser.add_argument("--cargo-team", action="store_true", help="Compare neutral carrier team changes and propagation")
+    parser.add_argument("--cargo-unload", action="store_true", help="Compare real cargo unload placement, orders and exclusion timing")
     parser.add_argument("--health-death", action="store_true", help="Compare custom health death suppression, damage and forced death")
     parser.add_argument("--death-fall", action="store_true", help="Compare real custom updates, fall motion, landing cargo and liquid sinking")
     args = parser.parse_args()
     if args.scenes < 1: parser.error("--scenes must be positive")
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
-            args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team)) > 1:
+            args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
+            args.cargo_unload)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1074,6 +1111,7 @@ def main():
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,
+              "cargo_unload": args.cargo_unload,
               "health_death": args.health_death,
               "death_fall": args.death_fall,
               "references": {}, "started_at": datetime.now(timezone.utc).isoformat()}

@@ -31,6 +31,9 @@ typedef struct rw_world_entry {
     uint32_t *attachment_options;
     uint32_t *cargo, cargo_count;
     rw_transport_rules transport;
+    rw_unload_rules unload;
+    rw_unload_state exclusion;
+    uint32_t clear_exclusion;
     uint32_t *transport_tags;
     uint32_t transport_parent_id, transport_configured;
     rw_cargo_condition cargo_condition;
@@ -204,6 +207,8 @@ uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); 
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
 uint32_t rw_death_fall_state_size(void) { return (uint32_t)sizeof(rw_death_fall_state); }
 uint32_t rw_transport_rules_size(void) { return (uint32_t)sizeof(rw_transport_rules); }
+uint32_t rw_unload_rules_size(void) { return (uint32_t)sizeof(rw_unload_rules); }
+uint32_t rw_unload_state_size(void) { return (uint32_t)sizeof(rw_unload_state); }
 _Static_assert(sizeof(rw_event_state) == 12, "event state ABI layout");
 _Static_assert(sizeof(rw_event_listener) == 20, "event listener ABI layout");
 _Static_assert(sizeof(rw_queued_event) == 36, "queued event ABI layout");
@@ -299,6 +304,7 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         mark_reference(w,e->targets.attack_target_id,&length);
         mark_reference(w,e->attachment.parent_id,&length);
         mark_reference(w,e->transport_parent_id,&length);
+        mark_reference(w,e->exclusion.carrier_id,&length);
         for (uint32_t j = 0; j < e->cargo_count; ++j) mark_reference(w,e->cargo[j],&length);
         for (uint32_t j = 0; j < e->attachment.stored_slot_count; ++j)
             mark_reference(w,e->attachments[j].unit_id,&length);
@@ -439,6 +445,7 @@ int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
                           .paid_build_progress=1, .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
                           .terrain={.movement_type=RW_MOVE_LAND}, .transport={.slots_needed=1},
+                          .unload={.angle=180,.move_distance=70},
                           .previous=-1, .next=-1, .listed=1, .present=1,
                           .object_previous=world->current.object_tail, .object_next=-1};
     if (world->current.object_tail < 0) world->current.object_head = (int32_t)slot;
@@ -467,6 +474,7 @@ int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
     if (e->attachment.parent_id && (unit->flags & RW_UNIT_COLLIDABLE)) return RW_INVALID;
     if (e->transport_configured && ((unit->flags & RW_UNIT_TRANSPORTED) != 0) != (e->transport_parent_id != 0))
         return RW_INVALID;
+    if (unit->excluded_id!=e->unit.excluded_id) world->current.entries[slot].clear_exclusion=0;
     world->current.entries[slot].unit = *unit;
     return RW_OK;
 }
@@ -835,6 +843,25 @@ int32_t rw_world_set_transport_rules(rw_world *w, uint32_t id, const rw_transpor
     return RW_OK;
 }
 
+int32_t rw_world_set_unload_rules(rw_world *w, uint32_t id, const rw_unload_rules *rules) {
+    if (!w || w->callback_depth || !rules || rules->keep_height>1 || rules->keep_orders>1 ||
+        !rw_finite_game_value(rules->offset_x) || !rw_finite_game_value(rules->offset_y) ||
+        !rw_finite_game_value(rules->angle) || !rw_finite_game_value(rules->height_offset) ||
+        !rw_finite_game_value(rules->move_distance)) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    w->current.entries[slot].unload=*rules;
+    return RW_OK;
+}
+
+int32_t rw_world_get_unload_state(const rw_world *w, uint32_t id, rw_unload_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *state=w->current.entries[slot].exclusion;
+    return RW_OK;
+}
+
 int32_t rw_world_cargo_slots_used(const rw_world *w, uint32_t id, int32_t *used) {
     if (!w || !used) return RW_INVALID;
     int32_t slot=find_slot(w,id);
@@ -963,8 +990,8 @@ int32_t rw_world_set_cargo_condition(rw_world *w, uint32_t id,
     return RW_OK;
 }
 
-/* 哈希 v3 的槽开关字保留低位建造开关，保队默认关闭，原有状态编码不变。 */
-enum { SLOT_BUILD = 1u, SLOT_KEEP_TEAM = 2u };
+/* 哈希 v4 的槽开关字保留低位建造开关，保队默认关闭，原有状态编码不变。 */
+enum { SLOT_BUILD = 1u, SLOT_KEEP_TEAM = 2u, SLOT_UNLOAD_POSITION = 4u };
 
 static uint32_t attachment_options(const rw_world_entry *parent, uint32_t index) {
     return parent->attachment_options ? parent->attachment_options[index] : SLOT_BUILD;
@@ -1001,6 +1028,10 @@ int32_t rw_world_set_attachment_build(rw_world *w, uint32_t id, const uint32_t *
 
 int32_t rw_world_set_attachment_keep_team(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
     return set_attachment_switches(w,id,enabled,count,SLOT_KEEP_TEAM);
+}
+
+int32_t rw_world_set_attachment_unload_position(rw_world *w, uint32_t id, const uint32_t *enabled, uint32_t count) {
+    return set_attachment_switches(w,id,enabled,count,SLOT_UNLOAD_POSITION);
 }
 
 static void inherit_build_progress(const rw_world_entry *parent, rw_world_entry *child, uint32_t index) {
@@ -2098,43 +2129,59 @@ static int32_t cargo_transfer_pending(rw_world *w, uint32_t parent, uint32_t chi
     return RW_OK;
 }
 
-int32_t rw_world_load_cargo_unchecked(rw_world *w, uint32_t parent_id, uint32_t child_id) {
-    if (!w || w->callback_depth) return RW_INVALID;
-    int32_t parent_slot=find_slot(w,parent_id), child_slot=find_slot(w,child_id);
-    if (parent_slot<0 || child_slot<0) return RW_NOT_FOUND;
-    uint32_t count=w->current.entries[parent_slot].cargo_count;
+static int32_t append_cargo_copy(rw_world_entry *parent, uint32_t child_id) {
+    uint32_t count=parent->cargo_count;
     if (count>=INT32_MAX || SIZE_MAX/(count+1)<sizeof(uint32_t)) return RW_CAPACITY;
     uint32_t *cargo=malloc((size_t)(count+1)*sizeof(*cargo));
     if (!cargo) return RW_ALLOCATION;
-    begin_step(w);
-    rw_world_entry *parent=&w->pending.entries[parent_slot];
     if (count) memcpy(cargo,parent->cargo,(size_t)count*sizeof(*cargo));
     cargo[count]=child_id;
     parent->cargo=cargo;
     parent->cargo_count=count+1;
+    return RW_OK;
+}
+
+int32_t rw_world_load_cargo_unchecked(rw_world *w, uint32_t parent_id, uint32_t child_id) {
+    if (!w || w->callback_depth) return RW_INVALID;
+    int32_t parent_slot=find_slot(w,parent_id), child_slot=find_slot(w,child_id);
+    if (parent_slot<0 || child_slot<0) return RW_NOT_FOUND;
+    begin_step(w);
+    int32_t result=append_cargo_copy(&w->pending.entries[parent_slot],child_id);
+    if (result!=RW_OK) return result;
     set_transport_parent(&w->pending.entries[child_slot],parent_id);
-    int32_t result=cargo_transfer_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
+    result=cargo_transfer_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,1);
     return finish_attachment_update(w,result);
+}
+
+static uint32_t cargo_index(const rw_world_entry *parent, uint32_t id) {
+    for (uint32_t i=0; i<parent->cargo_count; ++i) if (parent->cargo[i]==id) return i;
+    return parent->cargo_count;
+}
+
+static int32_t take_cargo_pending(rw_world *w, uint32_t parent_slot, uint32_t i) {
+    rw_world_entry *parent=&w->pending.entries[parent_slot];
+    if (i==parent->cargo_count) return RW_OK;
+    if (i+1<parent->cargo_count && parent->cargo==w->current.entries[parent_slot].cargo) {
+        size_t bytes=(size_t)parent->cargo_count*sizeof(*parent->cargo);
+        uint32_t *copy=malloc(bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy,parent->cargo,bytes);
+        parent->cargo=copy;
+    }
+    --parent->cargo_count;
+    if (i<parent->cargo_count)
+        memmove(parent->cargo+i,parent->cargo+i+1,(size_t)(parent->cargo_count-i)*sizeof(*parent->cargo));
+    return RW_OK;
 }
 
 static int32_t remove_cargo_pending(rw_world *w, uint32_t parent_slot, uint32_t slot, int clear_transport) {
     rw_world_entry *child=&w->pending.entries[slot], *parent=&w->pending.entries[parent_slot];
     /* 解绑只依据舱内成员；显式移出依据运输父，即使快照中缺少成员也派发事件。 */
-    for (uint32_t i=0; i<parent->cargo_count; ++i) if (parent->cargo[i]==child->unit.id) {
-        if (parent->cargo==w->current.entries[parent_slot].cargo) {
-            size_t bytes=(size_t)parent->cargo_count*sizeof(*parent->cargo);
-            uint32_t *copy=malloc(bytes);
-            if (!copy) return RW_ALLOCATION;
-            memcpy(copy,parent->cargo,bytes);
-            parent->cargo=copy;
-        }
-        --parent->cargo_count;
-        memmove(parent->cargo+i,parent->cargo+i+1,(size_t)(parent->cargo_count-i)*sizeof(*parent->cargo));
-        if (!clear_transport) return cargo_transfer_pending(w,parent_slot,slot,0);
-        break;
-    }
-    if (!clear_transport) return RW_OK;
-    set_transport_parent(child,0);
+    uint32_t i=cargo_index(parent,child->unit.id);
+    if (i==parent->cargo_count && !clear_transport) return RW_OK;
+    int32_t result=take_cargo_pending(w,parent_slot,i);
+    if (result!=RW_OK) return result;
+    if (clear_transport) set_transport_parent(child,0);
     return cargo_transfer_pending(w,parent_slot,slot,0);
 }
 
@@ -2302,6 +2349,134 @@ static int32_t finish_lifecycle(rw_world *w, uint64_t last_group, int32_t result
     commit_step(w,w->config.time_ms,w->config.tick);
     compact_active_order(w);
     return RW_OK;
+}
+
+static int32_t unload_position(const rw_world *w, const rw_world_entry *parent, int32_t type,
+                               float angle, float side, uint32_t force, rw_vec2 *point, uint32_t *found) {
+    const rw_motion *p=&parent->unit.motion;
+    const rw_unload_rules *r=&parent->unload;
+    float cosine=rw_cos_deg(angle), sine=rw_sin_deg(angle);
+    point->x=p->x+cosine*r->offset_y-sine*r->offset_x;
+    point->y=p->y+sine*r->offset_y+cosine*r->offset_x;
+    point->x+=rw_cos_deg(p->heading+90.0f)*side;
+    point->y+=rw_sin_deg(p->heading+90.0f)*side;
+    *found=1;
+    if (force || parent->footprint.kind==RW_FOOTPRINT_BUILDING) return RW_OK;
+    /* 逐次累加以保留每一步的 binary32 舍入。界外格无需读取代价层。 */
+    const rw_vec2 shifts[]={{10,0},{-20,0},{-10,10},{0,-20}};
+    for (size_t i=0;; ++i) {
+        rw_grid_point tile=rw_terrain_grid(&w->config,*point,0);
+        if (tile.x>=0 && tile.x<w->config.map_width && tile.y>=0 && tile.y<w->config.map_height) {
+            rw_tile_info info;
+            int32_t result=rw_world_tile_info(w,type,tile.x,tile.y,&info);
+            if (result!=RW_OK) return result;
+            if (!info.blocked) return RW_OK;
+        }
+        if (i==sizeof(shifts)/sizeof(*shifts)) break;
+        point->x+=shifts[i].x;
+        point->y+=shifts[i].y;
+    }
+    *found=0;
+    return RW_OK;
+}
+
+static int32_t unload_orders_pending(rw_world *w, rw_world_entry *child, const rw_unload_rules *rules,
+                                     float direction, uint64_t *last_group) {
+    if (!(child->unit.flags & RW_UNIT_ORDERABLE)) return RW_OK;
+    if (rules->keep_orders) {
+        clear_waypoints(child);
+        return RW_OK;
+    }
+    int32_t result=clear_moves_pending(w,child,last_group);
+    if (result!=RW_OK) return result;
+    child->formation.group_id=0;
+    if (rules->move_distance==0) return RW_OK;
+    rw_move_order order={{child->unit.motion.x+rw_cos_deg(direction)*rules->move_distance,
+                          child->unit.motion.y+rw_sin_deg(direction)*rules->move_distance},0};
+    if (!valid_move_order(&order)) return RW_INVALID;
+    /* 原队列仍由已提交状态持有，直到离舱事件和换队也成功。 */
+    child->orders=malloc(RW_MOVE_QUEUE_CAPACITY*sizeof(*child->orders));
+    if (!child->orders) return RW_ALLOCATION;
+    enable_order_driver(child);
+    append_move(child,&order,(rw_order_group){0});
+    return RW_OK;
+}
+
+static int32_t unload_pending(rw_world *w, uint32_t parent_slot, uint32_t child_slot, rw_vec2 point,
+                              float angle, float side, uint64_t *last_group) {
+    rw_world_entry *parent=&w->pending.entries[parent_slot], *child=&w->pending.entries[child_slot];
+    const rw_unload_rules *rules=&parent->unload;
+    int in_place=0;
+    set_transport_parent(child,0);
+    if (child->attachment.parent_id==parent->unit.id) {
+        in_place=(attachment_options(parent,(uint32_t)child->attachment.slot) & SLOT_UNLOAD_POSITION)!=0;
+        /* 同一乘员可能重复入舱。解绑会再移出一次并在解绑事件前发出相应的离舱事件。 */
+        int32_t result=detach_pending(w,child_slot);
+        if (result!=RW_OK) return result;
+    }
+    if (!in_place) {
+        rw_motion *m=&child->unit.motion;
+        m->x=point.x;
+        m->y=point.y;
+        m->heading=angle;
+        m->vx=m->vy=m->push_y=0;
+        m->push_x=.1f;
+        child->height=(rules->keep_height ? child->height:parent->height)+rules->height_offset;
+        if (!rw_valid_motion(m) || !rw_finite_game_value(child->height)) return RW_INVALID;
+    }
+    child->exclusion=(rw_unload_state){parent->unit.id,in_place ? 85.0f:45.0f};
+    child->clear_exclusion=0;
+    int32_t result=unload_orders_pending(w,child,rules,angle+side,last_group);
+    if (result!=RW_OK) return result;
+    return cargo_transfer_pending(w,parent_slot,child_slot,0);
+}
+
+static int32_t unload_cargo(rw_world *w, uint32_t parent_id, uint32_t child_id, uint32_t force,
+                            uint32_t negative_side, int last, uint32_t *unloaded) {
+    if (!w || w->callback_depth || !unloaded || force>1 || negative_side>1) return RW_INVALID;
+    int32_t parent_slot=find_slot(w,parent_id);
+    if (parent_slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *parent=&w->current.entries[parent_slot];
+    if (last) {
+        if (!parent->cargo_count) { *unloaded=0; return RW_OK; }
+        child_id=parent->cargo[parent->cargo_count-1];
+        negative_side=parent->cargo_count%2==0;
+    }
+    int32_t child_slot=find_slot(w,child_id);
+    if (child_slot<0) return RW_NOT_FOUND;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    uint32_t index=last ? parent->cargo_count-1:cargo_index(parent,child_id);
+    float angle=parent->unit.motion.heading+parent->unload.angle;
+    float side=negative_side ? -7.0f:7.0f;
+    rw_vec2 point;
+    uint32_t found;
+    int32_t result=unload_position(w,parent,w->current.entries[child_slot].terrain.movement_type,
+                                   angle,side,force,&point,&found);
+    if (result!=RW_OK) return result;
+    if (!found && index+1==parent->cargo_count) { *unloaded=0; return RW_OK; }
+    begin_step(w);
+    uint64_t last_group=w->last_group;
+    result=take_cargo_pending(w,(uint32_t)parent_slot,index);
+    if (result==RW_OK && found) {
+        result=unload_pending(w,(uint32_t)parent_slot,(uint32_t)child_slot,point,angle,side,&last_group);
+    } else if (result==RW_OK) {
+        rw_world_entry *next=&w->pending.entries[parent_slot];
+        /* 受阻的非尾成员已取得独立副本，缺少成员时才需要扩容。 */
+        if (index==parent->cargo_count) result=append_cargo_copy(next,child_id);
+        else next->cargo[next->cargo_count++]=child_id;
+    }
+    result=finish_lifecycle(w,last_group,result);
+    if (result==RW_OK) *unloaded=found;
+    return result;
+}
+
+int32_t rw_world_unload_cargo(rw_world *w, uint32_t parent_id, uint32_t child_id,
+                              uint32_t force, uint32_t negative_side, uint32_t *unloaded) {
+    return unload_cargo(w,parent_id,child_id,force,negative_side,0,unloaded);
+}
+
+int32_t rw_world_unload_last_cargo(rw_world *w, uint32_t parent_id, uint32_t force, uint32_t *unloaded) {
+    return unload_cargo(w,parent_id,0,force,0,1,unloaded);
 }
 
 static int32_t remove_active_object(rw_world *w, uint32_t slot) {
@@ -3037,6 +3212,14 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             if (result != RW_OK) return result;
             continue;
         }
+        /* 归零帧仍排除载具。仅在下一次有效更新清掉由卸载写入的排除项。 */
+        if (entry->exclusion.carrier_id || entry->clear_exclusion) {
+            entry->exclusion.remaining=rw_approach_zero(entry->exclusion.remaining,delta);
+            u->excluded_id=entry->exclusion.carrier_id;
+            entry->clear_exclusion=u->excluded_id && !entry->exclusion.remaining;
+            if (!entry->exclusion.remaining) entry->exclusion.carrier_id=0;
+        }
+        if (!(u->flags & RW_UNIT_ORDERABLE)) continue;
         int moving = entry->order_control && update_order(world,entry,delta);
         if (entry->incoming && entry->incoming->job->timing.readable) {
             /* 交付覆盖本帧早先的直达路线时同样回收。 */
@@ -3331,6 +3514,13 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash, rules->tag_count); state_hash_u32(hash, rules->accepted_tag_count);
     for (uint32_t i=0; i<rules->tag_count+rules->accepted_tag_count; ++i)
         state_hash_u32(hash, entry->transport_tags[i]);
+    const rw_unload_rules *unload=&entry->unload;
+    state_hash_float(hash, unload->offset_x); state_hash_float(hash, unload->offset_y);
+    state_hash_float(hash, unload->angle); state_hash_float(hash, unload->height_offset);
+    state_hash_u32(hash, unload->keep_height); state_hash_float(hash, unload->move_distance);
+    state_hash_u32(hash, unload->keep_orders);
+    state_hash_u32(hash, entry->exclusion.carrier_id); state_hash_float(hash, entry->exclusion.remaining);
+    state_hash_u32(hash, entry->clear_exclusion);
     /* 只记录是否安装条件；具体实现和宿主 context 必须由宿主另外核对。 */
     state_hash_u32(hash, entry->cargo_condition != NULL);
     state_hash_float(hash, entry->height); state_hash_u32(hash, entry->has_fall);

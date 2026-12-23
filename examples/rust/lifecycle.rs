@@ -90,6 +90,7 @@ fn main() {
         assert_eq!(0, rw_world_set_attachment_cargo(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_attachment_build(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_attachment_keep_team(world, 3, [1].as_ptr(), 1));
+        assert_eq!(0, rw_world_set_attachment_unload_position(world, 3, [1].as_ptr(), 1));
         assert_eq!(0, rw_world_set_target_timer(world, 4, 9.));
         assert_eq!(0, rw_world_attach(world, 3, 4, 0));
         assert_eq!(0, rw_world_set_transport_parent(world, 3, 0));
@@ -163,6 +164,19 @@ fn main() {
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(1, cargo_count); assert_eq!([4], cargo);
         assert_eq!(0, rw_world_get_transport_parent(world, 4, &mut carrier)); assert_eq!(0, carrier);
+        assert_eq!(size_of::<UnloadRules>(), rw_unload_rules_size() as usize);
+        assert_eq!(size_of::<UnloadState>(), rw_unload_state_size() as usize);
+        let unload = UnloadRules { angle: 180., ..Default::default() };
+        let mut exclusion = UnloadState::default();
+        assert_eq!(0, rw_world_set_unload_rules(world, 3, &unload));
+        assert_eq!(0, rw_world_unload_cargo(world, 3, 4, 1, 0, &mut loaded));
+        assert_eq!(1, loaded);
+        assert_eq!(0, rw_world_get_unload_state(world, 4, &mut exclusion));
+        assert_eq!((3, 85.), (exclusion.carrier_id, exclusion.remaining));
+        assert_eq!(0, rw_world_unload_last_cargo(world, 3, 1, &mut loaded));
+        assert_eq!(0, loaded);
+        assert_eq!(0, rw_world_load_cargo_unchecked(world, 3, 4));
+        assert_eq!(0, rw_world_update_attachments(world, 3));
         assert_eq!(0, rw_world_clear_cargo(world, 3, 1));
         assert_eq!(0, rw_world_get_cargo(world, 3, &mut cargo_count, cargo.as_mut_ptr(), 1));
         assert_eq!(0, cargo_count);

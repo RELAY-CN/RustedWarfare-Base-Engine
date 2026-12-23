@@ -95,6 +95,19 @@ pub struct TransportRules {
     pub tag_count: u32, pub accepted_tag_count: u32,
 }
 
+/// 显式卸载规则。零距离不驶离，未调用 setter 时世界默认角度 180、距离 70。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct UnloadRules {
+    pub offset_x: f32, pub offset_y: f32, pub angle: f32, pub height_offset: f32,
+    pub keep_height: u32, pub move_distance: f32, pub keep_orders: u32,
+}
+
+/// 待避碰的载具和剩余时间。当前排除对象见 UnitState.excluded_id。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct UnloadState { pub carrier_id: u32, pub remaining: f32 }
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct EventListener {
@@ -160,6 +173,14 @@ unsafe extern "C" {
     pub fn rw_world_load_cargo_unchecked(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
     /// 运输父匹配时移出并通知双方，保持原位置和订单。
     pub fn rw_world_remove_cargo(world: *mut c_void, parent_id: u32, child_id: u32) -> i32;
+    pub fn rw_unload_rules_size() -> u32;
+    pub fn rw_unload_state_size() -> u32;
+    pub fn rw_world_set_unload_rules(world: *mut c_void, id: u32, rules: *const UnloadRules) -> i32;
+    pub fn rw_world_get_unload_state(world: *const c_void, id: u32, state: *mut UnloadState) -> i32;
+    /// 受阻时将指定对象追加至舱尾并输出 0，错误回滚且不写输出。
+    pub fn rw_world_unload_cargo(world: *mut c_void, parent_id: u32, child_id: u32,
+        force: u32, negative_side: u32, unloaded: *mut u32) -> i32;
+    pub fn rw_world_unload_last_cargo(world: *mut c_void, parent_id: u32, force: u32, unloaded: *mut u32) -> i32;
     /// 按舱序清运输引用及重定位；kill_contents 为 1 时只置生命 -1，失败整体回滚。
     pub fn rw_world_clear_cargo(world: *mut c_void, id: u32, kill_contents: u32) -> i32;
     /// 设置自动清舱动态 KILL 条件；传 None 和空 context 恢复静态策略。
@@ -170,6 +191,7 @@ unsafe extern "C" {
     pub fn rw_world_set_attachment_build(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     /// 首次挂载前设置各槽是否保留子单位队伍，每槽一个 0 或 1，默认全关。
     pub fn rw_world_set_attachment_keep_team(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
+    pub fn rw_world_set_attachment_unload_position(world: *mut c_void, id: u32, enabled: *const u32, count: u32) -> i32;
     /// 按槽传入新建子单位 ID，0 跳过，整批挂载后只更新一次父组件。
     pub fn rw_world_attach_created(world: *mut c_void, parent_id: u32, child_ids: *const u32, count: u32) -> i32;
     /// 调整活单位主进度，跨越完工阈值时重新登记，保留已结算进度。

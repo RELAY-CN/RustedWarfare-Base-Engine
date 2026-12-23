@@ -176,8 +176,8 @@ static void attachment_rollback(void) {
 }
 
 static void cargo_rollback(void) {
-    unsigned failures=0;
-    for (unsigned mode=0; mode<10; ++mode) for (size_t nth=1;; ++nth) {
+    unsigned failures=0, unload_failures=0;
+    for (unsigned mode=0; mode<13; ++mode) for (size_t nth=1;; ++nth) {
         fail_at=0;
         rw_world *w=NULL;
         rw_world_config cfg={3,32,32,20,20,123,0};
@@ -211,17 +211,26 @@ static void cargo_rollback(void) {
             REQUIRE(RW_OK == rw_world_set_events(w,3,&events,&listener));
         }
         REQUIRE(RW_OK == rw_world_set_transport_rules(w,1,&rules,(uint32_t[]){7}));
-        if (mode>=4 && mode<=6) {
+        if (mode==12) {
+            REQUIRE(RW_OK == rw_world_set_cargo(w,1,cargo,1));
+            REQUIRE(RW_OK == rw_world_set_unload_rules(w,1,&(rw_unload_rules){.offset_y=10000}));
+        }
+        if (mode==10 || mode==11) {
+            REQUIRE(RW_OK == rw_world_attach(w,1,2,0));
+            REQUIRE(RW_OK == rw_world_queue_move(w,2,&(rw_move_order){{17,31},0}));
+        }
+        if ((mode>=4 && mode<=6) || mode==10 || mode==11) {
+            int leaving=mode==5 || mode>=10;
             /* 父事件恰好填满初始队列，再让子事件触发扩容。 */
             rw_event_listener batch[7]={0};
             for (size_t i=0; i<7; ++i)
-                batch[i].event=mode==5 ? RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED:RW_EVENT_TRANSPORTING_NEW_UNIT;
+                batch[i].event=leaving ? RW_EVENT_TRANSPORT_UNLOADED_OR_REMOVED:RW_EVENT_TRANSPORTING_NEW_UNIT;
             events.listener_count=7;
             REQUIRE(RW_OK == rw_world_set_events(w,1,&events,batch));
             events.listener_count=1;
-            listener.event=mode==5 ? RW_EVENT_LEFT_TRANSPORT:RW_EVENT_ENTERED_TRANSPORT;
+            listener.event=leaving ? RW_EVENT_LEFT_TRANSPORT:RW_EVENT_ENTERED_TRANSPORT;
             REQUIRE(RW_OK == rw_world_set_events(w,2,&events,&listener));
-            if (mode!=5) REQUIRE(RW_OK == rw_world_set_transport_parent(w,2,0));
+            if (!leaving) REQUIRE(RW_OK == rw_world_set_transport_parent(w,2,0));
         }
         uint32_t loaded=99;
         uint64_t hash_before=checked_hash(w);
@@ -238,7 +247,9 @@ static void cargo_rollback(void) {
             mode==4 ? rw_world_load_cargo_unchecked(w,1,2) : mode==5 ? rw_world_remove_cargo(w,1,2) :
             mode==6 ? rw_world_try_load_cargo(w,1,2,0,&loaded) :
             mode==7 ? rw_world_set_transport_rules(w,1,&rules,(uint32_t[]){8}) :
-            mode==8 ? rw_world_set_attachment_keep_team(w,1,flags,2) : rw_world_detach(w,3);
+            mode==8 ? rw_world_set_attachment_keep_team(w,1,flags,2) :
+            mode==9 ? rw_world_detach(w,3) : mode==10 ? rw_world_unload_last_cargo(w,1,1,&loaded) :
+            mode==11 ? rw_world_unload_cargo(w,1,3,1,0,&loaded) : rw_world_unload_cargo(w,1,2,0,0,&loaded);
         fail_at=0;
         if (result==RW_ALLOCATION) {
             ++failures;
@@ -247,15 +258,20 @@ static void cargo_rollback(void) {
             REQUIRE(!memcmp(slots,w->current.entries[0].attachments,sizeof(slots)));
             REQUIRE(!memcmp(&queued,w->current.events,sizeof(queued)));
             REQUIRE(w->config.time_ms==123 && w->config.tick==0 && w->current.event_count==1);
+            if (mode>=10) ++unload_failures;
             REQUIRE(loaded==99 && hash_before==checked_hash(w));
             REQUIRE(RW_OK == rw_world_step(w,1));
-        } else REQUIRE(RW_OK == result && (mode!=6 || loaded==1));
+        } else {
+            REQUIRE(RW_OK == result);
+            if (mode==6 || mode==10 || mode==11) REQUIRE(loaded==1);
+            if (mode==12) REQUIRE(!loaded);
+        }
         rw_world_destroy(w);
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;
     }
-    REQUIRE(failures>=20);
-    printf("Cargo allocation rollback: %u injected failures, set/rules/update/step/load/remove, no retained allocations\n",failures);
+    REQUIRE(failures>=25 && unload_failures>=7);
+    printf("Cargo allocation rollback: %u injected failures, set/rules/update/step/load/remove/unload, no retained allocations\n",failures);
 }
 
 static void cargo_invalid_reference(void) {

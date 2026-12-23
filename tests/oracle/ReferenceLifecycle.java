@@ -21,6 +21,7 @@ public final class ReferenceLifecycle {
     boolean includeBuild;
     boolean includeTeams;
     boolean includeCargo;
+    boolean includeUnload;
     final List<Integer> cargoResults=new ArrayList<>();
     final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
     Class<?> customType, attachmentSlotType;
@@ -70,7 +71,7 @@ public final class ReferenceLifecycle {
         includeTransport=false;
         includeBuild=false;
         includeTeams=false;
-        includeCargo=false;
+        includeCargo=false; includeUnload=false;
         cargoResults.clear();
         falling.clear();
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
@@ -260,6 +261,24 @@ public final class ReferenceLifecycle {
             ReferenceUnits.set(slot,"D",enabled); any|=enabled;
         }
         ReferenceUnits.set(definition,"aB",any);
+    }
+
+    void prepareUnloadUnits() throws Exception {
+        for (Object unit:created) {
+            if (!customType.isInstance(unit)) continue;
+            Object definition=ReferenceUnits.get(unit,"x");
+            Field turrets=ReferenceUnits.field(definition.getClass(),"fQ");
+            Object values=turrets.get(definition);
+            int count=Math.max(1,Array.getLength(values));
+            if (count!=Array.getLength(values)) {
+                Object expanded=Array.newInstance(turrets.getType().getComponentType(),count);
+                System.arraycopy(values,0,expanded,0,Array.getLength(values));
+                turrets.set(definition,expanded);
+                values=expanded;
+            }
+            for (int i=0;i<count;++i) if (Array.get(values,i)==null)
+                Array.set(values,i,ReferenceUnits.UNSAFE.allocateInstance(turrets.getType().getComponentType()));
+        }
     }
 
     void attachmentSwitch(Scanner in, String field) throws Exception {
@@ -635,6 +654,12 @@ public final class ReferenceLifecycle {
             ReferenceUnits.bits(out,members.size());
             for (Object member:members) ReferenceUnits.bits(out,world.id(member));
         }
+        if (includeUnload) for (Object u:created) {
+            int carrier=world.id(baseValue(u,ref.apk?"bT":"bR"));
+            ReferenceUnits.bits(out,carrier);
+            ReferenceUnits.bits(out,world.raw(baseValue(u,ref.apk?"bU":"bS")));
+            ReferenceUnits.bits(out,world.id(world.get(u,"bQ")));
+        }
         if (!falling.isEmpty()) for (Object u:created) {
             ReferenceUnits.bits(out,falling.contains(u));
             if (!falling.contains(u)) continue;
@@ -693,6 +718,16 @@ public final class ReferenceLifecycle {
                     case "attachmentCargo" -> attachmentCargo(in);
                     case "attachmentBuild" -> { attachmentSwitch(in,"x"); includeBuild=true; }
                     case "attachmentKeepTeam" -> attachmentSwitch(in,"z");
+                    case "unloadSlots" -> attachmentSwitch(in,"E");
+                    case "unloadState" -> {
+                        includeUnload=true;
+                        if (world.pathEngine==null) {
+                            Object map=world.get(ref.engine,"bL");
+                            int cells=((Number)ReferenceUnits.get(map,ref.apk ? "D":"C")).intValue()
+                                * ((Number)ReferenceUnits.get(map,ref.apk ? "E":"D")).intValue();
+                            for (int type=0;type<8;++type) world.layer(type,new int[cells]);
+                        }
+                    }
                     case "teamState" -> includeTeams=true;
                     case "attachCreated" -> { attachCreated(in); includeBuild=true; }
                     case "paidBuild" -> {
@@ -730,6 +765,40 @@ public final class ReferenceLifecycle {
                         String method=op.equals("loadCargo") ? (ref.apk ? "t":"C"):(ref.apk ? "c":"e");
                         customType.getMethod(method,ref.unitBase).invoke(parent,child);
                         includeCargo=true;
+                    }
+                    case "unloadRules" -> {
+                        prepareUnloadUnits();
+                        includeUnload=true;
+                        Object parent=world.reference(in.nextInt()), definition=ReferenceUnits.get(parent,"x");
+                        int[] words=ReferenceUnits.read(in,7);
+                        for (int i=0;i<6;i++) ReferenceUnits.set(definition,
+                            List.of("di","dj","dk","dl","dm","dn").get(i),
+                            i==4 ? words[i]!=0:Float.intBitsToFloat(words[i]));
+                        Class<?> logic=Class.forName(ref.prefix+"game.units.custom.logicBooleans.LogicBoolean");
+                        ReferenceUnits.set(definition,"eW",ReferenceUnits.field(logic,words[6]!=0?"trueBoolean":"falseBoolean").get(null));
+                    }
+                    case "unloadLast","unload" -> {
+                        prepareUnloadUnits();
+                        Object parent=world.reference(in.nextInt());
+                        boolean last=op.equals("unloadLast");
+                        Object child=last?null:world.reference(in.nextInt());
+                        boolean force=in.nextInt()!=0, side=!last && in.nextInt()!=0;
+                        boolean result;
+                        if (!ref.apk) result=last ? (Boolean)customType.getMethod("g",boolean.class).invoke(parent,force):
+                            (Boolean)customType.getMethod("a",ref.unitBase,boolean.class,boolean.class).invoke(parent,child,force,side);
+                        else {
+                            List<?> cargo=(List<?>)ReferenceUnits.get(parent,"B");
+                            if(last) {
+                                if(cargo.isEmpty()) { cargoResults.add(0); includeCargo=true; break; }
+                                side=cargo.size()%2==0; child=cargo.remove(cargo.size()-1);
+                            } else cargo.remove(child);
+                            Method unload=customType.getDeclaredMethod("a",ref.unitBase,boolean.class,boolean.class);
+                            unload.setAccessible(true); result=(Boolean)unload.invoke(parent,child,force,side);
+                        }
+                        cargoResults.add(result?1:0);
+                        includeCargo=true;
+                        includeTransport=includeTransforms=includeTargetTimers=true;
+                        includeUnload=true;
                     }
                     case "clearCargo" -> {
                         Object u=world.reference(in.nextInt()); boolean kill=in.nextInt()!=0;

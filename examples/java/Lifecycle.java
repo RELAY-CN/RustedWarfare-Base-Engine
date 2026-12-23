@@ -94,6 +94,7 @@ public final class Lifecycle {
                 world.setAttachmentCargo(3,arena.allocateFrom(JAVA_INT,1));
                 world.setAttachmentBuild(3, arena.allocateFrom(JAVA_INT, 1));
                 world.setAttachmentKeepTeam(3, arena.allocateFrom(JAVA_INT, 1));
+                world.setAttachmentUnloadPosition(3, arena.allocateFrom(JAVA_INT, 1));
                 world.setTargetTimer(4,9);
                 world.attach(3,4,0);
                 world.setTransportParent(3,0); world.setTransportParent(4,3);
@@ -172,6 +173,17 @@ public final class Lifecycle {
                 world.getCargo(3,cargoCount,cargo); world.getTransportParent(4,carrier);
                 if (cargoCount.get(JAVA_INT,0)!=1 || cargo.get(JAVA_INT,0)!=4 || carrier.get(JAVA_INT,0)!=0)
                     throw new AssertionError("Cargo attachment must keep membership and clear transport");
+                var unload=arena.allocate(RwWorld.UNLOAD_RULES);
+                unload.set(JAVA_FLOAT,8,180);
+                world.setUnloadRules(3,unload);
+                world.unloadCargo(3,4,true,false,loaded);
+                var exclusion=arena.allocate(RwWorld.UNLOAD_STATE);
+                world.getUnloadState(4,exclusion);
+                if (loaded.get(JAVA_INT,0)!=1 || exclusion.get(JAVA_INT,0)!=3 || exclusion.get(JAVA_FLOAT,4)!=85)
+                    throw new AssertionError("Expected in-place unload");
+                world.unloadLastCargo(3,true,loaded);
+                if (loaded.get(JAVA_INT,0)!=0) throw new AssertionError("Expected empty cargo");
+                world.loadCargoUnchecked(3,4); world.updateAttachments(3);
                 world.clearCargo(3,true); world.checkDeath(4); world.getCargo(3,cargoCount,cargo); world.getObject(4,state);
                 if (cargoCount.get(JAVA_INT,0)!=0 || state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=-1 ||
                     state.get(JAVA_INT,RwWorld.OBJECT_HEALTH+40)!=0 || life.get(JAVA_INT,8)!=1)

@@ -48,6 +48,11 @@ public final class RwWorld implements AutoCloseable {
         TRANSPORT_ADOPT_TEAM=64, TRANSPORT_NEUTRAL_WHEN_EMPTY=128, TRANSPORT_KEEP_CARGO_TEAM=256;
     /** 依次为容量、自身占格、标志、移动掩码、自身标签数、接收标签数。 */
     public static final MemoryLayout TRANSPORT_RULES=MemoryLayout.sequenceLayout(6,JAVA_INT);
+    /** 横、纵偏移、角度、高度增量、保留高度、驶离距离、保留订单。 */
+    public static final MemoryLayout UNLOAD_RULES=MemoryLayout.structLayout(
+        JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT,JAVA_FLOAT,JAVA_INT);
+    /** 待避碰的载具 ID 和剩余时间。 */
+    public static final MemoryLayout UNLOAD_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT);
     public static final int MESSAGE_NONE=0, MESSAGE_SELF=1, MESSAGE_EVENT_SOURCE=2;
     public static final MemoryLayout EVENT_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout EVENT_LISTENER=MemoryLayout.structLayout(
@@ -77,6 +82,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo,setAttachmentKeepTeam;
     private final MethodHandle loadCargoUnchecked,removeCargo;
+    private final MethodHandle setUnloadRules,getUnloadState,unloadCargo,unloadLastCargo,setAttachmentUnloadPosition;
     private final MethodHandle setTransportRules,cargoSlotsUsed,canLoadCargo,tryLoadCargo;
     private final MethodHandle setAttachmentBuild, attachCreated, setBuildProgress, setPaidBuildProgress, getPaidBuildProgress;
     private final MethodHandle setEvents,getEvents,eventCount,eventAt,emitEvent,processEvents;
@@ -147,6 +153,8 @@ public final class RwWorld implements AutoCloseable {
                 (int)bind("rw_attachment_transform_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT_TRANSFORM.byteSize() ||
                 (int)bind("rw_death_fall_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=DEATH_FALL.byteSize() ||
                 (int)bind("rw_transport_rules_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TRANSPORT_RULES.byteSize() ||
+                (int)bind("rw_unload_rules_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNLOAD_RULES.byteSize() ||
+                (int)bind("rw_unload_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNLOAD_STATE.byteSize() ||
                 (int)bind("rw_event_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_STATE.byteSize() ||
                 (int)bind("rw_event_listener_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=EVENT_LISTENER.byteSize() ||
                 (int)bind("rw_queued_event_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=QUEUED_EVENT.byteSize())
@@ -186,11 +194,16 @@ public final class RwWorld implements AutoCloseable {
             tryLoadCargo=bind("rw_world_try_load_cargo",cargoCheck);
             loadCargoUnchecked=bind("rw_world_load_cargo_unchecked",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             removeCargo=bind("rw_world_remove_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            setUnloadRules=bind("rw_world_set_unload_rules",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getUnloadState=bind("rw_world_get_unload_state",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            unloadCargo=bind("rw_world_unload_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS));
+            unloadLastCargo=bind("rw_world_unload_last_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
             setCargoCondition=bind("rw_world_set_cargo_condition",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             setAttachmentCargo=bind("rw_world_set_attachment_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             var slots = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT);
             setAttachmentBuild = bind("rw_world_set_attachment_build", slots);
             setAttachmentKeepTeam = bind("rw_world_set_attachment_keep_team", slots);
+            setAttachmentUnloadPosition = bind("rw_world_set_attachment_unload_position", slots);
             attachCreated = bind("rw_world_attach_created", slots);
             var progress = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_FLOAT);
             setBuildProgress = bind("rw_world_set_build_progress", progress);
@@ -410,6 +423,24 @@ public final class RwWorld implements AutoCloseable {
         check((int)removeCargo.invokeExact(handle(),parentId,childId));
     }
 
+    public void setUnloadRules(int id,MemorySegment rules) throws Throwable {
+        check((int)setUnloadRules.invokeExact(handle(),id,RwCombat.sized(rules,UNLOAD_RULES,false)));
+    }
+
+    public void getUnloadState(int id,MemorySegment state) throws Throwable {
+        check((int)getUnloadState.invokeExact(handle(),id,RwCombat.sized(state,UNLOAD_STATE,true)));
+    }
+
+    /** 受阻时将指定对象追加到舱尾并输出 0，错误回滚且不写输出。 */
+    public void unloadCargo(int parentId,int childId,boolean force,boolean negativeSide,MemorySegment unloaded) throws Throwable {
+        check((int)unloadCargo.invokeExact(handle(),parentId,childId,force ? 1:0,negativeSide ? 1:0,
+            RwCombat.sized(unloaded,JAVA_INT,true)));
+    }
+
+    public void unloadLastCargo(int parentId,boolean force,MemorySegment unloaded) throws Throwable {
+        check((int)unloadLastCargo.invokeExact(handle(),parentId,force ? 1:0,RwCombat.sized(unloaded,JAVA_INT,true)));
+    }
+
     /** 复制有序货舱快照，不改变运输引用或派发装卸事件。 */
     public void setCargo(int id,MemorySegment ids) throws Throwable {
         if (ids.byteSize()%4!=0) throw new IllegalArgumentException("Partial cargo ID");
@@ -470,6 +501,10 @@ public final class RwWorld implements AutoCloseable {
     /** 首次挂载前设置各槽是否保留子单位队伍，每槽一个 0 或 1，默认全关。 */
     public void setAttachmentKeepTeam(int id, MemorySegment enabled) throws Throwable {
         check((int) setAttachmentKeepTeam.invokeExact(handle(), id, enabled, slotCount(enabled)));
+    }
+
+    public void setAttachmentUnloadPosition(int id, MemorySegment enabled) throws Throwable {
+        check((int) setAttachmentUnloadPosition.invokeExact(handle(), id, enabled, slotCount(enabled)));
     }
     /**
      * 逆序挂载新建子单位，成功挂载后统一更新一次父组件。
