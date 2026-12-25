@@ -29,10 +29,21 @@ typedef struct rw_target_state {
     uint32_t attack_target_id, turret_count, stored_turret_count;
 } rw_target_state;
 
+/* 炮塔角度直接累加；加速度非正时选择原版恒速转向。 */
+typedef struct rw_turret_motion {
+    float angle, angular_velocity, turn_speed, turn_acceleration, turn_deceleration;
+} rw_turret_motion;
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
 RW_API uint32_t rw_target_state_size(void);
+RW_API uint32_t rw_turret_motion_size(void);
+
+/* 执行一次炮塔转向并返回更新后的剩余角差，不推进锁定、装填或目标资格。
+ * turn_speed、delta 非负；减速度可有符号。错误时状态和输出保持原状。 */
+RW_API int32_t rw_turret_turn(rw_turret_motion *state, float target, float delta,
+                             float *remaining_angle);
 
 /* 执行基础受击计算并报告原版死亡回调是否应触发，不执行队伍/脚本/世界清理。
  * factors 为 NULL 时三个倍率均为 1；错误时所有输入/输出保持原状。 */

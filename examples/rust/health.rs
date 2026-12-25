@@ -57,5 +57,15 @@ fn main() {
         assert_eq!(0, rw_world_get_health(world, 1, &mut state));
         dump(&state, Some(&result));
         rw_world_destroy(world);
+        assert_eq!(size_of::<TurretMotion>(), rw_turret_motion_size() as usize);
+        let mut turret = TurretMotion { angle: 0., angular_velocity: 4., turn_speed: 8.,
+            turn_acceleration: 1., turn_deceleration: 2. };
+        let mut remaining = 0.;
+        for (target, delta) in [(1.,0.25),(1.,0.25),(-179.,1.)] {
+            assert_eq!(0, rw_turret_turn(&mut turret, target, delta, &mut remaining));
+            let words = [turret.angle, turret.angular_velocity, turret.turn_speed,
+                turret.turn_acceleration, turret.turn_deceleration, remaining];
+            println!("{}", words.iter().map(|v| format!("{:08x}", v.to_bits())).collect::<Vec<_>>().join(" "));
+        }
     }
 }

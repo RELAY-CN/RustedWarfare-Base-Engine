@@ -54,5 +54,13 @@ public final class Health {
                 world.getHealth(1,state); dump(state,result);
             }
         }
+        try (var arena = Arena.ofConfined(); var combat = new RwCombat(Path.of(args[0]))) {
+            var turret = arena.allocateFrom(JAVA_FLOAT,0,4,8,1,2);
+            var remaining = arena.allocate(JAVA_FLOAT);
+            for (float[] input : new float[][]{{1,.25f},{1,.25f},{-179,1}}) {
+                combat.turnTurret(turret,input[0],input[1],remaining);
+                dump(turret,remaining);
+            }
+        }
     }
 }

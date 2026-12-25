@@ -5,11 +5,55 @@ _Static_assert(sizeof(rw_health_state)==44,"health ABI layout");
 _Static_assert(sizeof(rw_damage_factors)==12,"damage factors ABI layout");
 _Static_assert(sizeof(rw_damage_result)==8,"damage result ABI layout");
 _Static_assert(sizeof(rw_target_state)==12,"target state ABI layout");
+_Static_assert(sizeof(rw_turret_motion)==20 && _Alignof(rw_turret_motion)==4,"turret motion ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
 uint32_t rw_damage_result_size(void) { return (uint32_t)sizeof(rw_damage_result); }
 uint32_t rw_target_state_size(void) { return (uint32_t)sizeof(rw_target_state); }
+uint32_t rw_turret_motion_size(void) { return (uint32_t)sizeof(rw_turret_motion); }
+
+static int valid_turret_motion(const rw_turret_motion *s) {
+    return s && rw_finite_game_value(s->angle) && rw_finite_game_value(s->angular_velocity) &&
+        rw_finite_game_value(s->turn_speed) && s->turn_speed>=0 &&
+        rw_finite_game_value(s->turn_acceleration) && rw_finite_game_value(s->turn_deceleration);
+}
+
+int32_t rw_turret_turn(rw_turret_motion *state, float target, float delta, float *remaining_angle) {
+    if (!valid_turret_motion(state) || !remaining_angle || !rw_finite_game_value(target) ||
+        !rw_finite_game_value(delta) || delta<0 ||
+        rw_ranges_overlap(state,sizeof(*state),remaining_angle,sizeof(*remaining_angle))) return RW_INVALID;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    rw_turret_motion s=*state;
+    float remaining=rw_angle_delta(s.angle,target,360.0f);
+    if (remaining!=0) {
+        float change;
+        if (s.turn_acceleration<=0) {
+            change=rw_angle_delta(s.angle,target,s.turn_speed*delta);
+        } else {
+            float direction=remaining>0 ? 1.0f : -1.0f;
+            float braking=rw_abs(s.angular_velocity)/s.turn_deceleration;
+            /* 逆向角速度先加速反转，不能套用车体的单一加减速规则。 */
+            if (rw_abs(remaining)<braking && (remaining>0)==(s.angular_velocity>0))
+                s.angular_velocity=rw_approach(s.angular_velocity,direction*s.turn_deceleration,
+                                               s.turn_deceleration*delta);
+            else
+                s.angular_velocity=rw_approach(s.angular_velocity,direction*s.turn_speed,
+                                               s.turn_acceleration*delta);
+            change=s.angular_velocity*delta;
+            if (rw_abs(change)>rw_abs(remaining)) {
+                s.angular_velocity=0;
+                change=remaining;
+            }
+        }
+        s.angle+=change;
+        remaining-=change;
+    }
+    if (!valid_turret_motion(&s)) return RW_INVALID;
+    *state=s;
+    *remaining_angle=remaining;
+    return RW_OK;
+}
 
 int rw_valid_health(const rw_health_state *s) {
     return s && s->dead<=1 && rw_finite_game_value(s->health) && rw_finite_game_value(s->max_health) &&

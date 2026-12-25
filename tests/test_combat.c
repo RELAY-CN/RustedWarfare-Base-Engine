@@ -113,6 +113,63 @@ static int repair(void) {
     return 0;
 }
 
+static int turret_turn(void) {
+    CHECK(20 == sizeof(rw_turret_motion) && 20 == rw_turret_motion_size());
+    rw_turret_motion s={179,7,2,-1,-1};
+    float remaining=99;
+    CHECK(RW_OK == rw_turret_turn(&s,-179,2,&remaining));
+    CHECK(181 == s.angle && 7 == s.angular_velocity && 0 == remaining);
+    s=(rw_turret_motion){0,0,2,2,1};
+    CHECK(RW_OK == rw_turret_turn(&s,2,1,&remaining));
+    CHECK(2 == s.angle && 2 == s.angular_velocity && 0 == remaining);
+    /* 恰好转到目标保留角速度，下一次零角差调用也不清除。 */
+    CHECK(RW_OK == rw_turret_turn(&s,2,1,&remaining));
+    CHECK(2 == s.angular_velocity && 0 == remaining);
+    s=(rw_turret_motion){0,0,3,3,1};
+    CHECK(RW_OK == rw_turret_turn(&s,2,1,&remaining));
+    CHECK(2 == s.angle && 0 == s.angular_velocity && 0 == remaining);
+    s=(rw_turret_motion){0,-4,8,1,2};
+    CHECK(RW_OK == rw_turret_turn(&s,1,1,&remaining));
+    CHECK(1 == s.angle && 0 == s.angular_velocity && 0 == remaining);
+    s=(rw_turret_motion){0,-4,8,1,2};
+    CHECK(RW_OK == rw_turret_turn(&s,1,.25f,&remaining));
+    CHECK(-.9375f == s.angle && -3.75f == s.angular_velocity && 1.9375f == remaining);
+    s=(rw_turret_motion){0,4,8,1,2};
+    CHECK(RW_OK == rw_turret_turn(&s,1,.25f,&remaining));
+    CHECK(.875f == s.angle && 3.5f == s.angular_velocity && .125f == remaining);
+    s=(rw_turret_motion){0,1,8,1,0};
+    CHECK(RW_OK == rw_turret_turn(&s,10,1,&remaining));
+    CHECK(1 == s.angle && 1 == s.angular_velocity && 9 == remaining);
+    s=(rw_turret_motion){0,1,8,1,-0.0f};
+    CHECK(RW_OK == rw_turret_turn(&s,10,1,&remaining));
+    CHECK(2 == s.angle && 2 == s.angular_velocity && 8 == remaining);
+    s=(rw_turret_motion){-0.0f,-0.0f,2,-1,-1};
+    CHECK(RW_OK == rw_turret_turn(&s,0,0,&remaining));
+    CHECK(signbit(s.angle) && signbit(s.angular_velocity) && 0 == remaining);
+
+    rw_turret_motion before=s;
+    remaining=99;
+    CHECK(RW_INVALID == rw_turret_turn(NULL,0,1,&remaining));
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,1,NULL));
+    CHECK(RW_INVALID == rw_turret_turn(&s,NAN,1,&remaining));
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,-1,&remaining));
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,INFINITY,&remaining));
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,1,&s.angle));
+    CHECK(!memcmp(&before,&s,sizeof(s)) && 99 == remaining);
+    s.turn_speed=-1; before=s;
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,1,&remaining));
+    CHECK(!memcmp(&before,&s,sizeof(s)) && 99 == remaining);
+    s=(rw_turret_motion){1000000,0,360,-1,-1}; before=s;
+    CHECK(RW_INVALID == rw_turret_turn(&s,0,1,&remaining));
+    CHECK(!memcmp(&before,&s,sizeof(s)) && 99 == remaining);
+    s=(rw_turret_motion){0,0,2,1,1}; before=s;
+    CHECK(0 == fesetround(FE_DOWNWARD));
+    CHECK(RW_FLOAT_ENV == rw_turret_turn(&s,10,1,&remaining));
+    CHECK(0 == fesetround(FE_TONEAREST));
+    CHECK(!memcmp(&before,&s,sizeof(s)) && 99 == remaining);
+    return 0;
+}
+
 static rw_unit_state world_unit(uint32_t id) {
     return (rw_unit_state){.motion={.y_scale=1}, .id=id, .radius=1, .mass=1,
         .flags=RW_UNIT_ACTIVE | RW_UNIT_ORDERABLE};
@@ -2055,7 +2112,7 @@ int main(void) {
     CHECK(44 == rw_health_state_size() && 12 == rw_damage_factors_size() && 8 == rw_damage_result_size());
     CHECK(sizeof(rw_lifecycle_state)==24 && sizeof(rw_object_state)==416);
     CHECK(24 == rw_lifecycle_state_size() && 416 == rw_object_state_size());
-    CHECK(!damage() && !repair() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
+    CHECK(!damage() && !repair() && !turret_turn() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !attachment_transport());

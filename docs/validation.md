@@ -696,3 +696,18 @@ python tools/replay_world.py replay --library build/rw_engine.dll --input .local
 连同既有样本重录并重放共 37 组，8,784 条命令、1,216 个快照、30,900,071 个 C 状态字一致。与 HPS 共有的 8,893,671 个采样状态字零差异。四组坠落场景未采集的地图层仅在 C 录制与重放间比较。5 个 C 测试程序、19 项 Python 测试和 15 个三语言示例通过。货舱分配故障覆盖 21 个失败点，包含换队栈、槽开关和事件分配失败的事务回滚。验证库 SHA-256 为 `5f04736805abc6aae00cb92d188be62078a7691deb44062aa2389e88e6f28580`。
 
 ABI 仍为 1，世界哈希和回放格式仍为版本 4。换队策略使用原运输标志和槽开关字的空闲位。原有 36 组 HPS 样本、装载资格流和普通世界流的检查点摘要在新旧库间一致。换队流的 6,660 个检查点、1,404 个快照和 970,704 个状态字重放一致。新绑定需要提供 `rw_world_set_attachment_keep_team` 的动态库。回放工具校验库摘要，换库后须用原命令流重录。视野刷新、完整队伍经济缓存、按类型自动创建和完整对局仍待验收。
+
+## 独立炮塔转向（2026-12-26）
+
+新增 `rw_turret_motion` 五浮点 ABI 与 `rw_turret_turn`，按原版 `y.a(float,float,int)` / APK `bp.a(float,float,int)` 更新单个调用方持有的炮塔角度和角速度，并返回剩余角差。契约测试覆盖非正加速度、零和负减速度、有符号零、逆向角速度、恰好抵达、越过目标、错误参数、非最近舍入模式及失败时状态和输出不变。Rust、Java 和 Python 示例调用同一 C 函数。
+
+当前 `build-current` 运行结果如下：
+
+| 检查 | 实际结果 |
+| --- | --- |
+| `python tools/build.py --build-dir build-current --test` | C 合约与事务回滚测试通过 |
+| `python tools/run_examples.py --build-dir build-current` | Python、Java、Rust 共 15 个示例输出一致 |
+| `python tools/compare_combat.py --turret-turn --samples 3000 --steps 600` | 桌面、HPS 随包库、APK 各 17,640 次调用，各 105,840 个状态字，零差异 |
+| 同差分命令加 `--java-mode interpreted` | 三参考端同配置零差异 |
+
+两种 Java 模式比较的是同一 `build-current/rw_engine.dll`，本轮最终构建 SHA-256 为 `61845790af20cfa13a207fb9a4f3ab410fc264ae8eb4acc76b4222c677579897`。每种模式下桌面、HPS 随包库和 APK 分别为 17,640 次调用及 105,840 个状态字，零差异。参考文件中桌面与 HPS 随包库 JAR 摘要相同；APK 字节码在 JVM 执行，未验证 Android ART。此接口只覆盖独立数值转向，没有加入世界炮塔状态、目标资格和逐帧调度，也不覆盖瞄准、预热、装填、散布、发射、弹道或整局战斗。

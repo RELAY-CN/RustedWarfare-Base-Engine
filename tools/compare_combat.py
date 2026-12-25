@@ -1,4 +1,4 @@
-"""Compare base health and shield transitions against local original bytecode."""
+"""Compare health or turret turning against local original bytecode."""
 import argparse
 import ctypes as C
 from datetime import datetime, timezone
@@ -11,7 +11,7 @@ import zipfile
 
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
 from build import library_path
-from rw_combat import DamageFactors, DamageResult, HealthState, load
+from rw_combat import DamageFactors, DamageResult, HealthState, TurretMotion, load
 from rw_world import UnitState, WorldConfig
 
 
@@ -120,6 +120,67 @@ def origins(lines):
     return result
 
 
+def turret_cases(seed, samples, steps):
+    rng=random.Random(seed)
+    lines=[]
+
+    def emit(mode, state, target, delta):
+        lines.append(mode+" "+hexwords(words(state)+[bits(target),bits(delta)]))
+
+    # 零角差、半圈、制动方向、零减速度及恰好转到目标均走真实方法。
+    angles=(-0.0,0,179,-179,180,-180,360,-360,720,359.9999694824219)
+    for i in range(samples):
+        state=TurretMotion(rng.uniform(-36000,36000),rng.uniform(-20,20),rng.uniform(0,20),
+                           rng.choice([-1,0,.01,.5,2]),rng.choice([-2,-0.0,0,.01,.5,2]))
+        target=rng.uniform(-36000,36000)
+        delta=rng.choice([0,.016,.25,1,3,60])
+        if i<128:
+            state.angle=angles[i%len(angles)]
+            state.angular_velocity=(-4,-0.0,0,4)[i//4%4]
+            state.turn_speed=(0,.5,2,8)[i%4]
+            state.turn_acceleration=(-1,-0.0,0,1)[i//8%4]
+            state.turn_deceleration=(-2,-0.0,0,2)[i//16%4]
+            target=(state.angle,state.angle+180,state.angle-180,1)[i%4]
+            delta=(0,.25,1,2)[i//4%4]
+        emit("turn",state,target,delta)
+    for velocity in (-4,-0.0,0,4):
+        for acceleration in (-1,0,.5,2):
+            for deceleration in (-2,-0.0,0,.5,2):
+                for target in (-2,0,2):
+                    emit("turn",TurretMotion(0,velocity,2,acceleration,deceleration),target,1)
+    for scene in range(24):
+        state=TurretMotion(rng.uniform(-180,180),rng.uniform(-5,5),2,
+                           (-1,.1,.5,2)[scene%4],(-1,0,.1,.5,2)[scene%5])
+        for step in range(steps):
+            target=(-179,179,0,90,-90)[step//60%5]
+            delta=(.016,.25,1,2)[step//7%4]
+            emit("turn" if step==0 else "next_turn",state,target,delta)
+    return lines,[line.split()[0] for line in lines]
+
+
+def run_c_turrets(lib, lines):
+    expected=[]
+    state=None
+    for index,line in enumerate(lines):
+        mode,*tokens=line.split()
+        if mode not in ("turn","next_turn") or (mode=="next_turn" and state is None):
+            raise ValueError(f"Invalid turret operation at input {index+1}: {line}")
+        raw=struct.pack("<7I",*(int(token,16) for token in tokens))
+        loaded=TurretMotion.from_buffer_copy(raw[:20])
+        if mode=="turn":
+            state=loaded
+        else:
+            state.turn_speed=loaded.turn_speed
+            state.turn_acceleration=loaded.turn_acceleration
+            state.turn_deceleration=loaded.turn_deceleration
+        target,delta=struct.unpack("<2f",raw[20:])
+        remaining=C.c_float()
+        status=lib.rw_turret_turn(C.byref(state),target,delta,C.byref(remaining))
+        if status!=0: raise RuntimeError(f"C status {status} at input {index+1}: {line}")
+        expected.append(hexwords(words(state)+[bits(remaining.value)]))
+    return expected
+
+
 def run(args, output, report):
     desktop=args.desktop.resolve()/"game-lib.jar"
     with zipfile.ZipFile(args.hps_zip) as archive:
@@ -128,16 +189,19 @@ def run(args, output, report):
         hps=output/"hps-game-lib.jar"
         hps.write_bytes(archive.read(names[0]))
     classes=output/"classes"; classes.mkdir(exist_ok=True)
+    oracle="ReferenceTurret" if args.turret_turn else "ReferenceHealth"
     subprocess.run(["javac","-J-Duser.language=en","-encoding","UTF-8","-cp",str(args.asm_jar.resolve()),"-d",str(classes),
-                    *[str(ROOT/"tests/oracle"/n) for n in ("ReferenceMath.java","ReferenceUnits.java","ReferenceHealth.java")]],check=True)
+                    *[str(ROOT/"tests/oracle"/n) for n in ("ReferenceMath.java","ReferenceUnits.java",oracle+".java")]],check=True)
     report["library_sha256"]=sha(args.library)
     lib=load(args.library)
     references=[("desktop",desktop),("hps",hps)]+([("apk",args.apk_jar.resolve())] if args.apk_jar else [])
     for name,jar in references:
         report["stage"]=name; write_report(output,report)
-        lines,groups=cases(args.seed,args.samples,name=="apk",args.steps)
-        inputs=output/f"{name}-health.txt"; inputs.write_text("\n".join(lines)+"\n",encoding="utf-8")
-        expected=run_c(lib,lines,args.world)
+        lines,groups=(turret_cases(args.seed,args.samples,args.steps) if args.turret_turn else
+                      cases(args.seed,args.samples,name=="apk",args.steps))
+        operation="turret-turn" if args.turret_turn else "health"
+        inputs=output/f"{name}-{operation}.txt"; inputs.write_text("\n".join(lines)+"\n",encoding="utf-8")
+        expected=run_c_turrets(lib,lines) if args.turret_turn else run_c(lib,lines,args.world)
         (output/f"{name}-expected.out").write_text("\n".join(expected)+"\n",encoding="utf-8")
         entries=list(map(str,[classes,args.asm_jar.resolve(),jar,desktop,args.desktop.resolve()/"libs/*"]))
         if name=="apk":
@@ -147,11 +211,11 @@ def run(args, output, report):
             entries.insert(0,str(android))
         actual=output/f"{name}.out"
         subprocess.run(["java",*(["-Xint"] if args.java_mode=="interpreted" else []),"-cp",os.pathsep.join(entries),
-                        "ReferenceHealth",str(inputs),str(actual),str(jar),name],check=True)
+                        oracle,str(inputs),str(actual),str(jar),name],check=True)
         result=compare(actual,expected,groups,lines,origins(lines))
         report["references"][name]={"sha256":sha(jar),**result,"compared_state_words":sum(len(s.split()) for s in expected)}
         write_report(output,report)
-        print(name,"health snapshots",result["comparisons"],"mismatches",result["mismatches"],flush=True)
+        print(name,operation,"snapshots",result["comparisons"],"mismatches",result["mismatches"],flush=True)
     return all(r["mismatches"]==0 for r in report["references"].values())
 
 
@@ -167,7 +231,9 @@ def main():
     parser.add_argument("--samples",type=int,default=2000)
     parser.add_argument("--steps",type=int,default=600)
     parser.add_argument("--java-mode",choices=("mixed","interpreted"),default="mixed")
-    parser.add_argument("--world",action="store_true",help="Keep C health in the persistent world and use its clock")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--world",action="store_true",help="Keep C health in the persistent world and use its clock")
+    mode.add_argument("--turret-turn",action="store_true",help="Compare the original turret turning method")
     args=parser.parse_args()
     if args.samples<128: parser.error("--samples must be at least 128 to include boundary inputs")
     if args.steps<1: parser.error("--steps must be positive")
@@ -176,7 +242,7 @@ def main():
         parser.error("Within the repository, --output must be under .local/")
     output.mkdir(parents=True,exist_ok=True)
     report={"status":"running","stage":"prepare","seed":args.seed,"samples":args.samples,"steps":args.steps,
-            "java_mode":args.java_mode,"world":args.world,"references":{},
+            "java_mode":args.java_mode,"world":args.world,"turret_turn":args.turret_turn,"references":{},
             "started_at":datetime.now(timezone.utc).isoformat()}
     write_report(output,report)
     try:
@@ -187,7 +253,7 @@ def main():
         raise
     finally:
         report["finished_at"]=datetime.now(timezone.utc).isoformat(); write_report(output,report)
-    print("Health raw-bit comparison",report["status"],"Report:",output/"report.json")
+    print("Combat raw-bit comparison",report["status"],"Report:",output/"report.json")
     if not passed: raise SystemExit(1)
 
 

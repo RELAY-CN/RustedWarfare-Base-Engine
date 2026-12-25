@@ -22,12 +22,18 @@ class TargetState(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("attack_target_id", "turret_count", "stored_turret_count")]
 
 
+class TurretMotion(C.Structure):
+    _fields_ = [(name, C.c_float) for name in (
+        "angle", "angular_velocity", "turn_speed", "turn_acceleration", "turn_deceleration")]
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
                          ("rw_damage_factors_size", DamageFactors),
                          ("rw_damage_result_size", DamageResult),
-                         ("rw_target_state_size", TargetState)):
+                         ("rw_target_state_size", TargetState),
+                         ("rw_turret_motion_size", TurretMotion)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -38,6 +44,8 @@ def load(path):
     lib.rw_health_damage.restype = C.c_int32
     lib.rw_health_repair.argtypes = [C.POINTER(HealthState), C.c_float, C.POINTER(DamageFactors)]
     lib.rw_health_repair.restype = C.c_int32
+    lib.rw_turret_turn.argtypes = [C.POINTER(TurretMotion), C.c_float, C.c_float, C.POINTER(C.c_float)]
+    lib.rw_turret_turn.restype = C.c_int32
     for name, parameters in {
         "set_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],
         "get_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],

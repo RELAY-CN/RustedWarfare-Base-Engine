@@ -5,7 +5,7 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
-from rw_combat import DamageFactors, DamageResult, HealthState, load
+from rw_combat import DamageFactors, DamageResult, HealthState, TurretMotion, load
 from rw_world import UnitState, WorldConfig
 
 
@@ -54,3 +54,10 @@ try:
     dump(state,result)
 finally:
     lib.rw_world_destroy(world)
+
+turret=TurretMotion(0,4,8,1,2)
+remaining=C.c_float()
+for target,delta in ((1,.25),(1,.25),(-179,1)):
+    status=lib.rw_turret_turn(C.byref(turret),target,delta,C.byref(remaining))
+    if status: raise RuntimeError(status)
+    dump(turret,remaining)

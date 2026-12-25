@@ -28,12 +28,22 @@ pub struct TargetState {
     pub attack_target_id: u32, pub turret_count: u32, pub stored_turret_count: u32,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TurretMotion {
+    pub angle: f32, pub angular_velocity: f32, pub turn_speed: f32,
+    pub turn_acceleration: f32, pub turn_deceleration: f32,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
     pub fn rw_damage_factors_size() -> u32;
     pub fn rw_damage_result_size() -> u32;
     pub fn rw_target_state_size() -> u32;
+    pub fn rw_turret_motion_size() -> u32;
+    pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
+                          remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
                             attacker_id: u32, time_ms: i32, result: *mut DamageResult) -> c_int;
     pub fn rw_health_repair(state: *mut HealthState, amount: f32, factors: *const DamageFactors) -> c_int;
