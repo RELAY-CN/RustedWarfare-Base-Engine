@@ -3219,7 +3219,6 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             entry->clear_exclusion=u->excluded_id && !entry->exclusion.remaining;
             if (!entry->exclusion.remaining) entry->exclusion.carrier_id=0;
         }
-        if (!(u->flags & RW_UNIT_ORDERABLE)) continue;
         int moving = entry->order_control && update_order(world,entry,delta);
         if (entry->incoming && entry->incoming->job->timing.readable) {
             /* 交付覆盖本帧早先的直达路线时同样回收。 */

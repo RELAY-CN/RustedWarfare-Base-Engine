@@ -157,7 +157,9 @@ RW_API uint32_t rw_unload_rules_size(void);
 RW_API uint32_t rw_unload_state_size(void);
 /** 复制载具规则。开关只接受 0/1，浮点须有限且绝对值不超过 1000000。 */
 RW_API int32_t rw_world_set_unload_rules(rw_world *world, uint32_t id, const rw_unload_rules *rules);
-/** 读取乘员待避碰的载具和剩余时间。当前排除对象见 unit.excluded_id，归零后下一次有效更新才清除。 */
+/** 读取乘员待避碰的载具和剩余时间。卸载不立即改 unit.excluded_id。
+ * 后续 rw_world_step 仅为存活、ACTIVE、ORDERABLE 且未运输的乘员递减计时并同步排除对象。
+ * 归零帧仍排除载具，下一次符合这些条件的更新才清除。rw_world_collide 不推进此状态。 */
 RW_API int32_t rw_world_get_unload_state(const rw_world *world, uint32_t id, rw_unload_state *state);
 /** 取出首个匹配成员后尝试卸载，缺少成员也执行。force 跳过寻位，negative_side 选择负侧，均只取 0/1。
  * 受阻将该对象追加到舱尾，返回 RW_OK 和 0。成功返回 RW_OK 和 1。错误回滚且不写输出。 */

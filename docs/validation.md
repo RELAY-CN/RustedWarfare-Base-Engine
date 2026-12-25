@@ -1,6 +1,6 @@
 # 实际验证记录
 
-本机验证覆盖 2026-12-01 至 2026-12-24。各阶段的库哈希对应当时产物，结果只适用于所列编译器、平台和场景。生命周期记录见[死亡目标引用](#死亡目标引用2026-12-03-至-2026-12-04)、[基础建筑死亡与地图通知](#基础建筑死亡与地图通知2026-12-04)、[挂载生命周期](#挂载生命周期2026-12-05)、[装载资格与占格](#装载资格与占格2026-12-17)、[中立载具换队](#中立载具换队2026-12-19)和[货舱卸载寻位与驶离](#货舱卸载寻位与驶离2026-12-24)。
+本机验证覆盖 2026-12-01 至 2026-12-25。各阶段的库哈希对应当时产物，结果只适用于所列编译器、平台和场景。生命周期记录见[死亡目标引用](#死亡目标引用2026-12-03-至-2026-12-04)、[基础建筑死亡与地图通知](#基础建筑死亡与地图通知2026-12-04)、[挂载生命周期](#挂载生命周期2026-12-05)、[装载资格与占格](#装载资格与占格2026-12-17)、[中立载具换队](#中立载具换队2026-12-19)、[货舱卸载寻位与驶离](#货舱卸载寻位与驶离2026-12-24)和[卸载避碰时序边界](#卸载避碰时序边界2026-12-25)。
 
 2026-12-03 本地存储整理：可复用第三方工具统一迁到 `C:/LIbs`，版本记录在该目录 README。已完成差分的大型 `.out` 文件改为同目录 `.out.gz`，压缩后逐文件解压核对 SHA-256 与长度，再删除明文副本；原始报告与失败记录保留，归档清单在 `.local/output-archive-manifest.json`。这些私有文件不进入版本库。
 
@@ -626,7 +626,7 @@ C 契约检查了成环、重复 ID、全空批次、分配失败和部分写入
 
 ## 货舱卸载寻位与驶离（2026-12-24）
 
-`tools/compare_lifecycle.py --cargo-unload` 使用固定货舱卸载夹具，覆盖受阻回舱、强制卸载、原位卸载、驶离订单、离舱事件、避碰排除计时和卸载后再次装入。桌面、HPS 随包库和 APK 字节码各比较 **16 个快照，0 个位差异**；APK 在 JVM 上执行，未验证 Android ART。该组使用本机现有参考 JAR，HPS ZIP 为验证时按 `Server-Core/libs/game-lib.jar` 目录结构封装的副本。
+`tools/compare_lifecycle.py --cargo-unload` 使用固定货舱卸载夹具，覆盖受阻回舱、强制卸载、原位卸载、驶离订单、离舱事件、初始避碰状态和卸载后再次装入。桌面、HPS 随包库和 APK 字节码各比较 **16 个快照，0 个位差异**。APK 在 JVM 上执行，未验证 Android ART。该组使用本机现有参考 JAR，HPS ZIP 为验证时按 `Server-Core/libs/game-lib.jar` 目录结构封装的副本。原夹具未推进卸载计时，逐帧边界由下一节补充。
 
 本轮实际验证命令：
 
@@ -638,6 +638,42 @@ python tools/run_examples.py
 ```
 
 四项命令分别得到卸载差分三端零差异、C 合约与分配失败回滚通过、19 项 Python 测试和 52 个子测试通过、Python/Java/Rust 共 15 个示例输出一致。示例报告世界哈希版本 4，值为 `628aacefd2488d15`。本轮没有重新启动 HPS，也没有验证 Android ART、完整对局、存档重载或网络锁步。
+
+## 卸载避碰时序边界（2026-12-25）
+
+核对原版 `custom.j` 卸载方法、`y.a(float)`、`am.bT()` 和 `y.k(float)` 后，保留卸载先写待排除载具、下次有效更新才同步当前排除对象的顺序。非 `ORDERABLE`、未建成、运输中及死亡对象暂停这一更新。归零帧仍排除载具，下一次有效更新才清除。独立 `rw_world_collide` 不推进计时，卸载后立即调用仍可能推开重叠对象。C 生产代码仅删除 `step_units` 内重复的 `ORDERABLE` 判断，ABI、绑定和世界哈希版本均未改变。
+
+`tests/test_combat.c` 新增真实重叠的可移动碰撞体，分别验证立即碰撞会产生接触和推力，以及先 `step(0)` 再碰撞时排除已生效且双方推力不再增加。另检查非 `ORDERABLE`、未建成、重新入舱、恢复更新、归零后暂停清除和死亡暂停。`step(0)` 仍会消费已有推力，因此碰撞前后以更新后的推力为比较基准。
+
+保留原夹具的 16 个快照，另加两个自定义单位的隔离场景，覆盖普通卸载的 45 时间、挂载槽原位卸载的 85 时间、零步长、半步长、未建成与运输暂停、恢复和归零清除。这个场景关闭碰撞并使用零驶离距离，碰撞、死亡暂停和非 `ORDERABLE` 行为由 C 单测单独验证。参考夹具通过真实构造器初始化被 `Unsafe.allocateInstance` 跳过的动画状态对象，避免活单位更新时空引用，仍调用原版更新方法。
+
+本轮四组报告均为 `passed`，下表数量适用于每个参考端。桌面与 HPS 随包 JAR 的摘要相同，APK 字节码在 JVM 执行。
+
+| 场景 | JVM 模式 | 快照数 | 状态字数 | 位差异 |
+| --- | --- | ---: | ---: | ---: |
+| `--cargo-unload` | mixed | 31 | 15,622 | 0 |
+| `--cargo-unload` | interpreted | 31 | 15,622 | 0 |
+| `--cargo-transfer --scenes 12` | mixed | 132 | 48,414 | 0 |
+| `--cargo-death --scenes 12` | mixed | 73 | 31,313 | 0 |
+
+`python tools/build.py --test` 的 5 个 C 测试程序通过，包括 27 个货舱分配故障注入点及相关事务回滚。`python -m pytest --import-mode=importlib -q --ignore=build-callback-candidate` 得到 19 passed、52 subtests passed。`python tools/run_examples.py` 的 15 个 Python／Java／Rust 示例输出一致，世界哈希仍为版本 4、`628aacefd2488d15`。保留既有 pytest-asyncio 弃用告警和 Rust 未使用声明告警。
+
+同一卸载命令流以 v3 生命周期格式录制并重放，175 条命令、175 个哈希检查点、31 个快照和 15,622 个状态字全部一致。复现命令如下，`C:/LIbs` 在本机解析至 `D:/Libs`。
+
+```sh
+python tools/compare_lifecycle.py --cargo-unload --desktop "C:/Users/Administrator/Downloads/Rusted Warfare" --hps-zip .local/cargo-unload-current-reference/hps-reference.zip --apk-jar .local/reference/apk.jar --asm-jar C:/LIbs/android/sdk/cmdline-tools/latest/lib/external/org/ow2/asm/asm/9.11.1/asm-9.11.1.jar --output .local/cargo-unload-hardening
+python tools/compare_lifecycle.py --cargo-unload --java-mode interpreted --desktop "C:/Users/Administrator/Downloads/Rusted Warfare" --hps-zip .local/cargo-unload-current-reference/hps-reference.zip --apk-jar .local/reference/apk.jar --asm-jar C:/LIbs/android/sdk/cmdline-tools/latest/lib/external/org/ow2/asm/asm/9.11.1/asm-9.11.1.jar --output .local/cargo-unload-hardening-interpreted
+python tools/replay_world.py record --lifecycle --library build/rw_engine.dll --input .local/cargo-unload-hardening/input.txt --output .local/cargo-unload-hardening/replay.json
+python tools/replay_world.py replay --library build/rw_engine.dll --input .local/cargo-unload-hardening/replay.json --output .local/cargo-unload-hardening/replay-report.json
+```
+
+移交与死亡回归使用相同参考参数，分别替换为 `--cargo-transfer --scenes 12` 和 `--cargo-death --scenes 12`，报告在 `.local/cargo-transfer-hardening/report.json` 和 `.local/cargo-death-hardening/report.json`。卸载报告位于上述两个输出目录的 `report.json`。这批验证使用的 DLL SHA-256 为
+
+```text
+6a160a8a11d0c6e2dfa94d05f4e7b2187966fe7d12aa1ac08619d44a7204abae
+```
+
+本轮未重新运行实际 HPS 宿主、Android ART、完整自定义单位逐帧行为或完整对局。隔离夹具和离线回放的结果仅覆盖上述边界，不能推广到完整存档或联网锁步。
 
 ## 中立载具换队（2026-12-19）
 

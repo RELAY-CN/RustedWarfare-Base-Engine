@@ -960,7 +960,107 @@ static int cargo_unload(void) {
     CHECK(RW_OK == rw_world_get_object(w,2,&obj) && obj.unit.excluded_id==1);
     CHECK(RW_OK == rw_world_step(w,1));
     CHECK(RW_OK == rw_world_get_object(w,2,&obj) && !obj.unit.excluded_id);
-    CHECK(RW_OK == rw_world_get_unload_state(w,3,&state) && state.remaining==45);
+    CHECK(RW_OK == rw_world_get_unload_state(w,3,&state) && state.carrier_id==1 && state.remaining==45);
+    CHECK(RW_OK == rw_world_get_object(w,3,&obj) && !obj.unit.excluded_id);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int cargo_unload_timing(void) {
+    /* 两单位确实重叠，分别验证独立碰撞入口和整帧更新的原版时序。 */
+    for (unsigned step_first=0; step_first<2; ++step_first) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,12,12,10,10,0,0};
+        CHECK(RW_OK == rw_world_create(&cfg,&w));
+        for (uint32_t id=1; id<=2; ++id) {
+            rw_unit_state u=world_unit(id);
+            u.flags|=RW_UNIT_MOBILE|RW_UNIT_CAN_MOVE|RW_UNIT_COLLIDABLE;
+            u.radius=10;
+            u.motion.x=u.motion.y=60;
+            u.collision_dirty=1;
+            CHECK(RW_OK == rw_world_add(w,&u));
+        }
+        CHECK(RW_OK == rw_world_set_unload_rules(w,1,&(rw_unload_rules){0}));
+        CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+        uint32_t done=0;
+        CHECK(RW_OK == rw_world_unload_cargo(w,1,2,1,0,&done) && done);
+        rw_object_state child, parent;
+        rw_unload_state state;
+        CHECK(RW_OK == rw_world_get_object(w,2,&child) && !child.unit.excluded_id);
+        CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==45);
+        CHECK(RW_OK == rw_world_get_object(w,1,&parent));
+        float dx=child.unit.motion.x-parent.unit.motion.x;
+        float dy=child.unit.motion.y-parent.unit.motion.y;
+        float radius=child.unit.radius+parent.unit.radius;
+        CHECK(dx*dx+dy*dy<radius*radius);
+        if (step_first) {
+            CHECK(RW_OK == rw_world_step(w,0));
+            CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.excluded_id==1);
+            CHECK(RW_OK == rw_world_get_object(w,1,&parent));
+            CHECK(!child.unit.last_contact && !parent.unit.last_contact);
+        }
+        float child_push_x=child.unit.motion.push_x, child_push_y=child.unit.motion.push_y;
+        float parent_push_x=parent.unit.motion.push_x, parent_push_y=parent.unit.motion.push_y;
+        CHECK(RW_OK == rw_world_collide(w,1,0,0));
+        CHECK(RW_OK == rw_world_get_object(w,2,&child));
+        CHECK(RW_OK == rw_world_get_object(w,1,&parent));
+        if (step_first) {
+            CHECK(child.unit.excluded_id==1);
+            CHECK(child_push_x==child.unit.motion.push_x && child_push_y==child.unit.motion.push_y);
+            CHECK(!child.unit.last_contact && !parent.unit.last_contact);
+            CHECK(parent_push_x==parent.unit.motion.push_x && parent_push_y==parent.unit.motion.push_y);
+        } else {
+            CHECK(!child.unit.excluded_id && child.unit.motion.push_y!=0);
+            CHECK(child.unit.last_contact==1 && parent.unit.last_contact==2);
+        }
+        CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==45);
+        rw_world_destroy(w);
+    }
+
+    rw_world *w=NULL;
+    rw_world_config cfg={2,12,12,10,10,0,0};
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=2; ++id) {
+        rw_unit_state u=world_unit(id);
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_add(w,&u));
+        CHECK(RW_OK == rw_world_set_health(w,id,&health));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
+    }
+    CHECK(RW_OK == rw_world_set_unload_rules(w,1,&(rw_unload_rules){0}));
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+    uint32_t done=0;
+    CHECK(RW_OK == rw_world_unload_last_cargo(w,1,1,&done) && done);
+    rw_unload_state state;
+    rw_object_state child;
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,.5f));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==45);
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && !child.unit.excluded_id);
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,1));
+    CHECK(RW_OK == rw_world_step(w,.5f));
+    CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==44.5f);
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.excluded_id==1);
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+    CHECK(RW_OK == rw_world_step(w,10));
+    CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==44.5f);
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.excluded_id==1);
+    CHECK(RW_OK == rw_world_remove_cargo(w,1,2));
+    CHECK(RW_OK == rw_world_step(w,44.5f));
+    CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && !state.carrier_id && !state.remaining);
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.excluded_id==1);
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,.5f));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.unit.excluded_id==1);
+    CHECK(RW_OK == rw_world_set_build_progress(w,2,1));
+    CHECK(RW_OK == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && !child.unit.excluded_id);
+    CHECK(RW_OK == rw_world_load_cargo_unchecked(w,1,2));
+    CHECK(RW_OK == rw_world_unload_last_cargo(w,1,1,&done) && done);
+    CHECK(RW_OK == rw_world_kill(w,2));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_unload_state(w,2,&state) && state.carrier_id==1 && state.remaining==45);
+    CHECK(RW_OK == rw_world_get_object(w,2,&child) && child.health.dead && !child.unit.excluded_id);
     rw_world_destroy(w);
     return 0;
 }
@@ -1959,7 +2059,7 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !attachment_transport());
-    CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload());
+    CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());
     rw_health_state s={.health=100,.max_health=100,.build_progress=1},before=s;

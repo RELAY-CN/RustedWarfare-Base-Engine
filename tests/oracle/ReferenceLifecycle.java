@@ -139,6 +139,9 @@ public final class ReferenceLifecycle {
             ReferenceUnits.set(u,"B",ReferenceUnits.field(customType,"B").getType().getConstructor().newInstance());
             Field factory=ReferenceUnits.field(customType,ref.apk ? "dN":"dL");
             factory.set(u,factory.getType().getConstructor(ref.orderable).newInstance(u));
+            // Unsafe 跳过字段初始化，真实活单位更新仍需原版动画状态对象。
+            Field animation=ReferenceUnits.field(customType,"b");
+            animation.set(u,animation.getType().getConstructor(customType).newInstance(u));
             ReferenceUnits.set(u,"y",ReferenceUnits.UNSAFE.allocateInstance(ReferenceUnits.field(customType,"y").getType()));
         }
         int id=unit[25];
