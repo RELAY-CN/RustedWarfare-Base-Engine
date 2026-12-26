@@ -71,6 +71,8 @@
 
 `rw_world_set_target_timer(world,id,timer)` / `rw_world_get_target_timer(world,id,&timer)` 访问世界持有的索敌计时，初始为零，支持残骸或仍被引用保留的对象。输入须有限且绝对值不超过 1,000,000；错误不改状态或输出。计时与目标引用分开装入，保留现有 ABI 结构布局。挂载强制继承会将计时置为 5；武器阶段的递减和自动索敌尚未实现。
 
+`rw_turret_state` 在 `rw_turret_motion` 后保存局部挂点 `mount_x/mount_y`，大小为 28 字节。`rw_world_set_turrets` 深复制单位的炮塔数组，`rw_world_get_turrets` 按容量读取并在容量不足时只写出所需数量。炮塔状态属于世界哈希版本 5，但当前不会由 `rw_world_step` 自动推进，调用方仍需用 `rw_turret_turn` 按已解析的目标角度更新状态。Rust、Java 和 Python 绑定均暴露尺寸校验及两个世界接口。
+
 ## 世界基础生命周期
 
 先为活列表中的单位装入生命值，再调用 `rw_world_enable_lifecycle(world,id,policy,team_registered)`。`RW_DEATH_KEEP_WRECK` 决定是否保留在全对象列表，`RW_DEATH_CLEAR_COLLIDABLE` 清除碰撞标志，`RW_DEATH_BUILDING` 选择基础建筑死亡与地图通知，`RW_DEATH_IGNORE_HEALTH` 抑制生命耗尽触发的死亡；载具清舱的三个策略位见下节。宿主需要从单位定义提供这些能力，它们不代表任意具体类型的完整死亡回调。初始队伍登记值必须为 0 或 1。

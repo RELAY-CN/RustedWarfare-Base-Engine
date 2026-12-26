@@ -73,7 +73,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTerrainState,getTerrainState;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
-    private final MethodHandle setTargets,getTargets;
+    private final MethodHandle setTargets,getTargets,setTurrets,getTurrets;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
@@ -147,6 +147,8 @@ public final class RwWorld implements AutoCloseable {
             healthRepair=bind("rw_world_health_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS));
             setTargets=bind("rw_world_set_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getTargets=bind("rw_world_get_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            setTurrets=bind("rw_world_set_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getTurrets=bind("rw_world_get_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
@@ -579,6 +581,29 @@ public final class RwWorld implements AutoCloseable {
         int count=Math.toIntExact(ids.byteSize()/4);
         if (count>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(count,JAVA_INT),true);
         check((int)getTargets.invokeExact(handle(),id,RwCombat.sized(state,RwCombat.TARGETS,true),ids,count));
+    }
+    /** 装入世界持有的炮塔转向状态和局部挂点数组。 */
+    public void setTurrets(int id,MemorySegment states) throws Throwable {
+        if (!states.equals(MemorySegment.NULL) &&
+            states.byteSize()%RwCombat.TURRET_STATE.byteSize()!=0)
+            throw new IllegalArgumentException("Partial turret state");
+        int count=states.equals(MemorySegment.NULL) ? 0 :
+            Math.toIntExact(states.byteSize()/RwCombat.TURRET_STATE.byteSize());
+        if (count > 0) RwCombat.sized(states,RwCombat.TURRET_STATE,false);
+        check((int)setTurrets.invokeExact(handle(),id,states,count));
+    }
+    /** 读取世界持有的炮塔状态，count 接收实际数量。 */
+    public void getTurrets(int id,MemorySegment states,MemorySegment count) throws Throwable {
+        if (states.equals(MemorySegment.NULL) || states.byteSize()==0) {
+            check((int)getTurrets.invokeExact(handle(),id,MemorySegment.NULL,0,
+                RwCombat.sized(count,JAVA_INT,true)));
+            return;
+        }
+        if (states.byteSize()%RwCombat.TURRET_STATE.byteSize()!=0)
+            throw new IllegalArgumentException("Partial turret state");
+        int capacity=Math.toIntExact(states.byteSize()/RwCombat.TURRET_STATE.byteSize());
+        check((int)getTurrets.invokeExact(handle(),id,RwCombat.sized(states,RwCombat.TURRET_STATE,true),capacity,
+            RwCombat.sized(count,JAVA_INT,true)));
     }
     public void getObject(int id,MemorySegment state) throws Throwable {
         if (state.address()%OBJECT.byteAlignment()!=0) throw new IllegalArgumentException("Unaligned object buffer");

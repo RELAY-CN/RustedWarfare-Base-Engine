@@ -27,7 +27,8 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&a));
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
-    CHECK(UINT64_C(0xbadf0c274eefd79b) == world_hash(a));
+    uint64_t empty_hash=world_hash(a);
+    CHECK(UINT64_C(0xb27bf1fa731fc55a) == empty_hash);
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
     CHECK(RW_INVALID == rw_world_state_hash(NULL,&low,&high));
@@ -94,6 +95,27 @@ static void state_hash_contract(void) {
     CHECK(before != world_hash(a));
     CHECK(RW_OK == rw_world_set_cargo(a,1,(uint32_t[]){2,3},2));
     CHECK(before == world_hash(a));
+    rw_turret_state turret={.motion={.angle=35,.angular_velocity=-2,.turn_speed=3,
+        .turn_acceleration=.25f,.turn_deceleration=.5f},.mount_x=4,.mount_y=-6};
+    CHECK(RW_OK == rw_world_set_turrets(a,1,&turret,1));
+    CHECK(before != world_hash(a));
+    turret.mount_x=99; /* setter 必须拥有副本，不保留调用方内存。 */
+    rw_turret_state actual_turret={0};
+    uint32_t turret_count=0;
+    CHECK(RW_OK == rw_world_get_turrets(a,1,&actual_turret,1,&turret_count));
+    CHECK(turret_count==1 && actual_turret.mount_x==4 && actual_turret.mount_y==-6);
+    rw_turret_state sentinel_turret={.mount_x=123};
+    CHECK(RW_CAPACITY == rw_world_get_turrets(a,1,&sentinel_turret,0,&turret_count));
+    CHECK(turret_count==1 && sentinel_turret.mount_x==123);
+    CHECK(RW_INVALID == rw_world_set_turrets(a,1,&(rw_turret_state){.mount_y=NAN},1));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_turrets(b,1,&(rw_turret_state){
+        .motion={.angle=35,.angular_velocity=-2,.turn_speed=3,.turn_acceleration=.25f,.turn_deceleration=.5f},
+        .mount_x=4,.mount_y=-6},1));
+    CHECK(world_hash(a)==world_hash(b));
+    CHECK(RW_OK == rw_world_set_turrets(a,1,NULL,0));
+    CHECK(RW_OK == rw_world_set_turrets(b,1,NULL,0));
+    CHECK(before==world_hash(a) && empty_hash!=world_hash(a));
     rw_attachment_transform transforms[2]={{0},{.height=5}};
     CHECK(RW_OK == rw_world_set_attachment_transforms(a,1,transforms,2));
     CHECK(before != world_hash(a)); /* 尚未使用的槽配置也影响后续挂载。 */

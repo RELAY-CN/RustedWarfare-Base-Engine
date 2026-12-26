@@ -34,11 +34,18 @@ typedef struct rw_turret_motion {
     float angle, angular_velocity, turn_speed, turn_acceleration, turn_deceleration;
 } rw_turret_motion;
 
+/* 挂点使用单位局部 XY；角度与 rw_turret_motion.angle 均为世界角度。 */
+typedef struct rw_turret_state {
+    rw_turret_motion motion;
+    float mount_x, mount_y;
+} rw_turret_state;
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
 RW_API uint32_t rw_target_state_size(void);
 RW_API uint32_t rw_turret_motion_size(void);
+RW_API uint32_t rw_turret_state_size(void);
 
 /* 执行一次炮塔转向并返回更新后的剩余角差，不推进锁定、装填或目标资格。
  * turn_speed、delta 非负；减速度可有符号。错误时状态和输出保持原状。 */
@@ -73,6 +80,13 @@ RW_API int32_t rw_world_get_targets(const rw_world *world, uint32_t id, rw_targe
 /* 索敌计时由世界持有，初始为零；只装入/读取，尚不执行武器阶段的递减和索敌。 */
 RW_API int32_t rw_world_set_target_timer(rw_world *world, uint32_t id, float timer);
 RW_API int32_t rw_world_get_target_timer(const rw_world *world, uint32_t id, float *timer);
+/* 配置世界持有的炮塔转向状态和单位局部挂点；状态参与世界哈希。
+ * 当前世界逐帧调度尚未推进这些状态，调用方可用 rw_turret_turn 更新转向数值。 */
+RW_API int32_t rw_world_set_turrets(rw_world *world, uint32_t id,
+                                    const rw_turret_state *turrets, uint32_t count);
+/* 容量不足时写出 count 并返回 RW_CAPACITY，炮塔数组保持不变。 */
+RW_API int32_t rw_world_get_turrets(const rw_world *world, uint32_t id,
+                                    rw_turret_state *turrets, uint32_t capacity, uint32_t *count);
 
 #ifdef __cplusplus
 }

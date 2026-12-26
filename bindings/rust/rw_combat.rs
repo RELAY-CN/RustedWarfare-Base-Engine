@@ -35,6 +35,14 @@ pub struct TurretMotion {
     pub turn_acceleration: f32, pub turn_deceleration: f32,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TurretState {
+    pub motion: TurretMotion,
+    pub mount_x: f32,
+    pub mount_y: f32,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
@@ -42,6 +50,7 @@ unsafe extern "C" {
     pub fn rw_damage_result_size() -> u32;
     pub fn rw_target_state_size() -> u32;
     pub fn rw_turret_motion_size() -> u32;
+    pub fn rw_turret_state_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
                           remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
@@ -60,4 +69,8 @@ unsafe extern "C" {
                                 turret_target_ids: *mut u32, capacity: u32) -> c_int;
     pub fn rw_world_set_target_timer(world: *mut c_void, id: u32, timer: f32) -> c_int;
     pub fn rw_world_get_target_timer(world: *const c_void, id: u32, timer: *mut f32) -> c_int;
+    pub fn rw_world_set_turrets(world: *mut c_void, id: u32, turrets: *const TurretState,
+                                count: u32) -> c_int;
+    pub fn rw_world_get_turrets(world: *const c_void, id: u32, turrets: *mut TurretState,
+                                capacity: u32, count: *mut u32) -> c_int;
 }

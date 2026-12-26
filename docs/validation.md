@@ -711,3 +711,17 @@ ABI 仍为 1，世界哈希和回放格式仍为版本 4。换队策略使用原
 | 同差分命令加 `--java-mode interpreted` | 三参考端同配置零差异 |
 
 两种 Java 模式比较的是同一 `build-current/rw_engine.dll`，本轮最终构建 SHA-256 为 `61845790af20cfa13a207fb9a4f3ab410fc264ae8eb4acc76b4222c677579897`。每种模式下桌面、HPS 随包库和 APK 分别为 17,640 次调用及 105,840 个状态字，零差异。参考文件中桌面与 HPS 随包库 JAR 摘要相同；APK 字节码在 JVM 执行，未验证 Android ART。此接口只覆盖独立数值转向，没有加入世界炮塔状态、目标资格和逐帧调度，也不覆盖瞄准、预热、装填、散布、发射、弹道或整局战斗。
+
+## 世界炮塔状态存储与哈希（2026-12-26）
+
+`rw_world_set_turrets` 与 `rw_world_get_turrets` 让世界对象持有炮塔运动状态及局部挂点。C 契约检查写入、读取、清空和无效输入，分配失败注入验证替换配置保留原状态，并以独立构造的 4,304 字节空世界向量锁定哈希 `b27bf1fa731fc55a`。世界状态哈希版本升至 5，纳入炮塔数量、运动参数和挂点。旧哈希版本 4 的回放会被拒绝，须从原命令流重新录制。
+
+Python、Java 和 Rust 的 `world` 示例都写入、读取并清空一个炮塔状态，三者输出同一世界哈希 `91934a8e8bc14b30`。Java 示例还验证 1 字节的部分状态缓冲区会被拒绝，且先前写入的炮塔状态仍可读取。验证命令及结果如下：
+
+| 检查 | 结果 |
+| --- | --- |
+| `python tools/build.py --build-dir build-fresh --test` | C 合约与事务回滚检查通过 |
+| `python -m pytest --import-mode=importlib -q --ignore=build-callback-candidate` | 19 passed，54 subtests passed |
+| `python tools/run_examples.py --build-dir build-current` | Python、Java、Rust 共 15 个示例输出一致 |
+
+该阶段验证世界炮塔状态的保存、读取、清空和哈希，不验证自动索敌、炮塔调度、装填、射击或弹道。pytest 输出了现有的 `pytest-asyncio` fixture loop scope 弃用警告；Rust 示例输出已有的未使用声明警告。

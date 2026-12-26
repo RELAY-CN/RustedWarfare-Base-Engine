@@ -22,6 +22,8 @@ typedef struct rw_world_entry {
     float paid_build_progress;
     rw_target_state targets;
     uint32_t *turret_targets;
+    rw_turret_state *turrets;
+    uint32_t turret_state_count;
     float target_timer;
     rw_attachment_state attachment;
     rw_attachment_slot *attachments;
@@ -154,6 +156,9 @@ static void free_entry_resources(rw_world_entry *entry) {
     free_motion_resources(entry);
     free(entry->turret_targets);
     entry->turret_targets = NULL;
+    free(entry->turrets);
+    entry->turrets = NULL;
+    entry->turret_state_count = 0;
     free(entry->attachments);
     entry->attachments = NULL;
     free(entry->attachment_transforms);
@@ -637,6 +642,44 @@ int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) 
     int32_t slot=find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     *timer=w->current.entries[slot].target_timer;
+    return RW_OK;
+}
+
+int32_t rw_world_set_turrets(rw_world *w, uint32_t id, const rw_turret_state *turrets, uint32_t count) {
+    if (!w || w->callback_depth || count > INT32_MAX || (count && !turrets)) return RW_INVALID;
+    size_t bytes=(size_t)count*sizeof(*turrets);
+    if (bytes/sizeof(*turrets)!=count) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    for (uint32_t i=0; i<count; ++i)
+        if (!rw_valid_turret_motion(&turrets[i].motion) || !rw_finite_game_value(turrets[i].mount_x) ||
+            !rw_finite_game_value(turrets[i].mount_y)) return RW_INVALID;
+    rw_turret_state *copy=NULL;
+    if (bytes) {
+        copy=malloc(bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy,turrets,bytes);
+    }
+    rw_world_entry *entry=&w->current.entries[slot];
+    free(entry->turrets);
+    entry->turrets=copy;
+    entry->turret_state_count=count;
+    return RW_OK;
+}
+
+int32_t rw_world_get_turrets(const rw_world *w, uint32_t id, rw_turret_state *turrets,
+                             uint32_t capacity, uint32_t *count) {
+    if (capacity && SIZE_MAX / capacity < sizeof(*turrets)) return RW_INVALID;
+    size_t bytes=(size_t)capacity*sizeof(*turrets);
+    if (!w || !count || (capacity && (!turrets || bytes/sizeof(*turrets)!=capacity ||
+        rw_ranges_overlap(turrets,bytes,count,sizeof(*count))))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *entry=&w->current.entries[slot];
+    *count=entry->turret_state_count;
+    if (capacity<entry->turret_state_count) return RW_CAPACITY;
+    if (entry->turret_state_count)
+        memcpy(turrets,entry->turrets,(size_t)entry->turret_state_count*sizeof(*turrets));
     return RW_OK;
 }
 
@@ -2329,6 +2372,7 @@ static void release_unused(const rw_world_entry *discard, const rw_world_entry *
     if (discard->route != keep->route && discard->route != keep->incoming) free_route(discard->route);
     if (discard->incoming != keep->route && discard->incoming != keep->incoming) free_route(discard->incoming);
     if (discard->turret_targets != keep->turret_targets) free(discard->turret_targets);
+    if (discard->turrets != keep->turrets) free(discard->turrets);
     if (discard->orders != keep->orders) free(discard->orders);
 }
 
@@ -3476,6 +3520,14 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash, entry->targets.stored_turret_count);
     for (uint32_t i = 0; i < entry->targets.stored_turret_count; ++i)
         state_hash_u32(hash, entry->turret_targets[i]);
+    state_hash_u32(hash, entry->turret_state_count);
+    for (uint32_t i = 0; i < entry->turret_state_count; ++i) {
+        const rw_turret_motion *motion=&entry->turrets[i].motion;
+        state_hash_float(hash,motion->angle); state_hash_float(hash,motion->angular_velocity);
+        state_hash_float(hash,motion->turn_speed); state_hash_float(hash,motion->turn_acceleration);
+        state_hash_float(hash,motion->turn_deceleration);
+        state_hash_float(hash,entry->turrets[i].mount_x); state_hash_float(hash,entry->turrets[i].mount_y);
+    }
     state_hash_float(hash, entry->target_timer);
     state_hash_u32(hash, entry->attachment.parent_id); state_hash_i32(hash, entry->attachment.slot);
     state_hash_i32(hash, entry->attachment.attached_ms);

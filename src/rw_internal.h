@@ -12,6 +12,7 @@ int32_t rw_drive_stage(rw_motion *state, const rw_drive_input *input, float delt
                        uint32_t *reached, uint32_t *advancing);
 int rw_valid_body(const rw_body *body);
 int rw_valid_health(const rw_health_state *state);
+int rw_valid_turret_motion(const rw_turret_motion *state);
 
 /* 明确支持域避免无穷循环/中间值溢出；拒绝时公共操作不产生部分修改。 */
 static inline int rw_finite_game_value(float value) {

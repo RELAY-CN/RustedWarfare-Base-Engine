@@ -3,8 +3,11 @@
 mod rw_engine;
 #[path = "../../bindings/rust/rw_world.rs"]
 mod rw_world;
+#[path = "../../bindings/rust/rw_combat.rs"]
+mod rw_combat;
 use rw_engine::Motion;
 use rw_world::*;
+use rw_combat::{TurretMotion, TurretState};
 use std::mem::size_of;
 
 struct OwnedWorld(*mut std::ffi::c_void);
@@ -16,6 +19,7 @@ fn main() {
     unsafe {
         assert_eq!(size_of::<UnitState>() as u32, rw_unit_state_size());
         assert_eq!(size_of::<CollisionState>() as u32, rw_collision_state_size());
+        assert_eq!(size_of::<TurretState>() as u32, rw_combat::rw_turret_state_size());
         let config=WorldConfig { capacity: 8, map_width: 128, map_height: 128,
             tile_width: 20, tile_height: 20, ..Default::default() };
         let mut pointer=std::ptr::null_mut();
@@ -29,6 +33,22 @@ fn main() {
                     deceleration: 0.25, ..Default::default() }, ..Default::default() };
             assert_eq!(0,rw_world_add(world.0,&unit));
         }
+        let turrets = [TurretState {
+            motion: TurretMotion { angle: 35.0, angular_velocity: -2.0, turn_speed: 3.0,
+                turn_acceleration: 0.25, turn_deceleration: 0.5 },
+            mount_x: 4.0, mount_y: -6.0,
+        }];
+        assert_eq!(0,rw_combat::rw_world_set_turrets(world.0,1,turrets.as_ptr(),1));
+        let mut actual_turrets = [TurretState::default()];
+        let mut turret_count = 0;
+        assert_eq!(0,rw_combat::rw_world_get_turrets(world.0,1,actual_turrets.as_mut_ptr(),1,&mut turret_count));
+        assert_eq!(1,turret_count);
+        assert_eq!(35.0,actual_turrets[0].motion.angle);
+        assert_eq!(4.0,actual_turrets[0].mount_x);
+        assert_eq!(-6.0,actual_turrets[0].mount_y);
+        assert_eq!(0,rw_combat::rw_world_set_turrets(world.0,1,std::ptr::null(),0));
+        assert_eq!(0,rw_combat::rw_world_get_turrets(world.0,1,std::ptr::null_mut(),0,&mut turret_count));
+        assert_eq!(0,turret_count);
         for _ in 0..120 { assert_eq!(0,rw_world_step(world.0,1.0)); }
         let (mut time,mut tick)=(0,0);
         assert_eq!(0,rw_world_clock(world.0,&mut time,&mut tick));

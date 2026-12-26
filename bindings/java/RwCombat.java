@@ -11,6 +11,7 @@ public final class RwCombat implements AutoCloseable {
     public static final MemoryLayout RESULT = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT);
     public static final MemoryLayout TARGETS = MemoryLayout.sequenceLayout(3, JAVA_INT);
     public static final MemoryLayout TURRET_MOTION = MemoryLayout.sequenceLayout(5, JAVA_FLOAT);
+    public static final MemoryLayout TURRET_STATE = MemoryLayout.structLayout(TURRET_MOTION, JAVA_FLOAT, JAVA_FLOAT);
     private final Arena arena = Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle damage, repair, turretTurn;
@@ -21,8 +22,8 @@ public final class RwCombat implements AutoCloseable {
 
     static void verifyLayout(SymbolLookup library) throws Throwable {
         String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size",
-            "rw_turret_motion_size"};
-        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TURRET_MOTION};
+            "rw_turret_motion_size", "rw_turret_state_size"};
+        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TURRET_MOTION, TURRET_STATE};
         for (int i=0; i<names.length; ++i) {
             var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");

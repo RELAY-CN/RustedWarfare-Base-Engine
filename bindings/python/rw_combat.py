@@ -27,13 +27,18 @@ class TurretMotion(C.Structure):
         "angle", "angular_velocity", "turn_speed", "turn_acceleration", "turn_deceleration")]
 
 
+class TurretState(C.Structure):
+    _fields_ = [("motion", TurretMotion), ("mount_x", C.c_float), ("mount_y", C.c_float)]
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
                          ("rw_damage_factors_size", DamageFactors),
                          ("rw_damage_result_size", DamageResult),
                          ("rw_target_state_size", TargetState),
-                         ("rw_turret_motion_size", TurretMotion)):
+                         ("rw_turret_motion_size", TurretMotion),
+                         ("rw_turret_state_size", TurretState)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -56,6 +61,8 @@ def load(path):
         "get_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32), C.c_uint32],
         "set_target_timer": [C.c_void_p, C.c_uint32, C.c_float],
         "get_target_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
+        "set_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32],
+        "get_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32, C.POINTER(C.c_uint32)],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

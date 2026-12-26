@@ -5,10 +5,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
+from rw_combat import TurretMotion, TurretState, load as load_combat
 from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig
 from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
+combat = load_combat(sys.argv[1])
 world = C.c_void_p()
 def checked(status):
     if status != 0: raise RuntimeError(f"World status {status}")
@@ -22,6 +24,19 @@ try:
             motion=Motion(x=(identity - 1) * 12, speed=2, y_scale=1, throttle=1, heading=45,
                           turn_speed=6, acceleration=0.1, deceleration=0.25))
         checked(lib.rw_world_add(world, C.byref(unit)))
+    turrets = (TurretState * 1)(TurretState(
+        motion=TurretMotion(35, -2, 3, 0.25, 0.5), mount_x=4, mount_y=-6))
+    checked(combat.rw_world_set_turrets(world, 1, turrets, 1))
+    actual_turrets = (TurretState * 1)()
+    turret_count = C.c_uint32()
+    checked(combat.rw_world_get_turrets(world, 1, actual_turrets, 1, C.byref(turret_count)))
+    if (turret_count.value != 1 or actual_turrets[0].motion.angle != 35 or
+            actual_turrets[0].mount_x != 4 or actual_turrets[0].mount_y != -6):
+        raise RuntimeError("Turret state round trip failed")
+    checked(combat.rw_world_set_turrets(world, 1, None, 0))
+    checked(combat.rw_world_get_turrets(world, 1, None, 0, C.byref(turret_count)))
+    if turret_count.value != 0:
+        raise RuntimeError("Turret state clear failed")
     for _ in range(120): checked(lib.rw_world_step(world, 1))
     time, tick = C.c_int32(), C.c_int32()
     checked(lib.rw_world_clock(world, C.byref(time), C.byref(tick)))

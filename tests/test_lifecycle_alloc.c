@@ -576,6 +576,16 @@ int main(void) {
     replacement=(rw_target_state){1,1,1}; refs[0]=1;
     REQUIRE(RW_OK == rw_world_set_targets(w,1,&replacement,refs));
     REQUIRE(RW_OK == rw_world_rebuild_occupancy(w));
+    rw_turret_state turret={.motion={.turn_speed=1},.mount_x=4,.mount_y=-6};
+    REQUIRE(RW_OK == rw_world_set_turrets(w,1,&turret,1));
+    rw_world_entry saved_turrets=w->current.entries[0];
+    initial_live=live_allocations; allocation_calls=0; fail_at=1;
+    turret.mount_x=99;
+    REQUIRE(RW_ALLOCATION == rw_world_set_turrets(w,1,&turret,1));
+    fail_at=0;
+    REQUIRE(!memcmp(&saved_turrets,&w->current.entries[0],sizeof(saved_turrets)));
+    REQUIRE(live_allocations==initial_live && w->current.entries[0].turrets[0].mount_x==4);
+    puts("Turret replacement allocation failure preserves prior state");
     rw_tile_cost layers[RW_MOVE_TYPE_COUNT][256];
     for (unsigned type=0;type<RW_MOVE_TYPE_COUNT;++type) memcpy(layers[type],w->layers[type],sizeof(layers[type]));
     initial_live=live_allocations; allocation_calls=0; fail_at=1;

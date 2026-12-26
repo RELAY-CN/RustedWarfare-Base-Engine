@@ -6,21 +6,23 @@ _Static_assert(sizeof(rw_damage_factors)==12,"damage factors ABI layout");
 _Static_assert(sizeof(rw_damage_result)==8,"damage result ABI layout");
 _Static_assert(sizeof(rw_target_state)==12,"target state ABI layout");
 _Static_assert(sizeof(rw_turret_motion)==20 && _Alignof(rw_turret_motion)==4,"turret motion ABI layout");
+_Static_assert(sizeof(rw_turret_state)==28 && _Alignof(rw_turret_state)==4,"turret state ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
 uint32_t rw_damage_result_size(void) { return (uint32_t)sizeof(rw_damage_result); }
 uint32_t rw_target_state_size(void) { return (uint32_t)sizeof(rw_target_state); }
 uint32_t rw_turret_motion_size(void) { return (uint32_t)sizeof(rw_turret_motion); }
+uint32_t rw_turret_state_size(void) { return (uint32_t)sizeof(rw_turret_state); }
 
-static int valid_turret_motion(const rw_turret_motion *s) {
+int rw_valid_turret_motion(const rw_turret_motion *s) {
     return s && rw_finite_game_value(s->angle) && rw_finite_game_value(s->angular_velocity) &&
         rw_finite_game_value(s->turn_speed) && s->turn_speed>=0 &&
         rw_finite_game_value(s->turn_acceleration) && rw_finite_game_value(s->turn_deceleration);
 }
 
 int32_t rw_turret_turn(rw_turret_motion *state, float target, float delta, float *remaining_angle) {
-    if (!valid_turret_motion(state) || !remaining_angle || !rw_finite_game_value(target) ||
+    if (!rw_valid_turret_motion(state) || !remaining_angle || !rw_finite_game_value(target) ||
         !rw_finite_game_value(delta) || delta<0 ||
         rw_ranges_overlap(state,sizeof(*state),remaining_angle,sizeof(*remaining_angle))) return RW_INVALID;
     if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
@@ -49,7 +51,7 @@ int32_t rw_turret_turn(rw_turret_motion *state, float target, float delta, float
         s.angle+=change;
         remaining-=change;
     }
-    if (!valid_turret_motion(&s)) return RW_INVALID;
+    if (!rw_valid_turret_motion(&s)) return RW_INVALID;
     *state=s;
     *remaining_angle=remaining;
     return RW_OK;

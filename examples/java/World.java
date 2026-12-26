@@ -22,6 +22,33 @@ public final class World {
                     RwWorld.putFloat(unit,RwWorld.TURN_SPEED,6);
                     world.add(unit);
                 }
+                var turrets=arena.allocate(RwCombat.TURRET_STATE);
+                turrets.set(JAVA_FLOAT,0,35f);
+                turrets.set(JAVA_FLOAT,4,-2f);
+                turrets.set(JAVA_FLOAT,8,3f);
+                turrets.set(JAVA_FLOAT,12,0.25f);
+                turrets.set(JAVA_FLOAT,16,0.5f);
+                turrets.set(JAVA_FLOAT,20,4f);
+                turrets.set(JAVA_FLOAT,24,-6f);
+                world.setTurrets(1,turrets.asReadOnly());
+                boolean rejectedPartialState=false;
+                try {
+                    world.setTurrets(1,arena.allocate(1));
+                } catch (IllegalArgumentException expected) {
+                    rejectedPartialState=true;
+                }
+                if (!rejectedPartialState)
+                    throw new IllegalStateException("Partial turret state was accepted");
+                var actualTurrets=arena.allocate(RwCombat.TURRET_STATE);
+                var turretCount=arena.allocate(JAVA_INT);
+                world.getTurrets(1,actualTurrets,turretCount);
+                if (turretCount.get(JAVA_INT,0)!=1 || actualTurrets.get(JAVA_FLOAT,0)!=35f ||
+                    actualTurrets.get(JAVA_FLOAT,20)!=4f || actualTurrets.get(JAVA_FLOAT,24)!=-6f)
+                    throw new IllegalStateException("Turret state round trip failed");
+                world.setTurrets(1,MemorySegment.NULL);
+                world.getTurrets(1,MemorySegment.NULL,turretCount);
+                if (turretCount.get(JAVA_INT,0)!=0)
+                    throw new IllegalStateException("Turret state clear failed");
                 for (int i=0;i<120;++i) world.step(1f);
                 var time=arena.allocate(JAVA_INT); var tick=arena.allocate(JAVA_INT);
                 world.clock(time,tick);
