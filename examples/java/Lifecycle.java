@@ -26,12 +26,17 @@ public final class Lifecycle {
                 RwWorld.putFloat(unit,RwWorld.RADIUS,1);
                 RwWorld.putFloat(unit,RwWorld.MASS,1);
                 RwWorld.putInt(unit,RwWorld.ID,1);
-                RwWorld.putInt(unit,RwWorld.FLAGS,1034);
+                RwWorld.putInt(unit,RwWorld.FLAGS,RwWorld.ORDERABLE|RwWorld.COLLIDABLE|RwWorld.ACTIVE|RwWorld.AUTO_TARGET);
                 world.add(unit);
                 var health = arena.allocate(RwCombat.HEALTH);
                 health.set(JAVA_FLOAT,0,100); health.set(JAVA_FLOAT,4,100); health.set(JAVA_FLOAT,28,1);
                 world.setHealth(1,health);
                 world.enableLifecycle(1,RwWorld.KEEP_WRECK|RwWorld.CLEAR_COLLIDABLE,true);
+                world.setTargetTimer(1,9);
+                world.step(2);
+                var targetTimer=arena.allocate(JAVA_FLOAT);
+                world.getTargetTimer(1,targetTimer);
+                if (targetTimer.get(JAVA_FLOAT,0)!=7) throw new AssertionError("Target timer must advance during a world step");
                 var targets = arena.allocateFrom(JAVA_INT,1,1,2);
                 var refs = arena.allocateFrom(JAVA_INT,1,1);
                 world.setTargets(1,targets,refs);

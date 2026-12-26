@@ -18,6 +18,7 @@ class UnitFlags(IntFlag):
     ATTACHED = 1 << 9
     ACTIVE = 1 << 10
     REFRESH_POSITION = 1 << 11
+    AUTO_TARGET = 1 << 12
 
 
 class WorldConfig(C.Structure):

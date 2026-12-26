@@ -19,7 +19,7 @@ from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_N
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_KEEP_CARGO_TEAM)
 from rw_terrain import (Footprint, TileRect, TileCost, MapTile, MoveOrder, TerrainState, MOVE_AIR,
                         MOVE_LAND, MOVE_WATER, load as load_terrain)
-from rw_world import UnitState, WorldConfig
+from rw_world import CollisionState, UnitFlags, UnitState, WorldConfig
 
 
 def cases(seed, scenes, targets=False):
@@ -70,6 +70,27 @@ def cases(seed, scenes, targets=False):
                 lines += [f"erase {identity} {time}", "dump"]
             # 已死亡对象的基础受击仍可更新生命/来源，但不得再次触发死亡时间。
             lines += [f"damage {identity} 0 {bits(-1):08x} {time}", "dump"]
+    return lines
+
+
+def target_timer_step_cases():
+    lines = ["new " + hexwords(words(WorldConfig(6, 64, 64, 20, 20, 0, 0)))]
+    timers = (7.0, -7.0, -0.0, 9.0, 9.0, 9.0)
+    eligible = (True, True, True, False, True, True)
+    for identity in range(1, 7):
+        flags = UnitFlags.MOBILE | UnitFlags.ORDERABLE | UnitFlags.ACTIVE
+        if eligible[identity - 1]:
+            flags |= UnitFlags.AUTO_TARGET
+        if identity == 6:
+            flags |= UnitFlags.TRANSPORTED
+        unit = UnitState(id=identity, radius=1, mass=1, flags=flags)
+        unit.motion.y_scale = 1
+        build_progress = 0.5 if identity == 5 else 1
+        health = HealthState(health=100, max_health=100, build_progress=build_progress, last_damage_ms=-9999)
+        lines.append("add " + hexwords(words(unit) + words(health)) + " 0 1")
+        lines.append(f"targetEligible {identity} {int(eligible[identity - 1])}")
+        lines.append(f"targetTimer {identity} {bits(timers[identity - 1]):08x}")
+    lines += ["dump", f"step {bits(2):08x}", "dump", f"step {bits(6):08x}", "dump"]
     return lines
 
 
@@ -692,7 +713,7 @@ def run_c(library, lines):
 
 # 固定参数必须精确匹配，防止 ctypes 忽略多余参数或把单位 ID 同时当作时间。
 _ARG_COUNTS = {
-    "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2,
+    "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "targetEligible": 2,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
     "loadCargo": 2, "removeCargo": 2, "teamState": 0,
     "canLoadCargo": 3, "tryLoadCargo": 3, "movement": 2, "cargoSlots": 1,
@@ -832,6 +853,13 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 timer = struct.unpack("<f", struct.pack("<I", int(tokens[1], 16)))[0]
                 status = lib.rw_world_set_target_timer(world, int(tokens[0]), timer)
                 include_target_timers = True
+            elif op == "targetEligible":
+                unit, collision = UnitState(), CollisionState()
+                identity, enabled = map(int, tokens)
+                status = lib.rw_world_get(world, identity, C.byref(unit), C.byref(collision))
+                if not status:
+                    unit.flags = (unit.flags | UnitFlags.AUTO_TARGET) if enabled else (unit.flags & ~UnitFlags.AUTO_TARGET)
+                    status = lib.rw_world_set(world, C.byref(unit))
             elif op == "teamState":
                 include_teams = True
             elif op == "unloadState":
@@ -1032,6 +1060,8 @@ def run(args, output, report):
         lines = cargo_cases(args.seed, args.scenes)
     elif args.attachment_build:
         lines = build_cases(args.seed, args.scenes)
+    elif args.target_timer_step:
+        lines = target_timer_step_cases()
     elif args.attachment_targets or args.attachment_transport:
         lines = transform_cases(args.seed, args.scenes, args.targets, inherit=True, transport=args.attachment_transport)
     else:
@@ -1083,6 +1113,7 @@ def main():
     parser.add_argument("--attachment-transport", action="store_true", help="Compare real transport parent propagation with attachment space and target updates")
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
+    parser.add_argument("--target-timer-step", action="store_true", help="Compare eligible-unit target timer ticks")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1095,7 +1126,7 @@ def main():
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
-            args.cargo_unload)) > 1:
+            args.cargo_unload, args.target_timer_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1108,6 +1139,7 @@ def main():
               "attachment_transport": args.attachment_transport,
               "attachment_cargo": args.attachment_cargo,
               "attachment_build": args.attachment_build,
+              "target_timer_step": args.target_timer_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

@@ -639,6 +639,57 @@ static int attachment_targets(void) {
     return 0;
 }
 
+static int target_timer_step(void) {
+    rw_world_config cfg={8,64,64,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&cfg,&w));
+    for (uint32_t id=1; id<=8; ++id) {
+        rw_unit_state u=world_unit(id);
+        if (id!=2) u.flags|=RW_UNIT_AUTO_TARGET;
+        if (id==5) u.flags&=~(uint32_t)RW_UNIT_ACTIVE;
+        if (id==6) u.flags|=RW_UNIT_TRANSPORTED;
+        if (id==7) u.flags|=RW_UNIT_DEAD;
+        CHECK(RW_OK == rw_world_add(w,&u));
+    }
+    rw_health_state health={.health=100,.max_health=100,.build_progress=.5f};
+    CHECK(RW_OK == rw_world_set_health(w,8,&health));
+    rw_unit_state read;
+    rw_collision_state collision;
+    CHECK(RW_OK == rw_world_get(w,8,&read,&collision) && !(read.flags&RW_UNIT_ACTIVE));
+    rw_unit_state invalid=world_unit(9);
+    invalid.flags=RW_UNIT_AUTO_TARGET|RW_UNIT_ACTIVE;
+    CHECK(RW_INVALID == rw_world_add(w,&invalid));
+    CHECK(RW_OK == rw_world_set_target_timer(w,1,7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,2,7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,3,-7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,4,-0.0f));
+    CHECK(RW_OK == rw_world_set_target_timer(w,5,7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,6,7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,7,7));
+    CHECK(RW_OK == rw_world_set_target_timer(w,8,7));
+    CHECK(RW_OK == rw_world_step(w,2));
+    float timer;
+    CHECK(RW_OK == rw_world_get_target_timer(w,1,&timer) && timer==5);
+    CHECK(RW_OK == rw_world_get_target_timer(w,2,&timer) && timer==7);
+    CHECK(RW_OK == rw_world_get_target_timer(w,3,&timer) && timer==-5);
+    CHECK(RW_OK == rw_world_get_target_timer(w,4,&timer) && rw_float_bits(timer)==0);
+    CHECK(RW_OK == rw_world_get_target_timer(w,5,&timer) && timer==7);
+    CHECK(RW_OK == rw_world_get_target_timer(w,6,&timer) && timer==7);
+    CHECK(RW_OK == rw_world_get_target_timer(w,7,&timer) && timer==7);
+    CHECK(RW_OK == rw_world_get_target_timer(w,8,&timer) && timer==7);
+    CHECK(RW_OK == rw_world_set_target_timer(w,1,9));
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,FLT_MAX};
+    rw_event_state event={1,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_health(w,1,&(rw_health_state){.health=100,.max_health=100,.build_progress=1}));
+    CHECK(RW_OK == rw_world_enable_lifecycle(w,1,RW_DEATH_KEEP_WRECK,1));
+    CHECK(RW_OK == rw_world_set_events(w,1,&event,&listener));
+    CHECK(RW_OK == rw_world_emit_event(w,1,RW_EVENT_NEW_MESSAGE,0));
+    CHECK(RW_INVALID == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_target_timer(w,1,&timer) && timer==9);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int attachment_transport(void) {
     rw_world_config cfg={5,64,64,20,20,-1,0};
     rw_world *w=NULL;
@@ -2115,7 +2166,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !turret_turn() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
-    CHECK(!attachment_targets() && !attachment_transport());
+    CHECK(!attachment_targets() && !target_timer_step() && !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

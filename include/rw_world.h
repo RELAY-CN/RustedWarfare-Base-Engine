@@ -27,7 +27,9 @@ enum rw_unit_flags {
     RW_UNIT_ATTACHED = 1u << 9,
     RW_UNIT_ACTIVE = 1u << 10,
     /* 新建可下令单位首次有效更新时刷新所在格；载入旧单位按保存状态设置。 */
-    RW_UNIT_REFRESH_POSITION = 1u << 11
+    RW_UNIT_REFRESH_POSITION = 1u << 11,
+    /* 宿主按原版目标阶段资格设置该位；世界据此推进索敌计时。 */
+    RW_UNIT_AUTO_TARGET = 1u << 12
 };
 
 /**

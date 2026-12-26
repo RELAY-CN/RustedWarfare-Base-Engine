@@ -69,7 +69,7 @@
 
 错误输入、非最近舍入模式或计算结果超出状态支持域时，状态和输出均保持原样。Rust、Java 与 Python 绑定直接调用该 C ABI。此接口由宿主持有单个炮塔状态，还没有加入 `rw_world_step` 的目标分配和逐帧战斗阶段。
 
-`rw_world_set_target_timer(world,id,timer)` / `rw_world_get_target_timer(world,id,&timer)` 访问世界持有的索敌计时，初始为零，支持残骸或仍被引用保留的对象。输入须有限且绝对值不超过 1,000,000；错误不改状态或输出。计时与目标引用分开装入，保留现有 ABI 结构布局。挂载强制继承会将计时置为 5；武器阶段的递减和自动索敌尚未实现。
+`rw_world_set_target_timer(world,id,timer)` / `rw_world_get_target_timer(world,id,&timer)` 访问世界持有的索敌计时，初始为零，支持残骸或仍被引用保留的对象。输入须有限且绝对值不超过 1,000,000；错误不改状态或输出。计时与目标引用分开装入，保留现有 ABI 结构布局。宿主把原版目标阶段资格映射为 `RW_UNIT_AUTO_TARGET` 后，普通有效帧会按 `rw_approach_zero` 推进该计时；挂载强制继承仍将计时置为 5。目标有效性检查、扫描、另一项攻击计时和武器更新尚未接入。
 
 `rw_turret_state` 在 `rw_turret_motion` 后保存局部挂点 `mount_x/mount_y`，大小为 28 字节。`rw_world_set_turrets` 深复制单位的炮塔数组，`rw_world_get_turrets` 按容量读取并在容量不足时只写出所需数量。炮塔状态属于世界哈希版本 5，但当前不会由 `rw_world_step` 自动推进，调用方仍需用 `rw_turret_turn` 按已解析的目标角度更新状态。Rust、Java 和 Python 绑定均暴露尺寸校验及两个世界接口。
 

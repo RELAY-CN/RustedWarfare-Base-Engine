@@ -8,7 +8,7 @@
 
 #define RW_GRID_SIDE 32u
 #define RW_GRID_CELLS (RW_GRID_SIDE * RW_GRID_SIDE)
-#define RW_UNIT_FLAGS_MASK 4095u
+#define RW_UNIT_FLAGS_MASK 8191u
 
 typedef struct rw_unit_route {
     rw_path_job *job;
@@ -243,6 +243,7 @@ static rw_body body_view(const rw_world_entry *entry) {
 
 static int valid_unit(const rw_unit_state *u) {
     if (!u || (u->flags & ~RW_UNIT_FLAGS_MASK) || u->collision_dirty > 1 ||
+        ((u->flags & RW_UNIT_AUTO_TARGET) && !(u->flags & RW_UNIT_ORDERABLE)) ||
         !rw_valid_motion(&u->motion)) return 0;
     rw_world_entry e = {.unit=*u};
     rw_body b = body_view(&e);
@@ -3306,6 +3307,9 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             u->flags &= ~(uint32_t)RW_UNIT_REFRESH_POSITION;
             u->motion.moved = 1;
         }
+        /* 复用原版已解析的目标资格；搜索和武器阶段仍由后续切片接入。 */
+        if (u->flags & RW_UNIT_AUTO_TARGET)
+            entry->target_timer=rw_approach_zero(entry->target_timer,delta);
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
     }

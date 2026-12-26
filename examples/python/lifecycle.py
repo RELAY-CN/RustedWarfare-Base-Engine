@@ -10,7 +10,7 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
                           CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules, UnloadRules, UnloadState,
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL)
 from rw_combat import HealthState, DamageResult, TargetState
-from rw_world import WorldConfig, UnitState
+from rw_world import WorldConfig, UnitFlags as F, UnitState
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
 
 
@@ -19,12 +19,17 @@ world = C.c_void_p()
 config = WorldConfig(2, 64, 64, 20, 20, -1, 0)
 assert lib.rw_world_create(C.byref(config), C.byref(world)) == 0
 try:
-    unit = UnitState(id=1, radius=1, mass=1, flags=1034)
+    unit = UnitState(id=1, radius=1, mass=1,
+                     flags=F.ORDERABLE | F.COLLIDABLE | F.ACTIVE | F.AUTO_TARGET)
     unit.motion.y_scale = 1
     health = HealthState(health=100, max_health=100, build_progress=1)
     assert lib.rw_world_add(world, C.byref(unit)) == 0
     assert lib.rw_world_set_health(world, 1, C.byref(health)) == 0
     assert lib.rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1) == 0
+    assert lib.rw_world_set_target_timer(world, 1, 9) == 0
+    assert lib.rw_world_step(world, 2) == 0
+    target_timer = C.c_float()
+    assert lib.rw_world_get_target_timer(world, 1, C.byref(target_timer)) == 0 and target_timer.value == 7
     targets, refs = TargetState(1, 1, 2), (C.c_uint32 * 2)(1, 1)
     assert lib.rw_world_set_targets(world, 1, C.byref(targets), refs) == 0
     result, state, counts, identity = DamageResult(), ObjectState(), TeamUnitCounts(), C.c_uint32()

@@ -7,7 +7,7 @@ import static java.lang.foreign.ValueLayout.*;
 public final class RwWorld implements AutoCloseable {
     public static final int MOBILE=1, ORDERABLE=2, CAN_MOVE=4, COLLIDABLE=8,
         AIRBORNE=16, SUBMERGED=32, TRANSPORTED=64, DEAD=128, MOVING=256,
-        ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048;
+        ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048, AUTO_TARGET=4096;
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);

@@ -15,6 +15,7 @@ pub const MOVING: u32 = 1 << 8;
 pub const ATTACHED: u32 = 1 << 9;
 pub const ACTIVE: u32 = 1 << 10;
 pub const REFRESH_POSITION: u32 = 1 << 11;
+pub const AUTO_TARGET: u32 = 1 << 12;
 pub const MOVE_NONE: i32 = 0;
 pub const MOVE_LAND: i32 = 1;
 pub const MOVE_BUILDING: i32 = 2;

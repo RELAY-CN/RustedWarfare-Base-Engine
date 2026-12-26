@@ -44,7 +44,9 @@ public final class ReferenceLifecycle {
         fixture=ReferenceUnits.fixture((ReferenceUnits.Loader)ref.driveFixture.getClassLoader(),ref.driveFixture,"LifecycleUnit",Map.of(
             (apk ? "d":"e")+"()Z","keepWreck",
             (apk ? "q":"r")+"()"+org.objectweb.asm.Type.getDescriptor(definition),"unitType",
-            (apk ? "aU":"bl")+"()I","activeTurrets"));
+            (apk ? "aU":"bl")+"()I","activeTurrets",
+            (apk ? "k":"l")+"()Z","targetCapable",
+            (apk ? "aP":"bf")+"()Z","canSearch"));
         Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
         ReferenceMath.verifySource(building,jar);
         Map<String,String> overrides=new LinkedHashMap<>(Map.of(
@@ -528,7 +530,7 @@ public final class ReferenceLifecycle {
             ref.unitBase.getMethod("a",float.class).invoke(u,delta);
         }
         world.dispatch.invoke(null,delta);
-        processEvents();
+        if (customType != null) processEvents();
     }
 
     void footprint(Scanner in) throws Exception {
@@ -825,6 +827,15 @@ public final class ReferenceLifecycle {
                         Object u=world.reference(in.nextInt());
                         world.set(u,ref.apk ? "U":"S",Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                         includeTargetTimers=true;
+                    }
+                    case "targetEligible" -> {
+                        Object u=world.reference(in.nextInt());
+                        boolean enabled=in.nextInt()!=0;
+                        ReferenceUnits.set(u,"targetCapable",enabled);
+                        if (!ref.apk) ReferenceUnits.set(u,"skipOrders",false);
+                        // 本组只对照计时推进，不进入空间搜索或炮塔目标处理。
+                        ReferenceUnits.set(u,"canSearch",false);
+                        ReferenceUnits.set(u,"activeTurrets",0);
                     }
                     case "pose" -> pose(in);
                     case "updateAttachments" -> {

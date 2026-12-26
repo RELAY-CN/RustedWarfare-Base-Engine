@@ -21,12 +21,18 @@ fn main() {
             tile_width: 20, tile_height: 20, time_ms: -1, tick: 0 };
         let mut world = std::ptr::null_mut();
         assert_eq!(0, rw_world_create(&config, &mut world));
-        let mut unit = UnitState { id: 1, radius: 1., mass: 1., flags: 1034, ..Default::default() };
+        let mut unit = UnitState { id: 1, radius: 1., mass: 1.,
+            flags: ORDERABLE | COLLIDABLE | ACTIVE | AUTO_TARGET, ..Default::default() };
         unit.motion.y_scale = 1.;
         let mut health = HealthState { health: 100., max_health: 100., build_progress: 1., ..Default::default() };
         assert_eq!(0, rw_world_add(world, &unit));
         assert_eq!(0, rw_world_set_health(world, 1, &health));
         assert_eq!(0, rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1));
+        assert_eq!(0, rw_world_set_target_timer(world, 1, 9.));
+        assert_eq!(0, rw_world_step(world, 2.));
+        let mut target_timer = 0.;
+        assert_eq!(0, rw_world_get_target_timer(world, 1, &mut target_timer));
+        assert_eq!(7., target_timer);
         assert_eq!(size_of::<TargetState>(), rw_target_state_size() as usize);
         let mut targets = TargetState { attack_target_id: 1, turret_count: 1, stored_turret_count: 2 };
         let mut refs = [1, 1];
