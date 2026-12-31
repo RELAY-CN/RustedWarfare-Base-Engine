@@ -28,7 +28,7 @@ enum rw_unit_flags {
     RW_UNIT_ACTIVE = 1u << 10,
     /* 新建可下令单位首次有效更新时刷新所在格；载入旧单位按保存状态设置。 */
     RW_UNIT_REFRESH_POSITION = 1u << 11,
-    /* 宿主按原版目标阶段资格设置该位；世界据此推进索敌计时。 */
+    /* 宿主按原版目标阶段资格设置该位；世界据此推进索敌与攻击计时。 */
     RW_UNIT_AUTO_TARGET = 1u << 12
 };
 
@@ -148,7 +148,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 5u
+#define RW_WORLD_STATE_HASH_VERSION 6u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

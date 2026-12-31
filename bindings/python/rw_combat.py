@@ -61,6 +61,8 @@ def load(path):
         "get_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32), C.c_uint32],
         "set_target_timer": [C.c_void_p, C.c_uint32, C.c_float],
         "get_target_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
+        "set_attack_timer": [C.c_void_p, C.c_uint32, C.c_float],
+        "get_attack_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
         "set_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32],
         "get_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32, C.POINTER(C.c_uint32)],
     }.items():

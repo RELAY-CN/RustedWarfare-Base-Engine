@@ -76,6 +76,7 @@ def cases(seed, scenes, targets=False):
 def target_timer_step_cases():
     lines = ["new " + hexwords(words(WorldConfig(6, 64, 64, 20, 20, 0, 0)))]
     timers = (7.0, -7.0, -0.0, 9.0, 9.0, 9.0)
+    attack_timers = (7.0, -7.0, -0.0, 11.0, 11.0, 11.0)
     eligible = (True, True, True, False, True, True)
     for identity in range(1, 7):
         flags = UnitFlags.MOBILE | UnitFlags.ORDERABLE | UnitFlags.ACTIVE
@@ -90,6 +91,7 @@ def target_timer_step_cases():
         lines.append("add " + hexwords(words(unit) + words(health)) + " 0 1")
         lines.append(f"targetEligible {identity} {int(eligible[identity - 1])}")
         lines.append(f"targetTimer {identity} {bits(timers[identity - 1]):08x}")
+        lines.append(f"attackTimer {identity} {bits(attack_timers[identity - 1]):08x}")
     lines += ["dump", f"step {bits(2):08x}", "dump", f"step {bits(6):08x}", "dump"]
     return lines
 
@@ -641,10 +643,12 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             values += [bits(m.x), bits(m.y), bits(height.value), bits(m.heading), m.reversing]
     if include_target_timers:
         for identity in created:
-            timer = C.c_float()
-            if lib.rw_world_get_target_timer(world, identity, C.byref(timer)):
+            target_timer, attack_timer = C.c_float(), C.c_float()
+            if lib.rw_world_get_target_timer(world, identity, C.byref(target_timer)):
                 raise RuntimeError("Cannot read target timer")
-            values.append(bits(timer.value))
+            if lib.rw_world_get_attack_timer(world, identity, C.byref(attack_timer)):
+                raise RuntimeError("Cannot read attack timer")
+            values.extend((bits(target_timer.value), bits(attack_timer.value)))
     if include_transport:
         for identity in created:
             parent = C.c_uint32()
@@ -713,7 +717,8 @@ def run_c(library, lines):
 
 # 固定参数必须精确匹配，防止 ctypes 忽略多余参数或把单位 ID 同时当作时间。
 _ARG_COUNTS = {
-    "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "targetEligible": 2,
+    "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
+    "targetEligible": 2,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
     "loadCargo": 2, "removeCargo": 2, "teamState": 0,
     "canLoadCargo": 3, "tryLoadCargo": 3, "movement": 2, "cargoSlots": 1,
@@ -852,6 +857,10 @@ def run_commands(lib, terrain, lines, *, on_state=None):
             elif op == "targetTimer":
                 timer = struct.unpack("<f", struct.pack("<I", int(tokens[1], 16)))[0]
                 status = lib.rw_world_set_target_timer(world, int(tokens[0]), timer)
+                include_target_timers = True
+            elif op == "attackTimer":
+                timer = struct.unpack("<f", struct.pack("<I", int(tokens[1], 16)))[0]
+                status = lib.rw_world_set_attack_timer(world, int(tokens[0]), timer)
                 include_target_timers = True
             elif op == "targetEligible":
                 unit, collision = UnitState(), CollisionState()
@@ -1113,7 +1122,7 @@ def main():
     parser.add_argument("--attachment-transport", action="store_true", help="Compare real transport parent propagation with attachment space and target updates")
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
-    parser.add_argument("--target-timer-step", action="store_true", help="Compare eligible-unit target timer ticks")
+    parser.add_argument("--target-timer-step", action="store_true", help="Compare eligible-unit target phase timer ticks")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")

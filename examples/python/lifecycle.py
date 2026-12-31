@@ -27,9 +27,12 @@ try:
     assert lib.rw_world_set_health(world, 1, C.byref(health)) == 0
     assert lib.rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1) == 0
     assert lib.rw_world_set_target_timer(world, 1, 9) == 0
+    assert lib.rw_world_set_attack_timer(world, 1, 13) == 0
     assert lib.rw_world_step(world, 2) == 0
     target_timer = C.c_float()
     assert lib.rw_world_get_target_timer(world, 1, C.byref(target_timer)) == 0 and target_timer.value == 7
+    attack_timer = C.c_float()
+    assert lib.rw_world_get_attack_timer(world, 1, C.byref(attack_timer)) == 0 and attack_timer.value == 11
     targets, refs = TargetState(1, 1, 2), (C.c_uint32 * 2)(1, 1)
     assert lib.rw_world_set_targets(world, 1, C.byref(targets), refs) == 0
     result, state, counts, identity = DamageResult(), ObjectState(), TeamUnitCounts(), C.c_uint32()

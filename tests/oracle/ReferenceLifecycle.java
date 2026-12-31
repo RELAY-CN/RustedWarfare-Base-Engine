@@ -643,8 +643,10 @@ public final class ReferenceLifecycle {
             String[] fields=ref.apk ? new String[]{"eq","er","es","ci","ck"}:new String[]{"eo","ep","eq","cg","ci"};
             for (String field:fields) ReferenceUnits.bits(out,ReferenceUnits.get(u,field));
         }
-        if (includeTargetTimers) for (Object u:created)
+        if (includeTargetTimers) for (Object u:created) {
             ReferenceUnits.bits(out,worldValue(u,ref.apk ? "U":"S"));
+            ReferenceUnits.bits(out,worldValue(u,ref.apk ? "V":"T"));
+        }
         if (includeTransport) for (Object u:created) {
             Object parent=world.get(u,"cN");
             ReferenceUnits.bits(out,world.id(parent));
@@ -826,6 +828,11 @@ public final class ReferenceLifecycle {
                     case "targetTimer" -> {
                         Object u=world.reference(in.nextInt());
                         world.set(u,ref.apk ? "U":"S",Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
+                        includeTargetTimers=true;
+                    }
+                    case "attackTimer" -> {
+                        Object u=world.reference(in.nextInt());
+                        world.set(u,ref.apk ? "V":"T",Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                         includeTargetTimers=true;
                     }
                     case "targetEligible" -> {

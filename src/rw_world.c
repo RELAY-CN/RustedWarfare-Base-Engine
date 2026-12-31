@@ -25,6 +25,7 @@ typedef struct rw_world_entry {
     rw_turret_state *turrets;
     uint32_t turret_state_count;
     float target_timer;
+    float attack_timer;
     rw_attachment_state attachment;
     rw_attachment_slot *attachments;
     rw_attachment_transform *attachment_transforms;
@@ -643,6 +644,22 @@ int32_t rw_world_get_target_timer(const rw_world *w, uint32_t id, float *timer) 
     int32_t slot=find_slot(w,id);
     if (slot < 0) return RW_NOT_FOUND;
     *timer=w->current.entries[slot].target_timer;
+    return RW_OK;
+}
+
+int32_t rw_world_set_attack_timer(rw_world *w, uint32_t id, float timer) {
+    if (!w || w->callback_depth || !rw_finite_game_value(timer)) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    w->current.entries[slot].attack_timer=timer;
+    return RW_OK;
+}
+
+int32_t rw_world_get_attack_timer(const rw_world *w, uint32_t id, float *timer) {
+    if (!w || !timer) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot < 0) return RW_NOT_FOUND;
+    *timer=w->current.entries[slot].attack_timer;
     return RW_OK;
 }
 
@@ -3307,9 +3324,11 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             u->flags &= ~(uint32_t)RW_UNIT_REFRESH_POSITION;
             u->motion.moved = 1;
         }
-        /* 复用原版已解析的目标资格；搜索和武器阶段仍由后续切片接入。 */
-        if (u->flags & RW_UNIT_AUTO_TARGET)
+        /* 两项原版目标阶段计时共用已解析资格，搜索与实际攻击仍由后续切片接入。 */
+        if (u->flags & RW_UNIT_AUTO_TARGET) {
             entry->target_timer=rw_approach_zero(entry->target_timer,delta);
+            entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
+        }
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
     }
@@ -3533,6 +3552,7 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
         state_hash_float(hash,entry->turrets[i].mount_x); state_hash_float(hash,entry->turrets[i].mount_y);
     }
     state_hash_float(hash, entry->target_timer);
+    state_hash_float(hash, entry->attack_timer);
     state_hash_u32(hash, entry->attachment.parent_id); state_hash_i32(hash, entry->attachment.slot);
     state_hash_i32(hash, entry->attachment.attached_ms);
     state_hash_u32(hash, entry->attachment.slot_count);

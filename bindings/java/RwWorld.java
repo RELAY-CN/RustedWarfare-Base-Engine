@@ -77,7 +77,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
-    private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer;
+    private final MethodHandle setAttachmentTargets,setTargetTimer,getTargetTimer,setAttackTimer,getAttackTimer;
     private final MethodHandle setTransportParent,getTransportParent;
     private final MethodHandle setDeathFall,getDeathFall;
     private final MethodHandle setCargo,getCargo,clearCargo,setCargoCondition,setAttachmentCargo,setAttachmentKeepTeam;
@@ -184,6 +184,8 @@ public final class RwWorld implements AutoCloseable {
             setAttachmentTargets=bind("rw_world_set_attachment_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             setTargetTimer=bind("rw_world_set_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             getTargetTimer=bind("rw_world_get_target_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setAttackTimer=bind("rw_world_set_attack_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
+            getAttackTimer=bind("rw_world_get_attack_timer",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setTransportParent=bind("rw_world_set_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             getTransportParent=bind("rw_world_get_transport_parent",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setCargo=bind("rw_world_set_cargo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
@@ -385,6 +387,12 @@ public final class RwWorld implements AutoCloseable {
     /** 读取世界持有的索敌计时。 */
     public void getTargetTimer(int id,MemorySegment timer) throws Throwable {
         check((int)getTargetTimer.invokeExact(handle(),id,RwCombat.sized(timer,JAVA_FLOAT,true)));
+    }
+    /** 装入原版目标阶段攻击计时，不校验或选择攻击目标。 */
+    public void setAttackTimer(int id,float timer) throws Throwable { check((int)setAttackTimer.invokeExact(handle(),id,timer)); }
+    /** 读取世界持有的原版目标阶段攻击计时。 */
+    public void getAttackTimer(int id,MemorySegment timer) throws Throwable {
+        check((int)getAttackTimer.invokeExact(handle(),id,RwCombat.sized(timer,JAVA_FLOAT,true)));
     }
     /** 装入真实运输父引用，0 清空；不会改变货舱或挂载关系。 */
     public void setTransportParent(int id,int parentId) throws Throwable {

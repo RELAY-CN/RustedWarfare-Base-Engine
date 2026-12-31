@@ -29,10 +29,14 @@ fn main() {
         assert_eq!(0, rw_world_set_health(world, 1, &health));
         assert_eq!(0, rw_world_enable_lifecycle(world, 1, KEEP_WRECK | CLEAR_COLLIDABLE, 1));
         assert_eq!(0, rw_world_set_target_timer(world, 1, 9.));
+        assert_eq!(0, rw_world_set_attack_timer(world, 1, 13.));
         assert_eq!(0, rw_world_step(world, 2.));
         let mut target_timer = 0.;
         assert_eq!(0, rw_world_get_target_timer(world, 1, &mut target_timer));
         assert_eq!(7., target_timer);
+        let mut attack_timer = 0.;
+        assert_eq!(0, rw_world_get_attack_timer(world, 1, &mut attack_timer));
+        assert_eq!(11., attack_timer);
         assert_eq!(size_of::<TargetState>(), rw_target_state_size() as usize);
         let mut targets = TargetState { attack_target_id: 1, turret_count: 1, stored_turret_count: 2 };
         let mut refs = [1, 1];

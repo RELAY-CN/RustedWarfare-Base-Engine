@@ -28,7 +28,8 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0xb27bf1fa731fc55a) == empty_hash);
+    CHECK(UINT64_C(0x96e328c27034b399) == empty_hash);
+    CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
     CHECK(RW_INVALID == rw_world_state_hash(NULL,&low,&high));
@@ -55,6 +56,19 @@ static void state_hash_contract(void) {
     }
     CHECK(world_hash(a) == world_hash(b));
     uint64_t before=world_hash(a);
+    float attack_timer=0;
+    CHECK(RW_OK == rw_world_set_attack_timer(a,1,13));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_get_attack_timer(a,1,&attack_timer) && attack_timer==13);
+    CHECK(RW_INVALID == rw_world_set_attack_timer(a,1,NAN));
+    CHECK(RW_OK == rw_world_get_attack_timer(a,1,&attack_timer) && attack_timer==13);
+    CHECK(RW_OK == rw_world_set_attack_timer(b,1,13));
+    CHECK(world_hash(a) == world_hash(b));
+    CHECK(RW_OK == rw_world_set_attack_timer(b,1,12));
+    CHECK(world_hash(a) != world_hash(b));
+    CHECK(RW_OK == rw_world_set_attack_timer(a,1,0));
+    CHECK(RW_OK == rw_world_set_attack_timer(b,1,0));
+    CHECK(before == world_hash(a) && before == world_hash(b));
     CHECK(RW_OK == rw_world_set_unload_rules(a,1,&(rw_unload_rules){.angle=180}));
     CHECK(before != world_hash(a));
     CHECK(RW_OK == rw_world_set_unload_rules(a,1,&(rw_unload_rules){.angle=180,.move_distance=70}));

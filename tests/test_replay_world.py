@@ -101,6 +101,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("state_hash_version", 2, "状态哈希版本"),
                  ("state_hash_version", 3, "状态哈希版本"),
                  ("state_hash_version", 4, "状态哈希版本"),
+                 ("state_hash_version", 5, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),

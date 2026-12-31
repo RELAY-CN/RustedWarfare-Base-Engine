@@ -449,6 +449,19 @@ python tools/compare_lifecycle.py --desktop "C:/path/Rusted Warfare" --hps-zip "
 1de1d57e0334ac8aa7511742f6e629ff0bc881591e90ab83ab7a8d3c00bf3a5b
 ```
 
+## 目标阶段攻击计时（2026-12-31）
+
+`--target-timer-step` 将原版目标阶段的索敌计时 `S` 与攻击计时 `T` 一起送入桌面、HPS 随包 JAR 和 APK 生命周期 oracle。夹具初始 dump 后分别推进 delta 2 与 6，再比较完整状态；三端各 **3 个快照、849 个状态字，零差异**。报告位于 `.local/attack-timer-step-comparison/report.json`。桌面与 HPS JAR SHA-256 相同；APK 参考为 dex2jar 转换后的 JAR，差分在 JVM 运行，不覆盖 Android ART。
+
+```sh
+python tools/build.py --build-dir build-fresh --test
+python -m pytest --import-mode=importlib -q --ignore=build-callback-candidate
+python tools/run_examples.py --build-dir build-fresh
+python tools/compare_lifecycle.py --target-timer-step --library build-fresh/rw_engine.dll --desktop .local/target-timer-reference-desktop --hps-zip .local/events-current-hps.zip --asm-jar C:/Libs/gradle-9.2.1/lib/asm-9.8.jar --apk-jar .local/reference/apk.jar --output .local/attack-timer-step-comparison
+```
+
+C 契约覆盖正负值、负零、两步趋零后的正零、目标资格门控、非活跃、运输、死亡、未完工、非法输入、未知对象、攻击计时参与哈希及事务失败回滚。Python、Java、Rust 生命周期示例都断言 `S=7`、`T=11`。此阶段只推进宿主映射的计时资格，不执行缓存目标有效性检查、自动搜索、炮塔调度或武器攻击。验证库 SHA-256 为 `1cfba41f1da4e0dd076a581ad2964858676f62c0d800903f8a85f431d1ec2e7b`。
+
 ## 运输引用与挂载传播（2026-12-07）
 
 `--attachment-transport --scenes 96 --seed 115` 调用原版组件，组合运输引用、空间和 K/L 目标更新。覆盖父引用非空时补空而保留子原引用、父退出运输后清除其他引用但保留直接父引用、嵌套和更新顺序。桌面、HPS 随包运行库、APK 字节码各 **1,344 个快照、358,848 个状态字，零差异**。最终 DLL 重新回放同组参考输出后仍零差异，报告在 `.local/attachment-transport-full/` 和 `.local/attachment-transport-final-replay.json`。

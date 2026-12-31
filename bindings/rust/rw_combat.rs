@@ -69,6 +69,8 @@ unsafe extern "C" {
                                 turret_target_ids: *mut u32, capacity: u32) -> c_int;
     pub fn rw_world_set_target_timer(world: *mut c_void, id: u32, timer: f32) -> c_int;
     pub fn rw_world_get_target_timer(world: *const c_void, id: u32, timer: *mut f32) -> c_int;
+    pub fn rw_world_set_attack_timer(world: *mut c_void, id: u32, timer: f32) -> c_int;
+    pub fn rw_world_get_attack_timer(world: *const c_void, id: u32, timer: *mut f32) -> c_int;
     pub fn rw_world_set_turrets(world: *mut c_void, id: u32, turrets: *const TurretState,
                                 count: u32) -> c_int;
     pub fn rw_world_get_turrets(world: *const c_void, id: u32, turrets: *mut TurretState,
