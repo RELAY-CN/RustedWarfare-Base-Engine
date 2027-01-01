@@ -93,7 +93,7 @@ public final class ReferenceUnits implements Opcodes {
 
     ReferenceUnits(boolean apk, Path jar) throws Exception {
         this.apk = apk;
-        prefix = "com.corrodinggames.rts." + (apk ? "zx." : "");
+        prefix = ReferenceMath.packagePrefix(apk, jar);
         unitBase = Class.forName(prefix + "game.units." + (apk ? "ce" : "am"));
         orderable = Class.forName(prefix + "game.units." + (apk ? "bp" : "y"));
         mobile = Class.forName(prefix + "game.units." + (apk ? "bn" : "w"));

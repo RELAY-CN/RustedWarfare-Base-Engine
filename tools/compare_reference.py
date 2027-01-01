@@ -291,8 +291,7 @@ def run_comparison(args, output, report):
             entries.insert(0,str(android))
         cp=os.pathsep.join(entries)
         mathout=output/(name+"-math.out")
-        subprocess.run(java+["-cp",cp,"ReferenceMath","com.corrodinggames.rts."+
-            ("zx." if name=="apk" else "")+"gameFramework.f",str(inputs),str(mathout),str(jar)],check=True)
+        subprocess.run(java+["-cp",cp,"ReferenceMath",name,str(inputs),str(mathout),str(jar)],check=True)
         mathresult=compare(mathout,expected,[n for n,v in cases],mathlines,
                            [{'input_line': i+1, 'step': 0} for i in range(len(cases))])
         report['references'][name]['math'] = mathresult
