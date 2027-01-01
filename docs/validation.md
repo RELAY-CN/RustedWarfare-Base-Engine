@@ -477,7 +477,15 @@ python tools/compare_lifecycle.py --target-validity-step --library build-phase6-
 
 C 契约验证了同数值队伍、死亡、运输及挂载继承分支；Python、Java、Rust 生命周期示例验证目标清理、敌队目标保留、未获资格单位和炮塔引用保留。Python 测试为 **19 项通过**。三语言示例的 raw-bit fixture 一致。桌面与 HPS JAR SHA-256 均为 `8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9`，APK dex2jar JAR SHA-256 为 `73186193321020367ccade5074d66e90e778611cb4a6a08c784957bda07025b2`；APK 对照在 JVM 运行，不覆盖 Android ART。C 验证 DLL SHA-256 为 `5c1553f6f025aa6f4a2434a3e22c4e185475fffd573c827af2cfa8d679299f56`。
 
-实现还会在目标引用无法解析时清空缓存主目标，但该防御分支没有进入差分场景：公开 `rw_world_set_targets` 会拒绝未知非零目标 ID，引用回收也把主目标作为可达根。三端差分验证的清理条件为数值队伍相等、目标死亡和目标运输。完整原版资格还包含联盟、攻击命令、单位类别、目标免疫和射程条件。自动索敌、目标重选、炮塔逐帧调度和武器更新仍待实现。该切片没有验证完整对局、规则与 AI、网络协议或存档。
+实现还会在目标引用无法解析时清空缓存主目标，但该防御分支没有进入差分场景：公开 `rw_world_set_targets` 会拒绝未知非零目标 ID，引用回收也把主目标作为可达根。三端差分验证的清理条件为数值队伍相等、目标死亡和目标运输。完整原版资格还包含联盟、攻击命令、单位类别、目标免疫和射程条件。`ReferenceLifecycle.targetEligible` 同时关闭搜索并把活动炮塔数置零，因此本报告不覆盖自动索敌、重选、炮塔逐帧调度或武器更新。该切片没有验证完整对局、规则与 AI、网络协议或存档。
+
+## 普通单位战斗 tick 状态契约边界（2027-01-01）
+
+原版 `y.a(float)` 在单位存活且 `bT()` 允许更新后，先逐炮塔调用转向/锁定方法，再执行 `k(delta)`，最后推进每炮塔 `e` 计时。目标阶段 `b(engine, delta)` 位于 `k` 内，按 `ad()` 门控依次处理主目标有效性、`S/T`、自动搜索、攻击和各炮塔的目标/开火状态。方法位置与当前世界状态缺口见 [战斗接口说明](combat.md#攻击目标与炮塔引用)。
+
+Phase 6 的三端 oracle 用 `ReferenceLifecycle.step(float)` 执行原版单位 tick；其资格设置刻意关闭搜索和活动炮塔。对比 `rw_target_state`、计时和炮塔引用的 1,280 个状态字验证只覆盖缓存目标清理。自动索敌需要可哈希的搜索资格、有效范围、目标关系/类型规则和稳定候选顺序；炮塔与武器阶段需要各槽关联目标角、计时、预热/装填/触发状态及具体武器定义。当前没有这些输入时不报告新阶段的 oracle parity。APK 参考仍为 JVM 上的 dex2jar 转换产物，不代表 Android ART。
+
+Phase 7 文档收尾时重新运行了上述 `--target-validity-step` 基线，报告位于 `.local/target-validity-step-phase7-baseline/report.json`。桌面、HPS 和 APK 各 **2 个快照、1,280 个状态字、零差异**。C DLL SHA-256 为 `5c1553f6f025aa6f4a2434a3e22c4e185475fffd573c827af2cfa8d679299f56`。本次复跑仍不覆盖自动索敌、炮塔更新或武器触发。
 
 ## 运输引用与挂载传播（2026-12-07）
 
