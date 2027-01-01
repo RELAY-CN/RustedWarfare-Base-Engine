@@ -475,7 +475,7 @@ python tools/run_examples.py --build-dir build-phase6-final
 python tools/compare_lifecycle.py --target-validity-step --library build-phase6-final/rw_engine.dll --desktop .local/target-timer-reference-desktop --hps-zip .local/events-current-hps.zip --asm-jar C:/Libs/gradle-9.2.1/lib/asm-9.8.jar --apk-jar .local/reference/apk.jar --output .local/target-validity-step-phase6-final
 ```
 
-C 契约验证了同数值队伍、死亡、运输及挂载继承分支；Python、Java、Rust 生命周期示例验证目标清理、敌队目标保留、未获资格单位和炮塔引用保留。Python 测试为 **19 项通过**。三语言示例的 raw-bit fixture 一致。桌面与 HPS JAR SHA-256 均为 `8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9`，APK dex2jar JAR SHA-256 为 `73186193321020367ccade5074d66e90e778611cb4a6a08c784957bda07025b2`；APK 对照在 JVM 运行，不覆盖 Android ART。C 验证 DLL SHA-256 为 `132af0449af3722c9e2332a999c47e5779ae8f0b656159c20bed861010751e35`。
+C 契约验证了同数值队伍、死亡、运输及挂载继承分支；Python、Java、Rust 生命周期示例验证目标清理、敌队目标保留、未获资格单位和炮塔引用保留。Python 测试为 **19 项通过**。三语言示例的 raw-bit fixture 一致。桌面与 HPS JAR SHA-256 均为 `8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9`，APK dex2jar JAR SHA-256 为 `73186193321020367ccade5074d66e90e778611cb4a6a08c784957bda07025b2`；APK 对照在 JVM 运行，不覆盖 Android ART。C 验证 DLL SHA-256 为 `5c1553f6f025aa6f4a2434a3e22c4e185475fffd573c827af2cfa8d679299f56`。
 
 实现还会在目标引用无法解析时清空缓存主目标，但该防御分支没有进入差分场景：公开 `rw_world_set_targets` 会拒绝未知非零目标 ID，引用回收也把主目标作为可达根。三端差分验证的清理条件为数值队伍相等、目标死亡和目标运输。完整原版资格还包含联盟、攻击命令、单位类别、目标免疫和射程条件。自动索敌、目标重选、炮塔逐帧调度和武器更新仍待实现。该切片没有验证完整对局、规则与 AI、网络协议或存档。
 
