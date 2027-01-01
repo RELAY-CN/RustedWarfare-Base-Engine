@@ -18,6 +18,7 @@ public final class ReferenceLifecycle {
     boolean includeAttachments;
     boolean includeTransforms;
     boolean includeTargetTimers;
+    boolean includeTurrets;
     boolean includeTransport;
     boolean includeBuild;
     boolean includeTeams;
@@ -31,8 +32,12 @@ public final class ReferenceLifecycle {
     final IdentityHashMap<Object,int[]> eventListeners=new IdentityHashMap<>();
     int mapCells;
 
-    @SuppressWarnings("unchecked")
     ReferenceLifecycle(boolean apk,Path jar) throws Exception {
+        this(apk,jar,false);
+    }
+
+    @SuppressWarnings("unchecked")
+    ReferenceLifecycle(boolean apk,Path jar,boolean turretTick) throws Exception {
         world=new ReferenceWorld(apk,jar);
         ref=world.ref;
         objectBase=Class.forName(ref.prefix+"gameFramework."+(apk ? "ah":"w"));
@@ -43,7 +48,8 @@ public final class ReferenceLifecycle {
         objects=(List<Object>)ReferenceUnits.field(objectBase,apk ? "et":"er").get(null);
         unitType=ReferenceUnits.field(Class.forName(ref.prefix+"game.units."+(apk ? "cj":"ar")),"w").get(null);
         Class<?> definition=Class.forName(ref.prefix+"game.units."+(apk ? "el":"as"));
-        fixture=ReferenceUnits.fixture((ReferenceUnits.Loader)ref.driveFixture.getClassLoader(),ref.driveFixture,"LifecycleUnit",Map.of(
+        var loader=(ReferenceUnits.Loader)ref.driveFixture.getClassLoader();
+        Class<?> ordinary=ReferenceUnits.fixture(loader,ref.driveFixture,"LifecycleUnit",Map.of(
             (apk ? "d":"e")+"()Z","keepWreck",
             (apk ? "q":"r")+"()"+org.objectweb.asm.Type.getDescriptor(definition),"unitType",
             (apk ? "aU":"bl")+"()I","activeTurrets",
@@ -51,6 +57,11 @@ public final class ReferenceLifecycle {
             (apk ? "aP":"bf")+"()Z","canSearch",
             (apk ? "b":"d")+"("+org.objectweb.asm.Type.getDescriptor(ref.unitBase)+")Z","targetable",
             (apk ? "l":"m")+"()F","targetRange"));
+        fixture=turretTick ? ReferenceUnits.fixture(loader,ordinary,"TurretUnit",Map.of(
+            "c(I)F","slotSpeed",(apk ? "r":"w")+"(I)F","slotAcceleration",(apk ? "t":"y")+"(I)F","slotDeceleration",
+            (apk ? "s":"x")+"(I)F","slotTolerance",(apk ? "q":"v")+"(I)I","slotParent",
+            "b(IF)Z","slotIdle", "b(I)F","slotReload", (apk ? "C":"H")+"(I)F","slotRecoil",
+            (apk ? "D":"I")+"(I)F","slotOut",(apk ? "E":"J")+"(I)F","slotReturn"),true) : ordinary;
         Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
         ReferenceMath.verifySource(building,jar);
         Map<String,String> overrides=new LinkedHashMap<>(Map.of(
@@ -74,7 +85,7 @@ public final class ReferenceLifecycle {
         objects.clear(); created.clear();
         includeTargets=false; includeAttachments=false; mapCells=0;
         includeTransforms=false;
-        includeTargetTimers=false;
+        includeTargetTimers=false; includeTurrets=false;
         includeTransport=false;
         includeBuild=false;
         includeTeams=false;
@@ -592,6 +603,43 @@ public final class ReferenceLifecycle {
         includeTargets=true;
     }
 
+    void turretRuntime(Scanner in) throws Exception {
+        Object unit=world.reference(in.nextInt());
+        int count=in.nextInt();
+        Object[] slots=(Object[])ReferenceUnits.get(unit,ref.apk ? "cN":"cL");
+        if (count<=0 || slots==null || count!=(int)ReferenceUnits.get(unit,"activeTurrets") || count>slots.length)
+            throw new IllegalArgumentException("Missing turret slots");
+        int[] states=ReferenceUnits.read(in,7*count);
+        int[] runtime=ReferenceUnits.read(in,13*count);
+        String[] names={"slotSpeed","slotAcceleration","slotDeceleration","slotTolerance","slotReload",
+                        "slotRecoil","slotOut","slotReturn"};
+        float[][] parameters=new float[names.length][count];
+        int[] links=new int[count];
+        boolean[] idle=new boolean[count];
+        for (int i=0;i<count;++i) {
+            int s=i*7, r=i*13;
+            Object slot=slots[i];
+            ReferenceUnits.set(slot,"a",Float.intBitsToFloat(states[s]));
+            ReferenceUnits.set(slot,"c",Float.intBitsToFloat(states[s+1]));
+            for (int j=0;j<3;++j) parameters[j][i]=Float.intBitsToFloat(states[s+2+j]);
+            if (states[s+5]!=0 || states[s+6]!=0 || runtime[r+3]!=0)
+                throw new IllegalArgumentException("Ordinary turret requires center mount and default idle angle");
+            ReferenceUnits.set(slot,"b",Float.intBitsToFloat(runtime[r]));
+            ReferenceUnits.set(slot,"d",Float.intBitsToFloat(runtime[r+1]));
+            ReferenceUnits.set(slot,"e",Float.intBitsToFloat(runtime[r+2]));
+            ReferenceUnits.set(slot,"h",Float.intBitsToFloat(runtime[r+4]));
+            ReferenceUnits.set(slot,"i",Float.intBitsToFloat(runtime[r+5]));
+            for (int j=3;j<names.length;++j) parameters[j][i]=Float.intBitsToFloat(runtime[r+j+3]);
+            links[i]=runtime[r+11];
+            idle[i]=(runtime[r+12]&1)!=0;
+            ReferenceUnits.set(slot,"g",(runtime[r+12]&2)!=0);
+        }
+        for (int j=0;j<names.length;++j) ReferenceUnits.set(unit,names[j],parameters[j]);
+        ReferenceUnits.set(unit,"slotIdle",idle);
+        ReferenceUnits.set(unit,"slotParent",links);
+        includeTurrets=true;
+    }
+
     void dump(PrintWriter out) throws Exception {
         if (includeTransforms || includeTeams) world.index.getClass().getMethod("a").invoke(world.index);
         ReferenceUnits.bits(out,world.time);
@@ -633,6 +681,13 @@ public final class ReferenceLifecycle {
             ReferenceUnits.bits(out,stored);
             for (int i=0;i<stored;++i)
                 ReferenceUnits.bits(out,world.id(ReferenceUnits.get(Array.get(array,i),"j")));
+        }
+        if (includeTurrets) for (Object u:created) {
+            int count=(int)ReferenceUnits.get(u,"activeTurrets");
+            ReferenceUnits.bits(out,count);
+            Object[] slots=(Object[])ReferenceUnits.get(u,ref.apk ? "cN":"cL");
+            for (int i=0;i<count;++i) for (String field:new String[]{"a","b","c","d","e","g","h","i"})
+                ReferenceUnits.bits(out,ReferenceUnits.get(slots[i],field));
         }
         if (includeAttachments) for (Object u:created) {
             Object slot=baseValue(u,ref.apk ? "cR":"cP");
@@ -886,7 +941,7 @@ public final class ReferenceLifecycle {
                         ReferenceUnits.set(u,"targetCapable",(flags&1)!=0);
                         ReferenceUnits.set(u,"canSearch",(flags&2)!=0);
                         ReferenceUnits.set(u,"targetRange",range);
-                        ReferenceUnits.set(u,"activeTurrets",0);
+                        if (ReferenceUnits.get(u,ref.apk ? "cN":"cL")==null) ReferenceUnits.set(u,"activeTurrets",0);
                         if (!ref.apk) ReferenceUnits.set(u,"skipOrders",false);
                         includeTargets=includeTargetTimers=true;
                     }
@@ -912,6 +967,7 @@ public final class ReferenceLifecycle {
                         ref.orderable.getMethod(ref.apk ? "bg":"bx").invoke(child);
                     }
                     case "targets" -> targets(in);
+                    case "turretRuntime" -> turretRuntime(in);
                     case "layers" -> layers(in);
                     case "tiles" -> tiles(in);
                     case "fall" -> fall(in);
@@ -951,6 +1007,7 @@ public final class ReferenceLifecycle {
     }
 
     public static void main(String[] args) throws Exception {
-        new ReferenceLifecycle(args[3].equals("apk"),Path.of(args[2])).run(Path.of(args[0]),Path.of(args[1]));
+        new ReferenceLifecycle(args[3].equals("apk"),Path.of(args[2]),args.length>4 && args[4].equals("turrets"))
+            .run(Path.of(args[0]),Path.of(args[1]));
     }
 }

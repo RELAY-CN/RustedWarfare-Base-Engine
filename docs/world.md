@@ -27,7 +27,9 @@
 
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 7，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 8，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 8 在炮塔状态数之后编码调度开关，启用时在每槽运动状态和挂点后按字段顺序编码运行态。备用缓冲与内部偏移不参与哈希。生命周期回放命令 `turretRuntime` 接收十进制 ID 和槽数，再依次传入所有槽的运动状态（每槽 7 字）和所有槽的运行态（每槽 13 字），均使用十六进制原始位。
 
 版本 7 在已分配炮塔目标槽之后、炮塔运动状态之前按声明顺序编码 `rw_target_profile` 六个字段，包含显式零值。生命周期命令 `targetProfile` 依次接收十进制单位 ID 和六个十六进制原始字。阶段资格由单位标志或 `targetEligible` 命令独立控制。
 

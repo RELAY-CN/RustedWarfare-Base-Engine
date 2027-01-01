@@ -290,11 +290,23 @@ fn main() {
         profile.flags = TARGET_ATTACK_ENABLED | TARGET_SEARCH_ENABLED | TARGET_RANGE_LIMITED;
         profile.attack_range = 100.;
         assert_eq!(0, rw_world_set_target_profile(target_world, 7, &profile));
+        assert_eq!(size_of::<TurretRuntime>(), rw_turret_runtime_size() as usize);
+        let mut turret = TurretState { motion: TurretMotion { angle: 30., turn_speed: 5., ..Default::default() },
+            ..Default::default() };
+        let mut runtime = TurretRuntime { reload_timer: 10., aim_tolerance: 5., linked_turret: -1, ..Default::default() };
+        assert_eq!(0, rw_world_set_turrets(target_world, 7, &turret, 1));
+        assert_eq!(0, rw_world_set_turret_runtime(target_world, 7, &runtime, 1));
         assert_eq!(0, rw_world_step(target_world, 0.));
         assert_eq!(0, rw_world_get_targets(target_world, 7, &mut target, turret_refs.as_mut_ptr(), 1));
         assert_eq!(8, target.attack_target_id);
+        assert_eq!(8, turret_refs[0]);
         assert_eq!(0, rw_world_get_attack_timer(target_world, 7, &mut attack_timer));
         assert_eq!(20., attack_timer);
+        assert_eq!(0, rw_world_step(target_world, 1.));
+        let mut count = 0;
+        assert_eq!(0, rw_world_get_turrets(target_world, 7, &mut turret, 1, &mut count));
+        assert_eq!(0, rw_world_get_turret_runtime(target_world, 7, &mut runtime, 1, &mut count));
+        assert_eq!((1, 25., 70., 9.), (count, turret.motion.angle, runtime.lock_timer, runtime.reload_timer));
         profile = TargetProfile::default();
         assert_eq!(0, rw_world_get_target_profile(target_world, 7, &mut profile));
         assert_eq!(100., profile.attack_range);

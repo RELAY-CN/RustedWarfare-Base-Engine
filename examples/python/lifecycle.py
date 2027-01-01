@@ -10,7 +10,8 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
                           CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules, UnloadRules, UnloadState,
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL,
                           INHERIT_TARGET_IF_EMPTY)
-from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TARGET_ATTACK_ENABLED,
+from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TurretState, TurretMotion,
+                       TurretRuntime, TARGET_ATTACK_ENABLED,
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
 from rw_world import WorldConfig, UnitFlags as F, UnitState
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
@@ -261,10 +262,19 @@ try:
         profile.flags = TARGET_ATTACK_ENABLED | TARGET_SEARCH_ENABLED | TARGET_RANGE_LIMITED
         profile.attack_range = 100
         assert lib.rw_world_set_target_profile(target_world, 7, C.byref(profile)) == 0
+        turret = TurretState(motion=TurretMotion(angle=30, turn_speed=5))
+        runtime = TurretRuntime(reload_timer=10, aim_tolerance=5, linked_turret=-1)
+        assert lib.rw_world_set_turrets(target_world, 7, C.byref(turret), 1) == 0
+        assert lib.rw_world_set_turret_runtime(target_world, 7, C.byref(runtime), 1) == 0
         assert lib.rw_world_step(target_world, 0) == 0
         assert lib.rw_world_get_targets(target_world, 7, C.byref(target), refs, 1) == 0
-        assert target.attack_target_id == 8
+        assert target.attack_target_id == 8 and refs[0] == 8
         assert lib.rw_world_get_attack_timer(target_world, 7, C.byref(attack_timer)) == 0 and attack_timer.value == 20
+        assert lib.rw_world_step(target_world, 1) == 0
+        count = C.c_uint32()
+        assert lib.rw_world_get_turrets(target_world, 7, C.byref(turret), 1, C.byref(count)) == 0
+        assert lib.rw_world_get_turret_runtime(target_world, 7, C.byref(runtime), 1, C.byref(count)) == 0
+        assert (count.value, turret.motion.angle, runtime.lock_timer, runtime.reload_timer) == (1, 25, 70, 9)
         profile = TargetProfile()
         assert lib.rw_world_get_target_profile(target_world, 7, C.byref(profile)) == 0 and profile.attack_range == 100
         profile.attack_range = 10

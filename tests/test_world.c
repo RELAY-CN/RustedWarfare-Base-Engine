@@ -29,7 +29,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0xc0a82413d4ac2e58) == empty_hash);
+    CHECK(UINT64_C(0x3cd030652d80e1d7) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;

@@ -506,6 +506,14 @@ python tools/compare_lifecycle.py --target-auto-search-step --scenes 96 --seed 1
 
 本阶段 Clang DLL SHA-256 为 `7d1c605368c937db3aa81bd645270925de30184fe7da9a5c9ea5d266db536eed`，MSVC DLL 为 `6380eb1aed2c63e5b025944e1988ca9f26b0c3c285b22f8d99402035eb783ebe`。对应报告保存在 `.local/target-auto-search-115/` 和 `.local/target-msvc-115-interpreted/`。
 
+## 世界炮塔调度（2027-01-01）
+
+`tools/compare_lifecycle.py --turret-step --scenes 96` 在普通单位真实更新入口执行 12 类场景。输入覆盖空闲回正、半度内停转、负锁定、加速与恒速追踪、后坐、关联槽、独立多槽、分配前的其他目标和失效引用、自动搜索、瞄准阈值及禁用回正。活动追踪期间保持装填计时大于零。C 合约另覆盖非零局部挂点、回正偏角、非法链接、尾槽、分配失败后原状态重试，以及目标稳定时逐帧零分配。
+
+Clang 混合模式种子 115、MSVC 纯解释模式种子 20270101，每端每批 **864 个快照、149,688 个状态字，零差异**。两种 C 构建都交叉复验两批和已有索敌、主目标及双计时输出。JVM 对照包含桌面、HPS 随包库和本地原始 1.15 APK 的转换结果。桌面和 HPS 随包库相同。混合模式回放 2,608 个命令检查点、864 个快照零差异。哈希版本 8，空世界向量 `3cd030652d80e1d7`，三语言世界示例 `528221728ecb45f1`。
+
+实际 HPS 的同一组 120 帧重坦样本扩展到 `R/S/T`、炮塔目标 `j`、角度 `a/b`、角速度 `c`、锁定 `d`、装填 `e`、瞄准 `g` 和目标偏移 `h/i`。两种 C 构建各 1,440 个状态字零差异。原始数据与探针保存在本机，报告为 `.local/live-turret-clang.json`、`.local/live-turret-msvc.json`。这组采样范围截至瞄准与装填，未触发开火。
+
 ## 运输引用与挂载传播（2026-12-07）
 
 `--attachment-transport --scenes 96 --seed 115` 调用原版组件，组合运输引用、空间和 K/L 目标更新。覆盖父引用非空时补空而保留子原引用、父退出运输后清除其他引用但保留直接父引用、嵌套和更新顺序。桌面、HPS 随包运行库、APK 字节码各 **1,344 个快照、358,848 个状态字，零差异**。最终 DLL 重新回放同组参考输出后仍零差异，报告在 `.local/attachment-transport-full/` 和 `.local/attachment-transport-final-replay.json`。

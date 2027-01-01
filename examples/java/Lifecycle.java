@@ -296,11 +296,34 @@ public final class Lifecycle {
                         RwCombat.TARGET_RANGE_LIMITED);
                     RwWorld.putFloat(profile,4,100);
                     targetWorld.setTargetProfile(7,profile.asReadOnly());
+                    var turret=arena.allocate(RwCombat.TURRET_STATE);
+                    RwWorld.putFloat(turret,0,30);
+                    RwWorld.putFloat(turret,2,5);
+                    targetWorld.setTurrets(7,turret);
+                    var runtime=arena.allocate(RwCombat.TURRET_RUNTIME);
+                    RwWorld.putFloat(runtime,2,10);
+                    RwWorld.putFloat(runtime,6,5);
+                    RwWorld.putInt(runtime,11,-1);
+                    targetWorld.setTurretRuntime(7,runtime.asReadOnly());
+                    try {
+                        targetWorld.setTurretRuntime(7,runtime.asSlice(0,1));
+                        throw new AssertionError("Partial runtime accepted");
+                    } catch (IllegalArgumentException expected) {
+                        // 无效缓冲不能覆盖刚装入的完整槽位。
+                    }
                     targetWorld.step(0);
                     targetWorld.getTargets(7,turretTargets,turretReference);
                     targetWorld.getAttackTimer(7,attackTimer);
                     if (RwWorld.word(turretTargets,0)!=8 || attackTimer.get(JAVA_FLOAT,0)!=20)
                         throw new AssertionError("Equal-distance selection and attack timer mismatch");
+                    if (RwWorld.word(turretReference,0)!=8) throw new AssertionError("Turret target mismatch");
+                    targetWorld.step(1);
+                    var turretCount=arena.allocate(JAVA_INT);
+                    targetWorld.getTurrets(7,turret,turretCount);
+                    targetWorld.getTurretRuntime(7,runtime,turretCount);
+                    if (RwWorld.word(turretCount,0)!=1 || turret.get(JAVA_FLOAT,0)!=25 ||
+                        runtime.get(JAVA_FLOAT,4)!=70 || runtime.get(JAVA_FLOAT,8)!=9)
+                        throw new AssertionError("Turret timing or turn mismatch");
                     profile.fill((byte)0);
                     targetWorld.getTargetProfile(7,profile);
                     if (profile.get(JAVA_FLOAT,16)!=100) throw new AssertionError("Target profile round trip failed");

@@ -83,11 +83,27 @@
 
 `rw_turret_motion` 依次保存角度、角速度、转向速度、转向加速度和转向减速度，大小为 20 字节、对齐为 4 字节。`rw_turret_motion_size()` 用于绑定端校验布局。`rw_turret_turn(state,target,delta,&remaining)` 执行一次原版转向计算并返回更新后的剩余角差。角度直接累加，零角差保留当前角速度；非正转向加速度使用恒速模式，加速度模式根据方向和制动距离调整角速度，越过目标时清零角速度并夹至目标。转向速度须非负，`delta` 须非负，减速度保留原版可有符号输入语义。
 
-错误输入、非最近舍入模式或计算结果超出状态支持域时，状态和输出均保持原样。Rust、Java 与 Python 绑定直接调用该 C ABI。此接口由宿主持有单个炮塔状态，还没有加入 `rw_world_step` 的目标分配和逐帧战斗阶段。
+错误输入、非最近舍入模式或计算结果超出状态支持域时，状态和输出均保持原样。Rust、Java 与 Python 绑定直接调用该 C ABI。宿主可持有单个炮塔状态。世界更新也复用这一转向入口。
 
 `rw_world_set_target_timer` / `rw_world_get_target_timer` 与 `rw_world_set_attack_timer` / `rw_world_get_attack_timer` 分别访问世界持有的索敌计时 `S` 和攻击计时 `T`，初始均为零，支持残骸或仍被引用保留的对象。输入须有限且绝对值不超过 1,000,000。错误不改状态或输出。挂载强制继承只将索敌计时置为 5。
 
-`rw_turret_state` 在 `rw_turret_motion` 后保存局部挂点 `mount_x/mount_y`，大小为 28 字节。`rw_world_set_turrets` 深复制单位的炮塔数组，`rw_world_get_turrets` 按容量读取并在容量不足时只写出所需数量。炮塔状态、目标配置和两项目标阶段计时均参与世界哈希。炮塔仍不会由 `rw_world_step` 自动转向，调用方需用 `rw_turret_turn` 按已解析的目标角度更新。原版逐槽更新还读取每炮塔目标角/父槽关联及 `d/e` 计时，目标阶段依赖预热/装填/射击标志与单位定义武器参数；这些状态不在当前 28 字节世界炮塔快照中。Rust、Java 和 Python 绑定均暴露尺寸校验及世界接口。
+`rw_turret_state` 在 `rw_turret_motion` 后保存局部挂点 `mount_x/mount_y`，大小为 28 字节。`rw_world_set_turrets` 深复制单位的炮塔数组，`rw_world_get_turrets` 按容量读取并在容量不足时只写出所需数量。炮塔状态、目标配置和两项目标阶段计时均参与世界哈希。Rust、Java 和 Python 绑定均暴露尺寸校验及世界接口。
+
+## 世界炮塔调度
+
+先用 `rw_world_set_targets` 装入实际槽数和已分配的目标槽，再用 `rw_world_set_turrets` 设置对应的运动状态，最后调用 `rw_world_set_turret_runtime`。配置数量必须等于实际槽数和运动状态数，可小于目标数组的已分配长度。使用零数量关闭调度后可更改槽数。关闭时保留已提交的角度与目标，额外尾槽始终保留。`rw_world_get_turret_runtime` 在容量不足时仅写所需数量，返回 `RW_CAPACITY`。
+
+`rw_turret_runtime` 为 52 字节，对齐 4 字节。`rw_turret_runtime_size()` 返回实际大小。浮点输入须有限且绝对值不超过 1,000,000。
+
+| 字段 | 含义 |
+| --- | --- |
+| `previous_angle`、`lock_timer`、`reload_timer` | 上一次追踪前的角度、回正或瞄准锁定时间、剩余装填时间 |
+| `idle_offset`、`aim_x`、`aim_y`、`aim_tolerance` | 相对车体的回正角、目标的世界坐标偏移和非负瞄准角容差 |
+| `reload_delay`、`recoil_distance`、`recoil_out`、`recoil_return` | 基础装填时间、沿炮塔朝向的有符号后坐距离及两段行程时间。时间非负，后坐距离非零时两段行程时间须为正 |
+| `linked_turret` | `-1` 表示独立炮塔，其余值指向从零开始的独立主槽。自引用、环和多级链会被拒绝 |
+| `flags` | `RW_TURRET_RETURN_TO_IDLE` 允许空闲回正，`RW_TURRET_ALIGNED` 记录本槽瞄准结果 |
+
+活跃、存活且未运输的可接单单位在目标阶段前处理回正。非零锁定先趋零，归零当帧跳过回正。角差非零且小于半度时清角速度并锁定 20。单位启用攻击且目标阶段有效时，`T` 到期将主目标分给普通炮塔。目标在射程内或按挂载规则继承时，各独立槽按局部挂点和后坐偏移计算瞄准起点。正锁定至少延长到 70，负锁定阻止追踪。剩余角差绝对值严格小于容差才算瞄准。关联槽在主槽瞄准后跟随其角度。装填计时在追踪之后、单位位移之前趋零。
 
 ## 世界基础生命周期
 

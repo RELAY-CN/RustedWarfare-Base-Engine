@@ -24,7 +24,8 @@ typedef struct rw_world_entry {
     rw_target_profile target_profile;
     uint32_t *turret_targets;
     rw_turret_state *turrets;
-    uint32_t turret_state_count;
+    rw_turret_runtime *turret_runtime;
+    uint32_t turret_state_count, turret_offset;
     float target_timer;
     float attack_timer;
     rw_attachment_state attachment;
@@ -160,6 +161,9 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->turret_targets = NULL;
     free(entry->turrets);
     entry->turrets = NULL;
+    free(entry->turret_runtime);
+    entry->turret_runtime = NULL;
+    entry->turret_offset = 0;
     entry->turret_state_count = 0;
     free(entry->attachments);
     entry->attachments = NULL;
@@ -602,6 +606,8 @@ int32_t rw_world_set_targets(rw_world *w, uint32_t id, const rw_target_state *st
     if (slot < 0) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
     if (state->attack_target_id && !(e->unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
+    if (e->turret_runtime && (!state->stored_turret_count || state->turret_count!=e->turret_state_count))
+        return RW_INVALID;
     if (state->attack_target_id && find_slot(w,state->attack_target_id) < 0) return RW_NOT_FOUND;
     for (uint32_t i = 0; i < state->stored_turret_count; ++i)
         if (turret_target_ids[i] && find_slot(w,turret_target_ids[i]) < 0) return RW_NOT_FOUND;
@@ -689,20 +695,22 @@ int32_t rw_world_get_attack_timer(const rw_world *w, uint32_t id, float *timer) 
 
 int32_t rw_world_set_turrets(rw_world *w, uint32_t id, const rw_turret_state *turrets, uint32_t count) {
     if (!w || w->callback_depth || count > INT32_MAX || (count && !turrets)) return RW_INVALID;
+    if (count && SIZE_MAX/count < 2*sizeof(*turrets)) return RW_INVALID;
     size_t bytes=(size_t)count*sizeof(*turrets);
-    if (bytes/sizeof(*turrets)!=count) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *entry=&w->current.entries[slot];
+    if (entry->turret_runtime && count!=entry->turret_state_count) return RW_INVALID;
     for (uint32_t i=0; i<count; ++i)
         if (!rw_valid_turret_motion(&turrets[i].motion) || !rw_finite_game_value(turrets[i].mount_x) ||
             !rw_finite_game_value(turrets[i].mount_y)) return RW_INVALID;
     rw_turret_state *copy=NULL;
     if (bytes) {
-        copy=malloc(bytes);
+        /* 两段共用一次分配，帧只切换偏移，失败时当前段仍可读取。 */
+        copy=malloc(2*bytes);
         if (!copy) return RW_ALLOCATION;
-        memcpy(copy,turrets,bytes);
+        memcpy(copy+entry->turret_offset,turrets,bytes);
     }
-    rw_world_entry *entry=&w->current.entries[slot];
     free(entry->turrets);
     entry->turrets=copy;
     entry->turret_state_count=count;
@@ -721,7 +729,59 @@ int32_t rw_world_get_turrets(const rw_world *w, uint32_t id, rw_turret_state *tu
     *count=entry->turret_state_count;
     if (capacity<entry->turret_state_count) return RW_CAPACITY;
     if (entry->turret_state_count)
-        memcpy(turrets,entry->turrets,(size_t)entry->turret_state_count*sizeof(*turrets));
+        memcpy(turrets,entry->turrets+entry->turret_offset,(size_t)entry->turret_state_count*sizeof(*turrets));
+    return RW_OK;
+}
+
+static int valid_turret_runtime(const rw_turret_runtime *r) {
+    const float fields[]={r->previous_angle,r->lock_timer,r->reload_timer,r->idle_offset,r->aim_x,r->aim_y,
+                          r->aim_tolerance,r->reload_delay,r->recoil_distance,r->recoil_out,r->recoil_return};
+    for (size_t i=0; i<sizeof(fields)/sizeof(fields[0]); ++i)
+        if (!rw_finite_game_value(fields[i])) return 0;
+    return !(r->flags & ~(uint32_t)(RW_TURRET_RETURN_TO_IDLE|RW_TURRET_ALIGNED)) &&
+        r->aim_tolerance>=0 && r->reload_delay>=0 && r->recoil_out>=0 && r->recoil_return>=0 &&
+        (!r->recoil_distance || (r->recoil_out>0 && r->recoil_return>0));
+}
+
+int32_t rw_world_set_turret_runtime(rw_world *w, uint32_t id, const rw_turret_runtime *runtime, uint32_t count) {
+    if (!w || w->callback_depth || count>INT32_MAX || (count && (!runtime || SIZE_MAX/count<2*sizeof(*runtime))))
+        return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *entry=&w->current.entries[slot];
+    if (count && (!(entry->unit.flags & RW_UNIT_ORDERABLE) || count!=entry->turret_state_count ||
+        count!=entry->targets.turret_count || !entry->turret_targets)) return RW_INVALID;
+    for (uint32_t i=0; i<count; ++i) {
+        int32_t parent=runtime[i].linked_turret;
+        /* 关联只允许指向独立槽，排除自引用、环及依赖遍历次序的多级链。 */
+        if (!valid_turret_runtime(&runtime[i]) || (parent!=-1 &&
+            ((uint32_t)parent>=count || runtime[parent].linked_turret!=-1))) return RW_INVALID;
+    }
+    rw_turret_runtime *copy=NULL;
+    if (count) {
+        size_t bytes=(size_t)count*sizeof(*runtime);
+        copy=malloc(2*bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy+entry->turret_offset,runtime,bytes);
+    } else if (entry->turret_offset) {
+        memcpy(entry->turrets,entry->turrets+entry->turret_offset,entry->turret_state_count*sizeof(*entry->turrets));
+        entry->turret_offset=0;
+    }
+    free(entry->turret_runtime);
+    entry->turret_runtime=copy;
+    return RW_OK;
+}
+
+int32_t rw_world_get_turret_runtime(const rw_world *w, uint32_t id, rw_turret_runtime *runtime,
+                                     uint32_t capacity, uint32_t *count) {
+    if (!w || !count || (capacity && (!runtime || SIZE_MAX/capacity<sizeof(*runtime) ||
+        rw_ranges_overlap(runtime,(size_t)capacity*sizeof(*runtime),count,sizeof(*count))))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *entry=&w->current.entries[slot];
+    *count=entry->turret_runtime ? entry->turret_state_count : 0;
+    if (capacity<*count) return RW_CAPACITY;
+    if (*count) memcpy(runtime,entry->turret_runtime+entry->turret_offset,(size_t)*count*sizeof(*runtime));
     return RW_OK;
 }
 
@@ -2297,17 +2357,24 @@ static int32_t detach_pending(rw_world *w, uint32_t slot) {
     return emit_event_pending(w,(uint32_t)parent_slot,RW_EVENT_ATTACHMENT_REMOVED,parent->unit.id);
 }
 
+/* 分配、失效与死亡共用目标槽的写时复制，同一帧最多复制一次，保留实际槽以外的尾部。 */
+static int32_t copy_turret_targets(rw_world *w, rw_world_entry *entry) {
+    if (entry->turret_targets!=w->current.entries[find_slot(w,entry->unit.id)].turret_targets) return RW_OK;
+    size_t bytes=(size_t)entry->targets.stored_turret_count*sizeof(*entry->turret_targets);
+    uint32_t *copy=malloc(bytes);
+    if (!copy) return RW_ALLOCATION;
+    memcpy(copy,entry->turret_targets,bytes);
+    entry->turret_targets=copy;
+    return RW_OK;
+}
+
 static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group, int force_remove) {
     rw_world_entry *e = &w->pending.entries[slot];
-    /* 双缓冲共享只读目标数组；实际要清引用时才复制，失败不得污染已提交状态。 */
     if (e->turret_targets) for (uint32_t i = 0; i < e->targets.turret_count; ++i) {
         if (!e->turret_targets[i]) continue;
-        size_t bytes = (size_t)e->targets.stored_turret_count*sizeof(*e->turret_targets);
-        uint32_t *copy = malloc(bytes);
-        if (!copy) return RW_ALLOCATION;
-        memcpy(copy,e->turret_targets,bytes);
-        memset(copy,0,(size_t)e->targets.turret_count*sizeof(*copy));
-        e->turret_targets = copy;
+        int32_t result=copy_turret_targets(w,e);
+        if (result!=RW_OK) return result;
+        memset(e->turret_targets,0,(size_t)e->targets.turret_count*sizeof(*e->turret_targets));
         break;
     }
     e->team_registered = 0;
@@ -3009,17 +3076,110 @@ static void search_target(rw_world *world, rw_world_entry *attacker, float radiu
     if (best) attacker->targets.attack_target_id=best->unit.id;
 }
 
-static void step_targets(rw_world *world, rw_world_entry *entry, float delta) {
+static int32_t step_idle_turrets(rw_world_entry *entry, float delta) {
+    uint32_t count=entry->turret_state_count, old=entry->turret_offset;
+    uint32_t next=count-old;
+    memcpy(entry->turrets+next,entry->turrets+old,count*sizeof(*entry->turrets));
+    memcpy(entry->turret_runtime+next,entry->turret_runtime+old,count*sizeof(*entry->turret_runtime));
+    entry->turret_offset=next;
+    for (uint32_t i=0; i<count; ++i) {
+        rw_turret_runtime *r=&entry->turret_runtime[next+i];
+        if (r->lock_timer!=0.0f) {
+            r->lock_timer=rw_approach_zero(r->lock_timer,delta);
+            continue;
+        }
+        rw_turret_motion *motion=&entry->turrets[next+i].motion;
+        float idle=entry->unit.motion.heading+r->idle_offset;
+        if (!(r->flags&RW_TURRET_RETURN_TO_IDLE) || motion->angle==idle) continue;
+        /* 原版在半度内直接停转并延迟回正，不把角度吸附到目标值。 */
+        if (rw_abs(rw_angle_delta(motion->angle,idle,360.0f))<0.5f) {
+            motion->angular_velocity=0.0f;
+            r->lock_timer=20.0f;
+            continue;
+        }
+        float remaining;
+        int32_t result=rw_turret_turn(motion,idle,delta,&remaining);
+        if (result!=RW_OK) return result;
+    }
+    return RW_OK;
+}
+
+static rw_vec2 turret_origin(const rw_motion *unit, const rw_turret_state *state, const rw_turret_runtime *r) {
+    rw_vec2 origin={unit->x,unit->y};
+    if (state->mount_x!=0.0f || state->mount_y!=0.0f) {
+        float cosine=rw_cos_deg(unit->heading), sine=rw_sin_deg(unit->heading);
+        origin.x+=cosine*state->mount_x-sine*state->mount_y;
+        origin.y+=sine*state->mount_x+cosine*state->mount_y;
+    }
+    if (r->reload_timer!=0.0f && r->recoil_distance!=0.0f) {
+        /* 后坐位移使用递减前的装填计时，先缩回再返回挂点。 */
+        float elapsed=r->reload_delay-r->reload_timer, offset=0.0f;
+        if (elapsed<r->recoil_out) offset=elapsed/r->recoil_out*r->recoil_distance;
+        else if (elapsed<r->recoil_out+r->recoil_return)
+            offset=r->recoil_distance-(elapsed-r->recoil_out)/r->recoil_return*r->recoil_distance;
+        if (offset!=0.0f) {
+            origin.x+=rw_cos_deg(state->motion.angle)*offset;
+            origin.y+=rw_sin_deg(state->motion.angle)*offset;
+        }
+    }
+    return origin;
+}
+
+static int32_t track_turrets(rw_world *w, rw_world_entry *entry, float delta, int assign, int in_range) {
+    rw_turret_runtime *runtime=entry->turret_runtime+entry->turret_offset;
+    rw_turret_state *states=entry->turrets+entry->turret_offset;
+    uint32_t primary=entry->targets.attack_target_id;
+    const rw_motion *unit=&entry->unit.motion;
+    for (uint32_t i=0; i<entry->turret_state_count; ++i) {
+        rw_turret_runtime *r=&runtime[i];
+        r->flags&=~(uint32_t)RW_TURRET_ALIGNED;
+        uint32_t id=assign ? primary : entry->turret_targets[i];
+        int32_t slot=find_slot(w,id);
+        const rw_world_entry *target=slot<0 ? NULL : &w->pending.entries[slot];
+        if (in_range && id && id!=primary) {
+            float range=entry->target_profile.attack_range;
+            if (!target || !target_is_eligible(entry,target) ||
+                rw_distance_sq(unit->x,unit->y,target->unit.motion.x,target->unit.motion.y)>=range*range) id=0;
+        }
+        if (entry->turret_targets[i]!=id) {
+            int32_t result=copy_turret_targets(w,entry);
+            if (result!=RW_OK) return result;
+            entry->turret_targets[i]=id;
+        }
+        if (!in_range || !id || !target || r->linked_turret!=-1) continue;
+        rw_turret_state *state=&states[i];
+        r->previous_angle=state->motion.angle;
+        float remaining=179.0f;
+        if (r->lock_timer>=0.0f) {
+            if (r->lock_timer<70.0f) r->lock_timer=70.0f;
+            rw_vec2 origin=turret_origin(unit,state,r);
+            if (!isfinite(origin.x) || !isfinite(origin.y)) return RW_INVALID;
+            float bearing=rw_bearing(origin.x,origin.y,target->unit.motion.x+r->aim_x,target->unit.motion.y+r->aim_y);
+            int32_t result=rw_turret_turn(&state->motion,bearing,delta,&remaining);
+            if (result!=RW_OK) return result;
+        }
+        if (rw_abs(remaining)<r->aim_tolerance) r->flags|=RW_TURRET_ALIGNED;
+    }
+    /* 关联槽在所有主槽完成瞄准之后才读取主槽的朝向。 */
+    for (uint32_t i=0; i<entry->turret_state_count; ++i) {
+        int32_t parent=runtime[i].linked_turret;
+        if (parent!=-1 && entry->turret_targets[i] && (runtime[parent].flags&RW_TURRET_ALIGNED))
+            states[i].motion.angle=states[parent].motion.angle;
+    }
+    return RW_OK;
+}
+
+static int32_t step_targets(rw_world *world, rw_world_entry *entry, float delta) {
     const rw_target_profile *profile=&entry->target_profile;
     const rw_motion *pos=&entry->unit.motion;
     float radius=target_search_range(profile);
-    int out_of_range=0;
+    int inherited=0, out_of_range=0;
     uint32_t target_id=entry->targets.attack_target_id;
     if (target_id) {
         int32_t parent_slot=find_slot(world,entry->attachment.parent_id);
         const rw_world_entry *parent=parent_slot<0 ? NULL : &world->pending.entries[parent_slot];
         /* 继承父单位相同目标时，跳过失效清理与超距重选。 */
-        int inherited=parent && parent->attachment_targets && entry->attachment.slot>=0 &&
+        inherited=parent && parent->attachment_targets && entry->attachment.slot>=0 &&
             (uint32_t)entry->attachment.slot<parent->attachment.slot_count &&
             (parent->attachment_targets[entry->attachment.slot]&RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY) &&
             parent->targets.attack_target_id==target_id;
@@ -3037,7 +3197,7 @@ static void step_targets(rw_world *world, rw_world_entry *entry, float delta) {
     }
     entry->target_timer=rw_approach_zero(entry->target_timer,delta);
     entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
-    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED)) return;
+    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED)) return RW_OK;
     float interval=20.0f+fmodf(pos->x,5.0f)+fmodf(pos->y,5.0f);
     if ((!entry->targets.attack_target_id || out_of_range) && entry->target_timer==0.0f &&
         (profile->flags & RW_TARGET_SEARCH_ENABLED)) {
@@ -3046,7 +3206,16 @@ static void step_targets(rw_world *world, rw_world_entry *entry, float delta) {
         if (entry->targets.attack_target_id) entry->attack_timer=0.0f;
     }
     /* 搜索命中会在同一帧进入炮塔目标分配周期。 */
-    if (entry->targets.attack_target_id && entry->attack_timer==0.0f) entry->attack_timer=interval;
+    int assign=entry->targets.attack_target_id && entry->attack_timer==0.0f;
+    if (assign) entry->attack_timer=interval;
+    if (!entry->turret_runtime) return RW_OK;
+    int32_t slot=find_slot(world,entry->targets.attack_target_id);
+    int in_range=inherited;
+    if (slot>=0) {
+        const rw_motion *target=&world->pending.entries[slot].unit.motion;
+        in_range|=rw_distance_sq(pos->x,pos->y,target->x,target->y)<profile->attack_range*profile->attack_range;
+    }
+    return track_turrets(world,entry,delta,assign,in_range);
 }
 
 int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick) {
@@ -3418,9 +3587,21 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             entry->clear_exclusion=u->excluded_id && !entry->exclusion.remaining;
             if (!entry->exclusion.remaining) entry->exclusion.carrier_id=0;
         }
+        int32_t result;
+        if (entry->turret_runtime) {
+            result=step_idle_turrets(entry,delta);
+            if (result!=RW_OK) return result;
+        }
         int moving = entry->order_control && update_order(world,entry,delta);
-        /* 目标阶段在本单位位移前执行，后序单位仍保留上一帧的位置。 */
-        if (u->flags & RW_UNIT_AUTO_TARGET) step_targets(world,entry,delta);
+        /* 原版在目标阶段之前处理回正与锁定，之后才递减装填计时并提交位移。 */
+        if (u->flags & RW_UNIT_AUTO_TARGET) {
+            result=step_targets(world,entry,delta);
+            if (result!=RW_OK) return result;
+        }
+        if (entry->turret_runtime) for (uint32_t i=0; i<entry->turret_state_count; ++i) {
+            rw_turret_runtime *r=&entry->turret_runtime[entry->turret_offset+i];
+            if (r->reload_timer!=0.0f) r->reload_timer=rw_approach_zero(r->reload_timer,delta);
+        }
         if (entry->incoming && entry->incoming->job->timing.readable) {
             /* 交付覆盖本帧早先的直达路线时同样回收。 */
             drop_route(world,slot,entry->route);
@@ -3431,7 +3612,6 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
                 entry->single_node_count = entry->single_node_count == 127 ? -128 : entry->single_node_count+1;
             world->frame->routes_changed = 1;
         }
-        int32_t result;
         if (entry->driving) {
             if (u->motion.turn_lock > 0.0f) u->motion.turn_lock = rw_approach_zero(u->motion.turn_lock,delta);
             result = entry->order_control ? drive_order(world,entry,delta,tick,moving) :
@@ -3684,12 +3864,24 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_float(hash, entry->target_profile.attack_range);
     state_hash_u32(hash, entry->target_profile.attack_mode);
     state_hash_u32(hash, entry->turret_state_count);
+    state_hash_u32(hash, entry->turret_runtime!=NULL);
     for (uint32_t i = 0; i < entry->turret_state_count; ++i) {
-        const rw_turret_motion *motion=&entry->turrets[i].motion;
+        const rw_turret_state *state=&entry->turrets[entry->turret_offset+i];
+        const rw_turret_motion *motion=&state->motion;
         state_hash_float(hash,motion->angle); state_hash_float(hash,motion->angular_velocity);
         state_hash_float(hash,motion->turn_speed); state_hash_float(hash,motion->turn_acceleration);
         state_hash_float(hash,motion->turn_deceleration);
-        state_hash_float(hash,entry->turrets[i].mount_x); state_hash_float(hash,entry->turrets[i].mount_y);
+        state_hash_float(hash,state->mount_x); state_hash_float(hash,state->mount_y);
+        if (entry->turret_runtime) {
+            const rw_turret_runtime *r=&entry->turret_runtime[entry->turret_offset+i];
+            state_hash_float(hash,r->previous_angle); state_hash_float(hash,r->lock_timer);
+            state_hash_float(hash,r->reload_timer); state_hash_float(hash,r->idle_offset);
+            state_hash_float(hash,r->aim_x); state_hash_float(hash,r->aim_y);
+            state_hash_float(hash,r->aim_tolerance); state_hash_float(hash,r->reload_delay);
+            state_hash_float(hash,r->recoil_distance); state_hash_float(hash,r->recoil_out);
+            state_hash_float(hash,r->recoil_return); state_hash_i32(hash,r->linked_turret);
+            state_hash_u32(hash,r->flags);
+        }
     }
     state_hash_float(hash, entry->target_timer);
     state_hash_float(hash, entry->attack_timer);

@@ -484,8 +484,55 @@ static void frame_route_death(void) {
     printf("Frame route/death rollback: %u injected failures, new/existing/delivered routes, no retained allocations\n",failures);
 }
 
+static void turret_frame_rollback(void) {
+    rw_world *w=NULL;
+    rw_world_config config={2,64,64,20,20,0,0};
+    REQUIRE(RW_OK == rw_world_create(&config,&w));
+    rw_unit_state unit={.id=1,.mass=1,.radius=1,.motion={.y_scale=1},
+        .flags=RW_UNIT_ORDERABLE|RW_UNIT_AUTO_TARGET|RW_UNIT_ACTIVE};
+    REQUIRE(RW_OK == rw_world_add(w,&unit));
+    unit.id=2; unit.team=1; unit.motion.x=60;
+    REQUIRE(RW_OK == rw_world_add(w,&unit));
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_SEARCH_ENABLED,.attack_range=100};
+    REQUIRE(RW_OK == rw_world_set_target_profile(w,1,&profile));
+    REQUIRE(RW_OK == rw_world_set_targets(w,1,&(rw_target_state){0,1,2},(uint32_t[]){0,1}));
+    rw_turret_state turret={.motion={.angle=45,.turn_speed=5}};
+    rw_turret_runtime runtime={.linked_turret=-1,.reload_timer=25,.flags=RW_TURRET_RETURN_TO_IDLE};
+    REQUIRE(RW_OK == rw_world_set_turrets(w,1,&turret,1));
+    uint64_t before=checked_hash(w);
+    size_t initial=live_allocations;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_set_turret_runtime(w,1,&runtime,1));
+    fail_at=0;
+    REQUIRE(before==checked_hash(w) && initial==live_allocations);
+    REQUIRE(RW_OK == rw_world_set_turret_runtime(w,1,&runtime,1));
+    REQUIRE(before!=checked_hash(w));
+    before=checked_hash(w);
+    initial=live_allocations;
+    /* 回正已经写入备用段，分配目标数组失败时仍应读到原角度及空目标。 */
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION == rw_world_step(w,1));
+    fail_at=0;
+    REQUIRE(initial==live_allocations && before==checked_hash(w));
+    uint32_t count=0;
+    REQUIRE(RW_OK == rw_world_get_turrets(w,1,&turret,1,&count) && turret.motion.angle==45);
+    REQUIRE(RW_OK == rw_world_step(w,1));
+    REQUIRE(RW_OK == rw_world_get_turrets(w,1,&turret,1,&count) && turret.motion.angle==35);
+    REQUIRE(RW_OK == rw_world_get_turret_runtime(w,1,&runtime,1,&count) && runtime.reload_timer==24);
+    REQUIRE(w->current.entries[0].turret_targets[0]==2 && w->current.entries[0].turret_targets[1]==1);
+    allocation_calls=0;
+    REQUIRE(RW_OK == rw_world_step(w,1) && allocation_calls==0);
+    REQUIRE(RW_OK == rw_world_step(w,1) && allocation_calls==0);
+    REQUIRE(RW_OK == rw_world_set_turret_runtime(w,1,NULL,0));
+    REQUIRE(RW_OK == rw_world_get_turrets(w,1,&turret,1,&count) && turret.motion.angle==25);
+    rw_world_destroy(w);
+    REQUIRE(live_allocations==0);
+    puts("Turret tick: allocation rollback, double-buffer retry and steady tracking passed");
+}
+
 int main(void) {
     frame_route_death();
+    turret_frame_rollback();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

@@ -50,6 +50,18 @@ class TurretState(C.Structure):
     _fields_ = [("motion", TurretMotion), ("mount_x", C.c_float), ("mount_y", C.c_float)]
 
 
+class TurretRuntime(C.Structure):
+    """参与逐帧转向的炮塔状态。独立炮塔的 linked_turret 为 -1。"""
+    _fields_ = [(name, C.c_float) for name in (
+        "previous_angle", "lock_timer", "reload_timer", "idle_offset", "aim_x", "aim_y", "aim_tolerance",
+        "reload_delay", "recoil_distance", "recoil_out", "recoil_return")] + [
+        ("linked_turret", C.c_int32), ("flags", C.c_uint32)]
+
+
+TURRET_RETURN_TO_IDLE = 1
+TURRET_ALIGNED = 2
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
@@ -58,7 +70,8 @@ def load(path):
                          ("rw_target_state_size", TargetState),
                          ("rw_target_profile_size", TargetProfile),
                          ("rw_turret_motion_size", TurretMotion),
-                         ("rw_turret_state_size", TurretState)):
+                         ("rw_turret_state_size", TurretState),
+                         ("rw_turret_runtime_size", TurretRuntime)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -87,6 +100,8 @@ def load(path):
         "get_attack_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
         "set_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32],
         "get_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_turret_runtime": [C.c_void_p, C.c_uint32, C.POINTER(TurretRuntime), C.c_uint32],
+        "get_turret_runtime": [C.c_void_p, C.c_uint32, C.POINTER(TurretRuntime), C.c_uint32, C.POINTER(C.c_uint32)],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

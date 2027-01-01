@@ -62,6 +62,19 @@ pub struct TurretState {
     pub mount_y: f32,
 }
 
+/// 逐帧转向和装填计时。独立炮塔的 linked_turret 为 -1。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TurretRuntime {
+    pub previous_angle: f32, pub lock_timer: f32, pub reload_timer: f32,
+    pub idle_offset: f32, pub aim_x: f32, pub aim_y: f32, pub aim_tolerance: f32,
+    pub reload_delay: f32, pub recoil_distance: f32, pub recoil_out: f32, pub recoil_return: f32,
+    pub linked_turret: i32, pub flags: u32,
+}
+
+pub const TURRET_RETURN_TO_IDLE: u32 = 1;
+pub const TURRET_ALIGNED: u32 = 2;
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
@@ -71,6 +84,7 @@ unsafe extern "C" {
     pub fn rw_target_profile_size() -> u32;
     pub fn rw_turret_motion_size() -> u32;
     pub fn rw_turret_state_size() -> u32;
+    pub fn rw_turret_runtime_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
                           remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
@@ -97,4 +111,7 @@ unsafe extern "C" {
                                 count: u32) -> c_int;
     pub fn rw_world_get_turrets(world: *const c_void, id: u32, turrets: *mut TurretState,
                                 capacity: u32, count: *mut u32) -> c_int;
+    pub fn rw_world_set_turret_runtime(world: *mut c_void, id: u32, runtime: *const TurretRuntime, count: u32) -> c_int;
+    pub fn rw_world_get_turret_runtime(world: *const c_void, id: u32, runtime: *mut TurretRuntime,
+                                       capacity: u32, count: *mut u32) -> c_int;
 }

@@ -74,6 +74,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
     private final MethodHandle setTargets,getTargets,setTargetProfile,getTargetProfile,setTurrets,getTurrets;
+    private final MethodHandle setTurretRuntime,getTurretRuntime;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
@@ -151,6 +152,8 @@ public final class RwWorld implements AutoCloseable {
             getTargetProfile=bind("rw_world_get_target_profile",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setTurrets=bind("rw_world_set_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getTurrets=bind("rw_world_get_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setTurretRuntime=bind("rw_world_set_turret_runtime",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getTurretRuntime=bind("rw_world_get_turret_runtime",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
@@ -612,27 +615,48 @@ public final class RwWorld implements AutoCloseable {
     public void getTargetProfile(int id,MemorySegment profile) throws Throwable {
         check((int)getTargetProfile.invokeExact(handle(),id,RwCombat.sized(profile,RwCombat.TARGET_PROFILE,true)));
     }
-    /** 装入世界持有的炮塔转向状态和局部挂点数组。 */
+
+    private static MemorySegment turretArray(MemorySegment states,MemoryLayout layout,boolean writable) {
+        if (states.byteSize()==0) return MemorySegment.NULL;
+        if (states.byteSize()%layout.byteSize()!=0) throw new IllegalArgumentException("Partial turret state");
+        return RwCombat.sized(states,layout,writable);
+    }
+
+    /** 装入世界持有的炮塔转向状态和单位局部挂点数组。 */
     public void setTurrets(int id,MemorySegment states) throws Throwable {
-        if (!states.equals(MemorySegment.NULL) &&
-            states.byteSize()%RwCombat.TURRET_STATE.byteSize()!=0)
-            throw new IllegalArgumentException("Partial turret state");
-        int count=states.equals(MemorySegment.NULL) ? 0 :
-            Math.toIntExact(states.byteSize()/RwCombat.TURRET_STATE.byteSize());
-        if (count > 0) RwCombat.sized(states,RwCombat.TURRET_STATE,false);
+        states=turretArray(states,RwCombat.TURRET_STATE,false);
+        int count=Math.toIntExact(states.byteSize()/RwCombat.TURRET_STATE.byteSize());
         check((int)setTurrets.invokeExact(handle(),id,states,count));
     }
     /** 读取世界持有的炮塔状态，count 接收实际数量。 */
     public void getTurrets(int id,MemorySegment states,MemorySegment count) throws Throwable {
-        if (states.equals(MemorySegment.NULL) || states.byteSize()==0) {
-            check((int)getTurrets.invokeExact(handle(),id,MemorySegment.NULL,0,
-                RwCombat.sized(count,JAVA_INT,true)));
-            return;
-        }
-        if (states.byteSize()%RwCombat.TURRET_STATE.byteSize()!=0)
-            throw new IllegalArgumentException("Partial turret state");
+        states=turretArray(states,RwCombat.TURRET_STATE,true);
         int capacity=Math.toIntExact(states.byteSize()/RwCombat.TURRET_STATE.byteSize());
-        check((int)getTurrets.invokeExact(handle(),id,RwCombat.sized(states,RwCombat.TURRET_STATE,true),capacity,
+        check((int)getTurrets.invokeExact(handle(),id,states,capacity,
+            RwCombat.sized(count,JAVA_INT,true)));
+    }
+    /**
+     * 对已有目标槽和运动状态启用逐帧转向。
+     * @param id 单位 ID
+     * @param runtime 每个实际炮塔一个完整的 {@link RwCombat#TURRET_RUNTIME}，空段关闭调度
+     * @throws Throwable 缓冲、数量或原生调用无效时抛出
+     */
+    public void setTurretRuntime(int id,MemorySegment runtime) throws Throwable {
+        runtime=turretArray(runtime,RwCombat.TURRET_RUNTIME,false);
+        int count=Math.toIntExact(runtime.byteSize()/RwCombat.TURRET_RUNTIME.byteSize());
+        check((int)setTurretRuntime.invokeExact(handle(),id,runtime,count));
+    }
+    /**
+     * 读取已提交的逐槽状态。
+     * @param id 单位 ID
+     * @param runtime 可写的逐槽本机数组
+     * @param count 实际槽数的输出缓冲
+     * @throws Throwable 缓冲无效、容量不足或原生调用失败时抛出
+     */
+    public void getTurretRuntime(int id,MemorySegment runtime,MemorySegment count) throws Throwable {
+        runtime=turretArray(runtime,RwCombat.TURRET_RUNTIME,true);
+        int capacity=Math.toIntExact(runtime.byteSize()/RwCombat.TURRET_RUNTIME.byteSize());
+        check((int)getTurretRuntime.invokeExact(handle(),id,runtime,capacity,
             RwCombat.sized(count,JAVA_INT,true)));
     }
     public void getObject(int id,MemorySegment state) throws Throwable {

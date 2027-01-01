@@ -67,6 +67,22 @@ typedef struct rw_turret_state {
     float mount_x, mount_y;
 } rw_turret_state;
 
+/** 逐槽状态与普通炮塔的类型参数。负锁定计时阻止瞄准，正值只延迟回正。
+ * idle_offset 相对车体角，aim_x/y 是目标的世界坐标偏移。linked_turret 为从零开始的
+ * 独立主槽索引，-1 表示自身独立。后坐距离为零时忽略两段行程时间。 */
+typedef struct rw_turret_runtime {
+    float previous_angle, lock_timer, reload_timer;
+    float idle_offset, aim_x, aim_y, aim_tolerance;
+    float reload_delay, recoil_distance, recoil_out, recoil_return;
+    int32_t linked_turret;
+    uint32_t flags;
+} rw_turret_runtime;
+
+enum rw_turret_flags {
+    RW_TURRET_RETURN_TO_IDLE = 1u,
+    RW_TURRET_ALIGNED = 2u
+};
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
@@ -74,6 +90,7 @@ RW_API uint32_t rw_target_state_size(void);
 RW_API uint32_t rw_target_profile_size(void);
 RW_API uint32_t rw_turret_motion_size(void);
 RW_API uint32_t rw_turret_state_size(void);
+RW_API uint32_t rw_turret_runtime_size(void);
 
 /* 执行一次炮塔转向并返回更新后的剩余角差，不推进锁定、装填或目标资格。
  * turn_speed、delta 非负；减速度可有符号。错误时状态和输出保持原状。 */
@@ -114,13 +131,19 @@ RW_API int32_t rw_world_set_target_timer(rw_world *world, uint32_t id, float tim
 RW_API int32_t rw_world_get_target_timer(const rw_world *world, uint32_t id, float *timer);
 RW_API int32_t rw_world_set_attack_timer(rw_world *world, uint32_t id, float timer);
 RW_API int32_t rw_world_get_attack_timer(const rw_world *world, uint32_t id, float *timer);
-/* 配置世界持有的炮塔转向状态和单位局部挂点；状态参与世界哈希。
- * 当前世界逐帧调度尚未推进这些状态，调用方可用 rw_turret_turn 更新转向数值。 */
+/* 配置世界持有的炮塔转向状态和单位局部挂点。单独装入时只保存状态。 */
 RW_API int32_t rw_world_set_turrets(rw_world *world, uint32_t id,
                                     const rw_turret_state *turrets, uint32_t count);
 /* 容量不足时写出 count 并返回 RW_CAPACITY，炮塔数组保持不变。 */
 RW_API int32_t rw_world_get_turrets(const rw_world *world, uint32_t id,
                                     rw_turret_state *turrets, uint32_t capacity, uint32_t *count);
+/** 启用世界逐帧转向。数量须与运动状态和实际炮塔数相同，且目标槽已分配。
+ * count 为零时关闭逐帧转向，保留运动与目标。修改槽数前先关闭调度。 */
+RW_API int32_t rw_world_set_turret_runtime(rw_world *world, uint32_t id,
+                                          const rw_turret_runtime *runtime, uint32_t count);
+/** 读取已提交的逐槽状态。容量不足时仅写出所需数量并返回 RW_CAPACITY。 */
+RW_API int32_t rw_world_get_turret_runtime(const rw_world *world, uint32_t id,
+                                          rw_turret_runtime *runtime, uint32_t capacity, uint32_t *count);
 
 #ifdef __cplusplus
 }

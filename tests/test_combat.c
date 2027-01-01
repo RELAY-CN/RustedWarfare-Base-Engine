@@ -2208,6 +2208,99 @@ static int target_profile_step(void) {
     return 0;
 }
 
+static int turret_tick(void) {
+    rw_world_config config={2,64,64,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    rw_unit_state first=world_unit(1), second=world_unit(2);
+    first.flags|=RW_UNIT_AUTO_TARGET;
+    second.team=1;
+    second.motion.x=100;
+    CHECK(RW_OK == rw_world_add(w,&first));
+    CHECK(RW_OK == rw_world_add(w,&second));
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_RANGE_LIMITED,.attack_range=200};
+    CHECK(RW_OK == rw_world_set_target_profile(w,1,&profile));
+    rw_target_state targets={2,2,3};
+    uint32_t ids[3]={0,0,1};
+    rw_turret_state states[2]={{{30,0,5,0,0},0,0},{{80,0,1,0,0},0,0}};
+    rw_turret_runtime runtime[2]={{.lock_timer=-2,.reload_timer=20,.aim_tolerance=5,.linked_turret=-1,
+        .flags=RW_TURRET_RETURN_TO_IDLE},{.reload_timer=10,.linked_turret=0}};
+    CHECK(sizeof(rw_turret_runtime) == rw_turret_runtime_size());
+    CHECK(RW_INVALID == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_OK == rw_world_set_targets(w,1,&targets,ids));
+    CHECK(RW_OK == rw_world_set_turrets(w,1,states,2));
+    CHECK(RW_OK == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_INVALID == rw_world_set_turrets(w,1,NULL,0));
+    CHECK(RW_INVALID == rw_world_set_targets(w,1,&(rw_target_state){2,2,0},NULL));
+    uint32_t count=99;
+    runtime[0].linked_turret=1;
+    CHECK(RW_INVALID == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_CAPACITY == rw_world_get_turret_runtime(w,1,runtime,1,&count));
+    CHECK(count==2 && runtime[0].linked_turret==1);
+    CHECK(RW_INVALID == rw_world_get_turret_runtime(w,1,runtime,2,&runtime[0].flags));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_targets(w,1,&targets,ids,3));
+    CHECK(ids[0]==2 && ids[1]==2 && ids[2]==1);
+    CHECK(RW_OK == rw_world_get_turret_runtime(w,1,runtime,2,&count));
+    CHECK(runtime[0].previous_angle==30 && runtime[0].lock_timer==-1 && runtime[0].reload_timer==19);
+    CHECK(runtime[0].flags==RW_TURRET_RETURN_TO_IDLE && runtime[1].reload_timer==9);
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_turrets(w,1,states,2,&count));
+    CHECK(states[0].motion.angle==25 && states[1].motion.angle==80);
+    CHECK(RW_OK == rw_world_step(w,4));
+    CHECK(RW_OK == rw_world_get_turret_runtime(w,1,runtime,2,&count));
+    CHECK(runtime[0].lock_timer==70 && !(runtime[0].flags&RW_TURRET_ALIGNED));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_turret_runtime(w,1,runtime,2,&count));
+    CHECK(runtime[0].previous_angle==5 && (runtime[0].flags&RW_TURRET_ALIGNED));
+    CHECK(RW_OK == rw_world_get_turrets(w,1,states,2,&count));
+    CHECK(states[0].motion.angle==0 && states[1].motion.angle==0);
+
+    /* 非目标阶段也执行回正，到达半度内时清角速度并保持 20。 */
+    first.flags&=~(uint32_t)RW_UNIT_AUTO_TARGET;
+    CHECK(RW_OK == rw_world_set(w,&first));
+    states[0].motion.angle=.25f;
+    states[0].motion.angular_velocity=4;
+    runtime[0].lock_timer=0;
+    runtime[0].reload_timer=-1;
+    CHECK(RW_OK == rw_world_set_turrets(w,1,states,2));
+    CHECK(RW_OK == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_turrets(w,1,states,2,&count));
+    CHECK(RW_OK == rw_world_get_turret_runtime(w,1,runtime,2,&count));
+    CHECK(states[0].motion.angle==.25f && states[0].motion.angular_velocity==0);
+    CHECK(runtime[0].lock_timer==20 && runtime[0].reload_timer==0);
+    runtime[0].idle_offset=-30;
+    runtime[0].lock_timer=0;
+    CHECK(RW_OK == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_turrets(w,1,states,2,&count) && states[0].motion.angle==-4.75f);
+    first.flags|=RW_UNIT_AUTO_TARGET;
+    first.motion.heading=90;
+    CHECK(RW_OK == rw_world_set(w,&first));
+    runtime[0].flags=0;
+    states[0].mount_x=30;
+    states[0].motion.turn_speed=360;
+    CHECK(RW_OK == rw_world_set_turrets(w,1,states,2));
+    CHECK(RW_OK == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_OK == rw_world_step(w,1));
+    CHECK(RW_OK == rw_world_get_turrets(w,1,states,2,&count));
+    CHECK(states[0].motion.angle < -16 && states[0].motion.angle > -17);
+    runtime[0].flags=UINT32_MAX;
+    CHECK(RW_INVALID == rw_world_set_turret_runtime(w,1,runtime,2));
+    runtime[0].flags=0;
+    runtime[0].aim_x=NAN;
+    CHECK(RW_INVALID == rw_world_set_turret_runtime(w,1,runtime,2));
+    runtime[0].aim_x=0;
+    runtime[0].recoil_distance=-2;
+    CHECK(RW_INVALID == rw_world_set_turret_runtime(w,1,runtime,2));
+    CHECK(RW_OK == rw_world_set_turret_runtime(w,1,NULL,0));
+    CHECK(RW_OK == rw_world_get_turret_runtime(w,1,NULL,0,&count) && count==0);
+    CHECK(RW_OK == rw_world_set_turrets(w,1,NULL,0));
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int death_fall(void) {
     CHECK(24 == rw_death_fall_state_size());
     for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
@@ -2362,7 +2455,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !turret_turn() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
-    CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() &&
+    CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() && !turret_tick() &&
           !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());

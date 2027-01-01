@@ -40,6 +40,10 @@ public final class ReferenceUnits implements Opcodes {
     static Object get(Object o, String name) throws Exception { return field(o.getClass(), name).get(o); }
 
     static Class<?> fixture(Loader loader, Class<?> parent, String name, Map<String,String> getters) {
+        return fixture(loader,parent,name,getters,false);
+    }
+
+    static Class<?> fixture(Loader loader, Class<?> parent, String name, Map<String,String> getters, boolean indexed) {
         var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         String self = name.replace('.', '/');
         writer.visit(V17, ACC_PUBLIC, self, null, org.objectweb.asm.Type.getInternalName(parent), null);
@@ -59,9 +63,16 @@ public final class ReferenceUnits implements Opcodes {
             mv.visitCode();
             var type = org.objectweb.asm.Type.getReturnType(descriptor);
             if (member != null && !member.equals("noop")) {
-                if (members.add(member)) writer.visitField(ACC_PUBLIC, member, type.getDescriptor(), null, null).visitEnd();
+                String fieldType = (indexed ? "[" : "") + type.getDescriptor();
+                if (members.add(member)) writer.visitField(ACC_PUBLIC, member, fieldType, null, null).visitEnd();
                 mv.visitVarInsn(ALOAD, 0);
-                mv.visitFieldInsn(GETFIELD, self, member, type.getDescriptor());
+                mv.visitFieldInsn(GETFIELD, self, member, fieldType);
+                if (indexed) {
+                    // 原版按槽查询类型参数。第一个 int 参数就是槽索引，计算仍由真实单位执行。
+                    if (!descriptor.startsWith("(I")) throw new IllegalArgumentException("Expected slot index on " + m);
+                    mv.visitVarInsn(ILOAD, 1);
+                    mv.visitInsn(type.getOpcode(IALOAD));
+                }
             } else if (type.getSort() != org.objectweb.asm.Type.VOID) {
                 switch (type.getSort()) {
                     case org.objectweb.asm.Type.FLOAT: mv.visitInsn(FCONST_0); break;
