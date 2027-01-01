@@ -11,7 +11,10 @@ import zipfile
 
 from build import library_path
 from compare_reference import ROOT, bits, compare, hexwords, sha, words, write_report
-from rw_combat import DamageResult, HealthState, TargetState
+from rw_combat import (DamageResult, HealthState, TargetProfile, TargetState, TARGET_ATTACK_ENABLED,
+                       TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED, TARGET_UNTARGETABLE, TARGET_TEAM_MASK,
+                       ATTACK_ONLY_IN_RANGE, ATTACK_OUT_OF_RANGE, ATTACK_RETURN_FIRE, ATTACK_HOLD_FIRE,
+                       ATTACK_GUARD_AREA, ATTACK_AGGRESSIVE)
 from rw_engine import Vec2, Motion
 from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, UnloadRules, UnloadState, load
 from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_NEUTRAL, TRANSPORT_COUNT_UNITS,
@@ -117,6 +120,63 @@ def target_validity_step_cases():
     for identity in (3, 5, 6, 7, 9, 11):
         lines += [f"targetTimer {identity} {bits(3):08x}", f"attackTimer {identity} {bits(3):08x}"]
     lines += ["dump", f"step {bits(2):08x}", "dump"]
+    return lines
+
+
+def target_auto_search_cases(seed, scenes):
+    """在普通单位帧比较搜索、缓存保留、出界重选和两项计时。"""
+    rng = random.Random(seed)
+    lines = []
+    cases = (("team", -20, 20), ("bucket", 20, -20), ("insertion", 8, -8), ("armed", 35, -8),
+             ("boundary", 50, 80), ("guard", 180, 320), ("aggressive", 210, 320), ("pursue", 260, 320),
+             ("hold", 20, 10), ("return", 10, 20), ("disabled", 15, 5), ("allied", 10, 20),
+             ("immune", 10, 20), ("submerged", 10, 20), ("cached", 20, 5), ("delayed", 40, 20))
+    modes = {"guard": ATTACK_GUARD_AREA, "aggressive": ATTACK_AGGRESSIVE, "pursue": ATTACK_OUT_OF_RANGE,
+             "hold": ATTACK_HOLD_FIRE, "return": ATTACK_RETURN_FIRE}
+    for scene in range(scenes):
+        case, first, second = cases[scene % len(cases)]
+        x, y = rng.randrange(3, 20) * 40 + 19.5, rng.randrange(3, 20) * 40 + rng.randrange(20) / 4
+        lines.append("new " + hexwords(words(WorldConfig(3, 64, 64, 20, 20))))
+        profiles = []
+        for identity, dx in enumerate((0, first, second), 1):
+            team = (0, 4, 4 if case in ("bucket", "insertion") else 2)[identity - 1]
+            flags = UnitFlags.MOBILE | UnitFlags.ORDERABLE | UnitFlags.ACTIVE
+            profile = TargetProfile(target_classes=1)
+            if identity == 1:
+                flags |= UnitFlags.AUTO_TARGET
+                profile.attack_classes = 3
+                profile.attack_range = 50
+                profile.attack_mode = modes.get(case, ATTACK_ONLY_IN_RANGE)
+                profile.flags = TARGET_ATTACK_ENABLED | TARGET_RANGE_LIMITED
+                if case != "disabled":
+                    profile.flags |= TARGET_SEARCH_ENABLED
+                if case == "allied":
+                    profile.flags |= TARGET_TEAM_MASK
+                    profile.hostile_teams = 1 << 2
+            elif identity == 2:
+                if case == "armed":
+                    flags |= UnitFlags.AUTO_TARGET
+                    profile.flags = TARGET_ATTACK_ENABLED | TARGET_RANGE_LIMITED
+                    profile.attack_classes = 3
+                    profile.attack_range = 10
+                elif case == "immune":
+                    profile.flags = TARGET_UNTARGETABLE
+                elif case == "submerged":
+                    flags |= UnitFlags.SUBMERGED
+                    profile.target_classes = 4
+            unit = UnitState(id=identity, team=team, radius=1, mass=1, flags=flags)
+            unit.motion.x, unit.motion.y, unit.motion.y_scale = x + dx, y, 1
+            health = HealthState(health=100, max_health=100, build_progress=1, last_damage_ms=-9999)
+            lines.append("add " + hexwords(words(unit) + words(health)) + " 1 1")
+            profiles.append(f"targetProfile {identity} " + hexwords(words(profile)))
+        lines += profiles
+        if case in ("hold", "return", "cached"):
+            lines.append("targets 1 2 0 0")
+        if case == "delayed":
+            lines.append(f"targetTimer 1 {bits(1):08x}")
+        lines += [f"attackTimer 1 {bits(9):08x}", "dump", f"step {bits(0):08x}", "dump",
+                  f"step {bits(1):08x}", "dump", "pose 3 " + hexwords([bits(1200), bits(y), 0, 0, 0]),
+                  f"step {bits(30):08x}", "dump", f"step {bits(30):08x}", "dump"]
     return lines
 
 
@@ -742,7 +802,7 @@ def run_c(library, lines):
 # 固定参数必须精确匹配，防止 ctypes 忽略多余参数或把单位 ID 同时当作时间。
 _ARG_COUNTS = {
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
-    "targetEligible": 2,
+    "targetEligible": 2, "targetProfile": 1 + C.sizeof(TargetProfile) // 4,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
     "loadCargo": 2, "removeCargo": 2, "teamState": 0,
     "canLoadCargo": 3, "tryLoadCargo": 3, "movement": 2, "cargoSlots": 1,
@@ -893,6 +953,14 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 if not status:
                     unit.flags = (unit.flags | UnitFlags.AUTO_TARGET) if enabled else (unit.flags & ~UnitFlags.AUTO_TARGET)
                     status = lib.rw_world_set(world, C.byref(unit))
+            elif op == "targetProfile":
+                identity, = uint32_args(tokens[:1], index + 1)
+                try:
+                    profile = decode(tokens[1:], TargetProfile)
+                except (ValueError, struct.error) as error:
+                    raise ValueError(f"Invalid targetProfile at input {index + 1}") from error
+                status = lib.rw_world_set_target_profile(world, identity, C.byref(profile))
+                include_targets = include_target_timers = True
             elif op == "teamState":
                 include_teams = True
             elif op == "unloadState":
@@ -1095,6 +1163,8 @@ def run(args, output, report):
         lines = build_cases(args.seed, args.scenes)
     elif args.target_timer_step:
         lines = target_timer_step_cases()
+    elif args.target_auto_search_step:
+        lines = target_auto_search_cases(args.seed, args.scenes)
     elif args.target_validity_step:
         lines = target_validity_step_cases()
     elif args.attachment_targets or args.attachment_transport:
@@ -1150,6 +1220,7 @@ def main():
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
     parser.add_argument("--target-timer-step", action="store_true", help="Compare eligible-unit target phase timer ticks")
     parser.add_argument("--target-validity-step", action="store_true", help="Compare cached primary-target checks during real unit updates")
+    parser.add_argument("--target-auto-search-step", action="store_true", help="Compare automatic target search and range-based reselection during real unit updates")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1162,7 +1233,7 @@ def main():
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
-            args.cargo_unload, args.target_timer_step, args.target_validity_step)) > 1:
+            args.cargo_unload, args.target_timer_step, args.target_validity_step, args.target_auto_search_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1176,6 +1247,8 @@ def main():
               "attachment_cargo": args.attachment_cargo,
               "attachment_build": args.attachment_build,
               "target_timer_step": args.target_timer_step,
+              "target_validity_step": args.target_validity_step,
+              "target_auto_search_step": args.target_auto_search_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

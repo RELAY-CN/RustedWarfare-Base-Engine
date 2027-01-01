@@ -9,6 +9,7 @@ public final class ReferenceLifecycle {
     final ReferenceWorld world;
     final ReferenceUnits ref;
     final Class<?> fixture, buildingFixture, objectBase, teamBase, projectile;
+    final Object[] teamSlots;
     final List<Object> objects;
     final List<Object> created=new ArrayList<>();
     final String[] healthFields;
@@ -36,6 +37,7 @@ public final class ReferenceLifecycle {
         ref=world.ref;
         objectBase=Class.forName(ref.prefix+"gameFramework."+(apk ? "ah":"w"));
         teamBase=Class.forName(ref.prefix+"game."+(apk ? "p":"n"));
+        teamSlots=(Object[])ReferenceUnits.field(teamBase,apk ? "j":"as").get(null);
         projectile=Class.forName(ref.prefix+"game.f");
         for (Class<?> type:new Class<?>[]{objectBase,teamBase,projectile}) ReferenceMath.verifySource(type,jar);
         objects=(List<Object>)ReferenceUnits.field(objectBase,apk ? "et":"er").get(null);
@@ -47,6 +49,7 @@ public final class ReferenceLifecycle {
             (apk ? "aU":"bl")+"()I","activeTurrets",
             (apk ? "k":"l")+"()Z","targetCapable",
             (apk ? "aP":"bf")+"()Z","canSearch",
+            (apk ? "b":"d")+"("+org.objectweb.asm.Type.getDescriptor(ref.unitBase)+")Z","targetable",
             (apk ? "l":"m")+"()F","targetRange"));
         Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
         ReferenceMath.verifySource(building,jar);
@@ -67,6 +70,7 @@ public final class ReferenceLifecycle {
 
     void create(int[] config) throws Exception {
         world.create(config);
+        Arrays.fill(teamSlots,null);
         objects.clear(); created.clear();
         includeTargets=false; includeAttachments=false; mapCells=0;
         includeTransforms=false;
@@ -180,6 +184,7 @@ public final class ReferenceLifecycle {
             ReferenceUnits.set(u,"unitType",unitType);
             ReferenceUnits.set(u,"keepWreck",(keep&1)!=0);
             ReferenceUnits.set(u,"activeTurrets",1);
+            if (!building) ReferenceUnits.set(u,"targetable",true);
         }
         ReferenceUnits.set(u,ref.apk ? "cS":"cQ",-9999);
         ReferenceUnits.set(u,ref.apk ? "ej":"eh",Integer.toUnsignedLong(id));
@@ -195,6 +200,8 @@ public final class ReferenceLifecycle {
         ReferenceUnits.set(u,healthFields[9],world.reference(health[9]));
         ReferenceUnits.set(u,healthFields[10],health[10]!=0);
         Object team=world.get(u,"bX");
+        // 空间索引通过全局队伍表枚举敌军，Unsafe 构造的队伍需要显式登记。
+        if (unit[26]>=0) teamSlots[unit[26]]=team;
         String cache=ref.apk ? "W":"T";
         if (ReferenceUnits.get(team,cache)==null)
             ReferenceUnits.set(team,cache,ReferenceUnits.field(teamBase,cache).getType().getConstructor().newInstance());
@@ -533,6 +540,7 @@ public final class ReferenceLifecycle {
             if ((Boolean)ReferenceUnits.get(u,ref.apk ? "el":"ej")) continue;
             ref.unitBase.getMethod("a",float.class).invoke(u,delta);
         }
+        world.index.getClass().getMethod("a").invoke(world.index);
         world.dispatch.invoke(null,delta);
         if (customType != null) processEvents();
     }
@@ -848,6 +856,39 @@ public final class ReferenceLifecycle {
                         // 本组只对照计时推进，不进入空间搜索或炮塔目标处理。
                         ReferenceUnits.set(u,"canSearch",false);
                         ReferenceUnits.set(u,"activeTurrets",0);
+                    }
+                    case "targetProfile" -> {
+                        Object u=world.reference(in.nextInt());
+                        int[] profile=ReferenceUnits.read(in,6);
+                        int flags=profile[3];
+                        float range=Float.intBitsToFloat(profile[4]);
+                        Field mode=ReferenceUnits.field(ref.orderable,ref.apk ? "R":"P");
+                        String name=switch (profile[5]) {
+                            case 0 -> "b";
+                            case 1 -> "a";
+                            case 2 -> "c";
+                            case 3 -> "d";
+                            case 4 -> "e";
+                            case 5 -> "f";
+                            default -> throw new IllegalArgumentException("Invalid attack mode");
+                        };
+                        mode.set(u,ReferenceUnits.field(mode.getType(),name).get(null));
+                        ReferenceUnits.set(u,"targetable",(flags&8)==0);
+                        if ((flags&16)!=0) {
+                            // 本组只有一个带敌对掩码的观察者，按其同盟关系装载真实队伍对象。
+                            String alliance=ref.apk ? "s":"r";
+                            int own=(int)ReferenceUnits.get(world.get(u,"bX"),ref.apk ? "l":"k");
+                            for (var team:world.teams.entrySet()) {
+                                int id=team.getKey();
+                                ReferenceUnits.set(team.getValue(),alliance,(profile[2]&(1<<id))!=0 ? id:own);
+                            }
+                        }
+                        ReferenceUnits.set(u,"targetCapable",(flags&1)!=0);
+                        ReferenceUnits.set(u,"canSearch",(flags&2)!=0);
+                        ReferenceUnits.set(u,"targetRange",range);
+                        ReferenceUnits.set(u,"activeTurrets",0);
+                        if (!ref.apk) ReferenceUnits.set(u,"skipOrders",false);
+                        includeTargets=includeTargetTimers=true;
                     }
                     case "pose" -> pose(in);
                     case "updateAttachments" -> {

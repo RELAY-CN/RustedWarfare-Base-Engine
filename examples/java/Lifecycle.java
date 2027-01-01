@@ -243,7 +243,7 @@ public final class Lifecycle {
                     throw new AssertionError("Dynamic condition must keep cargo despite static KILL");
                 world.setCargoCondition(6,null,null);
 
-                var targetConfig=arena.allocateFrom(JAVA_INT,7,64,64,20,20,0,0);
+                var targetConfig=arena.allocateFrom(JAVA_INT,8,64,64,20,20,0,0);
                 try (var targetWorld=new RwWorld(Path.of(args[0]),targetConfig)) {
                     var targetUnit=arena.allocate(RwWorld.UNIT);
                     RwWorld.putFloat(targetUnit,RwWorld.Y_SCALE,1);
@@ -253,9 +253,10 @@ public final class Lifecycle {
                     targetHealth.set(JAVA_FLOAT,0,100);
                     targetHealth.set(JAVA_FLOAT,4,100);
                     targetHealth.set(JAVA_FLOAT,28,1);
-                    for (int identity=1;identity<=7;++identity) {
+                    for (int identity=1;identity<=8;++identity) {
                         RwWorld.putInt(targetUnit,RwWorld.ID,identity);
-                        RwWorld.putInt(targetUnit,RwWorld.TEAM,identity==4 ? 1:0);
+                        RwWorld.putInt(targetUnit,RwWorld.TEAM,identity==4 ? 4:identity==8 ? 2:0);
+                        RwWorld.putFloat(targetUnit,RwWorld.X,identity==4 ? 80:identity==8 ? 120:100);
                         int flags=RwWorld.MOBILE|RwWorld.ORDERABLE|RwWorld.COLLIDABLE|RwWorld.ACTIVE;
                         if (identity==3 || identity==5 || identity==7) flags|=RwWorld.AUTO_TARGET;
                         RwWorld.putInt(targetUnit,RwWorld.FLAGS,flags);
@@ -285,6 +286,29 @@ public final class Lifecycle {
                     targetWorld.getTargets(7,turretTargets,turretReference);
                     if (turretTargets.get(JAVA_INT,0)!=0 || turretReference.get(JAVA_INT,0)!=1)
                         throw new AssertionError("Primary target cleanup must preserve turret references");
+
+                    var profile=arena.allocate(RwCombat.TARGET_PROFILE);
+                    RwWorld.putInt(profile,1,1);
+                    targetWorld.setTargetProfile(4,profile);
+                    targetWorld.setTargetProfile(8,profile);
+                    RwWorld.putInt(profile,0,1);
+                    RwWorld.putInt(profile,3,RwCombat.TARGET_ATTACK_ENABLED|RwCombat.TARGET_SEARCH_ENABLED|
+                        RwCombat.TARGET_RANGE_LIMITED);
+                    RwWorld.putFloat(profile,4,100);
+                    targetWorld.setTargetProfile(7,profile.asReadOnly());
+                    targetWorld.step(0);
+                    targetWorld.getTargets(7,turretTargets,turretReference);
+                    targetWorld.getAttackTimer(7,attackTimer);
+                    if (RwWorld.word(turretTargets,0)!=8 || attackTimer.get(JAVA_FLOAT,0)!=20)
+                        throw new AssertionError("Equal-distance selection and attack timer mismatch");
+                    profile.fill((byte)0);
+                    targetWorld.getTargetProfile(7,profile);
+                    if (profile.get(JAVA_FLOAT,16)!=100) throw new AssertionError("Target profile round trip failed");
+                    RwWorld.putFloat(profile,4,10);
+                    targetWorld.setTargetProfile(7,profile);
+                    targetWorld.step(20);
+                    targetWorld.getTargets(7,turretTargets,turretReference);
+                    if (RwWorld.word(turretTargets,0)!=0) throw new AssertionError("Out-of-range target retained");
                 }
             }
         }

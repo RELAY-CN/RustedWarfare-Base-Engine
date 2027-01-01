@@ -10,7 +10,8 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
                           CLEAR_CARGO, KILL_CARGO, TransportRules, set_transport_rules, UnloadRules, UnloadState,
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL,
                           INHERIT_TARGET_IF_EMPTY)
-from rw_combat import HealthState, DamageResult, TargetState
+from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TARGET_ATTACK_ENABLED,
+                       TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
 from rw_world import WorldConfig, UnitFlags as F, UnitState
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
 
@@ -214,15 +215,15 @@ try:
     assert calls.value == 1 and state.health.health == 100
     assert lib.rw_world_set_cargo_condition(world, 6, None, None) == 0
 
-    target_config = WorldConfig(7, 64, 64, 20, 20, 0, 0)
+    target_config = WorldConfig(8, 64, 64, 20, 20, 0, 0)
     target_world = C.c_void_p()
     assert lib.rw_world_create(C.byref(target_config), C.byref(target_world)) == 0
     try:
         target_unit = UnitState(radius=1, mass=1, flags=F.MOBILE | F.ORDERABLE | F.COLLIDABLE | F.ACTIVE)
         target_health = HealthState(health=100, max_health=100, build_progress=1)
-        for identity in range(1, 8):
+        for identity in range(1, 9):
             target_unit.id = identity
-            target_unit.team = int(identity == 4)
+            target_unit.team, target_unit.motion.x = {4: (4, 80), 8: (2, 120)}.get(identity, (0, 100))
             target_unit.flags = F.MOBILE | F.ORDERABLE | F.COLLIDABLE | F.ACTIVE
             if identity in (3, 5, 7):
                 target_unit.flags |= F.AUTO_TARGET
@@ -252,6 +253,25 @@ try:
         assert target.attack_target_id == 1
         assert lib.rw_world_get_targets(target_world, 7, C.byref(target), refs, 1) == 0
         assert target.attack_target_id == 0 and refs[0] == 1
+
+        profile = TargetProfile(target_classes=1)
+        for identity in (4, 8):
+            assert lib.rw_world_set_target_profile(target_world, identity, C.byref(profile)) == 0
+        profile.attack_classes = 1
+        profile.flags = TARGET_ATTACK_ENABLED | TARGET_SEARCH_ENABLED | TARGET_RANGE_LIMITED
+        profile.attack_range = 100
+        assert lib.rw_world_set_target_profile(target_world, 7, C.byref(profile)) == 0
+        assert lib.rw_world_step(target_world, 0) == 0
+        assert lib.rw_world_get_targets(target_world, 7, C.byref(target), refs, 1) == 0
+        assert target.attack_target_id == 8
+        assert lib.rw_world_get_attack_timer(target_world, 7, C.byref(attack_timer)) == 0 and attack_timer.value == 20
+        profile = TargetProfile()
+        assert lib.rw_world_get_target_profile(target_world, 7, C.byref(profile)) == 0 and profile.attack_range == 100
+        profile.attack_range = 10
+        assert lib.rw_world_set_target_profile(target_world, 7, C.byref(profile)) == 0
+        assert lib.rw_world_step(target_world, 20) == 0
+        assert lib.rw_world_get_targets(target_world, 7, C.byref(target), refs, 1) == 0
+        assert target.attack_target_id == 0
     finally:
         lib.rw_world_destroy(target_world)
 finally:

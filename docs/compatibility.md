@@ -46,7 +46,7 @@ NaN/Infinity 的完整 payload、信号 NaN 异常与所有超大数输入不属
 
 桌面版与私有服务器归档内的 `game-lib.jar` SHA-256 相同。因此服务器包内原生游戏方法与桌面方法得到相同结果，这不是两个独立算法的相互印证。
 
-APK 使用 dex2jar 2.4 转换到 JVM 运行，数学、移动更新、转向、推开和候选收集方法没有重写；Android 图形类夹具只支持类初始化及 PointF 数据访问。APK 的移动测试限于无订单、非倒车：惯性模式 throttle 为 0，直接速度模式加减速参数为 0，使其订单阶段不会重算测试输入；地形阻挡由原有状态开关禁用。**这不是完整移动/订单系统的验证；Android ART 没有运行。**
+APK 使用 dex2jar 2.4 转换到 JVM 运行。Android 图形类夹具提供初始化、点和空间查询矩形操作，搜索、转向和碰撞仍执行参考类的方法。APK 的移动测试限于无订单、非倒车场景，惯性模式 throttle 为 0，直接速度模式加减速参数为 0，地形阻挡由原有状态开关禁用。尚未在 Android ART 运行。
 
 探索更宽输入时确认：APK 内联订单处理会在部分倒车惯性状态中将 throttle 从 `+0` 改为 `-0`。C 的运动入口接收订单处理后的 throttle 并原样保留它；它不实现该订单副作用。此差异没有通过 epsilon、零归并或修改参考方法隐藏。后续整合命令层时必须纳入逐位验收。
 
@@ -56,11 +56,11 @@ APK 使用 dex2jar 2.4 转换到 JVM 运行，数学、移动更新、转向、�
 
 | 能力 | 桌面版参考 | APK 转译参考 |
 | --- | --- | --- |
-| 数学类 | `gameFramework.f` | `zx.gameFramework.f` |
+| 数学类 | `gameFramework.f` | `gameFramework.f` |
 | sin / cos | `j(float)` / `k(float)` | 同左 |
 | atan2 | `i(float,float)` | 私有 `j(float,float)` |
-| 运动更新 | `game.units.y.a(float)` | `zx.game.units.bp.a(float)`，仅上述受限场景 |
+| 运动更新 | `game.units.y.a(float)` | `game.units.bp.a(float)`，仅上述受限场景 |
 | 转向 | `y.a(float,float,boolean,boolean)` | `bp.a(float,float,boolean,boolean)` |
 | 碰撞/收集 | 私有 `y.a(am,float,boolean)` | 私有 `bp.a(ce,float,boolean)` |
 
-包名前缀为 `com.corrodinggames.rts.`。这份映射针对本地验证过的二进制版本；其他版本若方法或字段变化，应显式更新测试适配器，不可静默跳过。
+桌面包名前缀为 `com.corrodinggames.rts.`。APK 夹具从指定 JAR 的 `game/units/ce.class` 识别标准前缀或 `com.corrodinggames.rts.zx.`。缺失或同时存在两种包名均会拒绝。加载后还会检查参考类的实际来源。其他版本若方法或字段变化，应显式更新测试适配器。

@@ -102,6 +102,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("state_hash_version", 3, "状态哈希版本"),
                  ("state_hash_version", 4, "状态哈希版本"),
                  ("state_hash_version", 5, "状态哈希版本"),
+                 ("state_hash_version", 6, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
@@ -174,11 +175,11 @@ class ReplayWorldTest(unittest.TestCase):
 
     def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
         from compare_lifecycle import (build_cases, cargo_load_cases, cargo_team_cases,
-                                       cargo_transfer_cases, event_cases, run_c)
+                                       cargo_transfer_cases, event_cases, run_c, target_auto_search_cases)
         library = self._library()
         transfer = cargo_transfer_cases(115, 1)
         lines = build_cases(115, 2) + event_cases(115, 1) + transfer + cargo_load_cases(115, 2)
-        lines += cargo_team_cases(115, 2) + transfer
+        lines += cargo_team_cases(115, 2) + target_auto_search_cases(115, 16) + transfer
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"
@@ -245,7 +246,8 @@ class ReplayWorldTest(unittest.TestCase):
             for invalid in ("form 0 2 1", "paidBuild 1 3f800000 00000000", "kill 1",
                             "emit 1 3", "dump extra", "transforms 1 2 00000000", "tiles 1 0",
                             "events", "tiles", "attachmentBuild 1", "targets 1 2 3", "layers -1",
-                            "teamState 1", "attachmentKeepTeam 1 2 1", "attachmentKeepTeam 1 1 4294967297",
+                            "teamState 1", "targetProfile 1 0 0", "targetProfile 4294967297 0 0 0 0 0 0",
+                            "targetProfile 1 100000000 0 0 0 0 0", "attachmentKeepTeam 1 2 1", "attachmentKeepTeam 1 1 4294967297",
                             "transportRules 1 1 1 0 0 1 1 a", "transportRules 1 1 1 0 0 -1 1",
                             "transportRules 1 1 1 0 0 1 0 100000000", "transportRules 1 1 -1 0 0 0 0",
                             "tryLoadCargo 1 2", "canLoadCargo 1 2 1 0", "cargoSlots",

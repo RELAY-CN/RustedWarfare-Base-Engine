@@ -5,6 +5,7 @@ _Static_assert(sizeof(rw_health_state)==44,"health ABI layout");
 _Static_assert(sizeof(rw_damage_factors)==12,"damage factors ABI layout");
 _Static_assert(sizeof(rw_damage_result)==8,"damage result ABI layout");
 _Static_assert(sizeof(rw_target_state)==12,"target state ABI layout");
+_Static_assert(sizeof(rw_target_profile)==24 && _Alignof(rw_target_profile)==4,"target profile ABI layout");
 _Static_assert(sizeof(rw_turret_motion)==20 && _Alignof(rw_turret_motion)==4,"turret motion ABI layout");
 _Static_assert(sizeof(rw_turret_state)==28 && _Alignof(rw_turret_state)==4,"turret state ABI layout");
 
@@ -12,6 +13,7 @@ uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); 
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
 uint32_t rw_damage_result_size(void) { return (uint32_t)sizeof(rw_damage_result); }
 uint32_t rw_target_state_size(void) { return (uint32_t)sizeof(rw_target_state); }
+uint32_t rw_target_profile_size(void) { return (uint32_t)sizeof(rw_target_profile); }
 uint32_t rw_turret_motion_size(void) { return (uint32_t)sizeof(rw_turret_motion); }
 uint32_t rw_turret_state_size(void) { return (uint32_t)sizeof(rw_turret_state); }
 

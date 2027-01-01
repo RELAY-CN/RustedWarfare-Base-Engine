@@ -22,6 +22,25 @@ class TargetState(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("attack_target_id", "turret_count", "stored_turret_count")]
 
 
+class TargetProfile(C.Structure):
+    """普通单位目标类别、敌对掩码、武器射程和攻击模式。"""
+    _fields_ = [(name, C.c_uint32) for name in ("attack_classes", "target_classes", "hostile_teams", "flags")] + [
+        ("attack_range", C.c_float), ("attack_mode", C.c_uint32)]
+
+
+TARGET_ATTACK_ENABLED = 1
+TARGET_SEARCH_ENABLED = 2
+TARGET_RANGE_LIMITED = 4
+TARGET_UNTARGETABLE = 8
+TARGET_TEAM_MASK = 16
+ATTACK_ONLY_IN_RANGE = 0
+ATTACK_OUT_OF_RANGE = 1
+ATTACK_RETURN_FIRE = 2
+ATTACK_HOLD_FIRE = 3
+ATTACK_GUARD_AREA = 4
+ATTACK_AGGRESSIVE = 5
+
+
 class TurretMotion(C.Structure):
     _fields_ = [(name, C.c_float) for name in (
         "angle", "angular_velocity", "turn_speed", "turn_acceleration", "turn_deceleration")]
@@ -37,6 +56,7 @@ def load(path):
                          ("rw_damage_factors_size", DamageFactors),
                          ("rw_damage_result_size", DamageResult),
                          ("rw_target_state_size", TargetState),
+                         ("rw_target_profile_size", TargetProfile),
                          ("rw_turret_motion_size", TurretMotion),
                          ("rw_turret_state_size", TurretState)):
         size = getattr(lib, name)
@@ -59,6 +79,8 @@ def load(path):
         "health_repair": [C.c_void_p, C.c_uint32, C.c_float, C.POINTER(DamageFactors)],
         "set_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32)],
         "get_targets": [C.c_void_p, C.c_uint32, C.POINTER(TargetState), C.POINTER(C.c_uint32), C.c_uint32],
+        "set_target_profile": [C.c_void_p, C.c_uint32, C.POINTER(TargetProfile)],
+        "get_target_profile": [C.c_void_p, C.c_uint32, C.POINTER(TargetProfile)],
         "set_target_timer": [C.c_void_p, C.c_uint32, C.c_float],
         "get_target_timer": [C.c_void_p, C.c_uint32, C.POINTER(C.c_float)],
         "set_attack_timer": [C.c_void_p, C.c_uint32, C.c_float],

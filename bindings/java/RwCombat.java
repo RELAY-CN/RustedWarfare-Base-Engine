@@ -10,6 +10,13 @@ public final class RwCombat implements AutoCloseable {
     public static final MemoryLayout FACTORS = MemoryLayout.sequenceLayout(3, JAVA_FLOAT);
     public static final MemoryLayout RESULT = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT);
     public static final MemoryLayout TARGETS = MemoryLayout.sequenceLayout(3, JAVA_INT);
+    /** 四个类别、关系和许可字，随后为基础武器射程与攻击模式。 */
+    public static final MemoryLayout TARGET_PROFILE = MemoryLayout.structLayout(
+        JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT);
+    public static final int TARGET_ATTACK_ENABLED=1, TARGET_SEARCH_ENABLED=2, TARGET_RANGE_LIMITED=4,
+        TARGET_UNTARGETABLE=8, TARGET_TEAM_MASK=16;
+    public static final int ATTACK_ONLY_IN_RANGE=0, ATTACK_OUT_OF_RANGE=1, ATTACK_RETURN_FIRE=2,
+        ATTACK_HOLD_FIRE=3, ATTACK_GUARD_AREA=4, ATTACK_AGGRESSIVE=5;
     public static final MemoryLayout TURRET_MOTION = MemoryLayout.sequenceLayout(5, JAVA_FLOAT);
     public static final MemoryLayout TURRET_STATE = MemoryLayout.structLayout(TURRET_MOTION, JAVA_FLOAT, JAVA_FLOAT);
     private final Arena arena = Arena.ofConfined();
@@ -21,9 +28,9 @@ public final class RwCombat implements AutoCloseable {
     }
 
     static void verifyLayout(SymbolLookup library) throws Throwable {
-        String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size",
+        String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size", "rw_target_profile_size",
             "rw_turret_motion_size", "rw_turret_state_size"};
-        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TURRET_MOTION, TURRET_STATE};
+        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TARGET_PROFILE, TURRET_MOTION, TURRET_STATE};
         for (int i=0; i<names.length; ++i) {
             var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");

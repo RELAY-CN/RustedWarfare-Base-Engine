@@ -487,6 +487,25 @@ Phase 6 的三端 oracle 用 `ReferenceLifecycle.step(float)` 执行原版单位
 
 Phase 7 文档收尾时重新运行了上述 `--target-validity-step` 基线，报告位于 `.local/target-validity-step-phase7-baseline/report.json`。桌面、HPS 和 APK 各 **2 个快照、1,280 个状态字、零差异**。C DLL SHA-256 为 `5c1553f6f025aa6f4a2434a3e22c4e185475fffd573c827af2cfa8d679299f56`。本次复跑仍不覆盖自动索敌、炮塔更新或武器触发。
 
+## 普通单位自动索敌与目标重选（2027-01-01）
+
+`--target-auto-search-step` 调用真实普通单位更新和空间索引。16 类输入覆盖跨队同距、跨桶同距、桶内先后、可反击目标优先、恰好到达射程、六种攻击模式、关闭扫描、同盟、免疫、潜水、缓存保留和延迟扫描。每场记录初始状态和四次步进。原版队伍对象同时登记到队伍槽表，位置在单位更新后、碰撞调度前刷新。活动炮塔数设为零。
+
+| C 构建与 JVM 模式 | 种子 | 每个参考端的快照 | 每个参考端的状态字 | 差异 |
+| --- | ---: | ---: | ---: | ---: |
+| Zig 0.13.0 / Clang，混合 | 115 | 480 | 77,520 | 0 |
+| MSVC Release，纯解释 | 20270101 | 480 | 77,520 | 0 |
+
+```sh
+python tools/compare_lifecycle.py --target-auto-search-step --scenes 96 --seed 115 --library build-fresh/rw_engine.dll --desktop "C:/path/Rusted Warfare" --hps-zip "C:/path/RW-HPS-Private-master.zip" --asm-jar C:/Libs/gradle-9.2.1/lib/asm-9.8.jar --apk-jar .local/auto-search-resume-baseline/apk-from-supplied.jar --output .local/target-auto-search-115
+```
+
+桌面与 HPS 压缩包内的 JAR 逐字节相同。APK 由本机 `RustedWarfare-1.15.apk`（versionCode 180）重新转换，标准包名与旧 `zx` 前缀均经过数学、单位和索敌差分。APK 结果限于 JVM。两套 C 构建交叉复验两批参考输出和原有 `--target-validity-step`、`--target-timer-step` 输出，均零差异。混合模式命令流重放 1,752 个检查点、480 个快照，零差异。世界哈希版本 7，空世界向量 `c0a82413d4ac2e58`，三语言世界示例 `883f6e7fd6530582`。
+
+实际 HPS 1v1 房间在游戏线程内用三辆重型坦克和临时隔离的空间索引采样 120 帧。装填计时起始为 1,000，覆盖选中、移出射程、重新进入射程和近目标出现后保留缓存。主目标按从零开始的帧号在 0、44、61 帧依次变为 2、0、3。两种 C 构建各比较 `R/S/T` 360 个状态字，均零差异。JUnit 1 项通过，原空间索引、单位与对象列表、计时和队伍计数恢复。此组只对照受控单位的目标与两项计时。
+
+本阶段 Clang DLL SHA-256 为 `7d1c605368c937db3aa81bd645270925de30184fe7da9a5c9ea5d266db536eed`，MSVC DLL 为 `6380eb1aed2c63e5b025944e1988ca9f26b0c3c285b22f8d99402035eb783ebe`。对应报告保存在 `.local/target-auto-search-115/` 和 `.local/target-msvc-115-interpreted/`。
+
 ## 运输引用与挂载传播（2026-12-07）
 
 `--attachment-transport --scenes 96 --seed 115` 调用原版组件，组合运输引用、空间和 K/L 目标更新。覆盖父引用非空时补空而保留子原引用、父退出运输后清除其他引用但保留直接父引用、嵌套和更新顺序。桌面、HPS 随包运行库、APK 字节码各 **1,344 个快照、358,848 个状态字，零差异**。最终 DLL 重新回放同组参考输出后仍零差异，报告在 `.local/attachment-transport-full/` 和 `.local/attachment-transport-final-replay.json`。

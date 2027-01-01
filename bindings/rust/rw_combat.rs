@@ -30,6 +30,25 @@ pub struct TargetState {
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
+pub struct TargetProfile {
+    pub attack_classes: u32, pub target_classes: u32, pub hostile_teams: u32, pub flags: u32,
+    pub attack_range: f32, pub attack_mode: u32,
+}
+
+pub const TARGET_ATTACK_ENABLED: u32 = 1;
+pub const TARGET_SEARCH_ENABLED: u32 = 2;
+pub const TARGET_RANGE_LIMITED: u32 = 4;
+pub const TARGET_UNTARGETABLE: u32 = 8;
+pub const TARGET_TEAM_MASK: u32 = 16;
+pub const ATTACK_ONLY_IN_RANGE: u32 = 0;
+pub const ATTACK_OUT_OF_RANGE: u32 = 1;
+pub const ATTACK_RETURN_FIRE: u32 = 2;
+pub const ATTACK_HOLD_FIRE: u32 = 3;
+pub const ATTACK_GUARD_AREA: u32 = 4;
+pub const ATTACK_AGGRESSIVE: u32 = 5;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct TurretMotion {
     pub angle: f32, pub angular_velocity: f32, pub turn_speed: f32,
     pub turn_acceleration: f32, pub turn_deceleration: f32,
@@ -49,6 +68,7 @@ unsafe extern "C" {
     pub fn rw_damage_factors_size() -> u32;
     pub fn rw_damage_result_size() -> u32;
     pub fn rw_target_state_size() -> u32;
+    pub fn rw_target_profile_size() -> u32;
     pub fn rw_turret_motion_size() -> u32;
     pub fn rw_turret_state_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
@@ -67,6 +87,8 @@ unsafe extern "C" {
                                 turret_target_ids: *const u32) -> c_int;
     pub fn rw_world_get_targets(world: *const c_void, id: u32, state: *mut TargetState,
                                 turret_target_ids: *mut u32, capacity: u32) -> c_int;
+    pub fn rw_world_set_target_profile(world: *mut c_void, id: u32, profile: *const TargetProfile) -> c_int;
+    pub fn rw_world_get_target_profile(world: *const c_void, id: u32, profile: *mut TargetProfile) -> c_int;
     pub fn rw_world_set_target_timer(world: *mut c_void, id: u32, timer: f32) -> c_int;
     pub fn rw_world_get_target_timer(world: *const c_void, id: u32, timer: *mut f32) -> c_int;
     pub fn rw_world_set_attack_timer(world: *mut c_void, id: u32, timer: f32) -> c_int;

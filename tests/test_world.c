@@ -1,5 +1,6 @@
 #include "rw_lifecycle.h"
 #include <fenv.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4304 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x96e328c27034b399) == empty_hash);
+    CHECK(UINT64_C(0xc0a82413d4ac2e58) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -56,6 +57,17 @@ static void state_hash_contract(void) {
     }
     CHECK(world_hash(a) == world_hash(b));
     uint64_t before=world_hash(a);
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED,.attack_range=20};
+    CHECK(RW_OK == rw_world_set_target_profile(a,1,&profile));
+    CHECK(before != world_hash(a));
+    CHECK(RW_OK == rw_world_set_target_profile(b,1,&profile));
+    CHECK(world_hash(a) == world_hash(b));
+    profile.attack_mode=RW_ATTACK_AGGRESSIVE;
+    CHECK(RW_OK == rw_world_set_target_profile(a,1,&profile));
+    CHECK(world_hash(a) != world_hash(b));
+    CHECK(RW_OK == rw_world_set_target_profile(a,1,&(rw_target_profile){0}));
+    CHECK(RW_OK == rw_world_set_target_profile(b,1,&(rw_target_profile){0}));
+    CHECK(before == world_hash(a) && before == world_hash(b));
     float attack_timer=0;
     CHECK(RW_OK == rw_world_set_attack_timer(a,1,13));
     CHECK(before != world_hash(a));
@@ -185,6 +197,33 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_add(a,&first) && RW_OK == rw_world_add(a,&second));
     CHECK(RW_OK == rw_world_add(b,&second) && RW_OK == rw_world_add(b,&first));
     CHECK(world_hash(a) != world_hash(b)); /* 更新顺序属于模拟状态。 */
+
+    /* 先搜索再位移，帧末事件失败须同时回滚新入桶、两个计时和目标。 */
+    first.flags|=RW_UNIT_AUTO_TARGET;
+    first.motion.heading=180;
+    first.motion.throttle=1;
+    second.team=31;
+    CHECK(RW_OK == rw_world_set(a,&first));
+    CHECK(RW_OK == rw_world_set(a,&second));
+    profile=(rw_target_profile){.attack_range=30,.hostile_teams=UINT32_C(1)<<31,
+        .flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_SEARCH_ENABLED|RW_TARGET_RANGE_LIMITED|RW_TARGET_TEAM_MASK};
+    CHECK(RW_OK == rw_world_set_target_profile(a,1,&profile));
+    CHECK(RW_OK == rw_world_set_health(a,1,&(rw_health_state){.health=100,.max_health=100,.build_progress=1}));
+    CHECK(RW_OK == rw_world_enable_lifecycle(a,1,RW_DEATH_KEEP_WRECK,1));
+    events.energy=listener.energy_add=FLT_MAX;
+    CHECK(RW_OK == rw_world_set_events(a,1,&events,&listener));
+    CHECK(RW_OK == rw_world_emit_event(a,1,RW_EVENT_NEW_MESSAGE,2));
+    before=world_hash(a);
+    CHECK(RW_INVALID == rw_world_step(a,1));
+    CHECK(before == world_hash(a));
+    events.energy=0;
+    CHECK(RW_OK == rw_world_set_events(a,1,&events,&listener));
+    CHECK(RW_OK == rw_world_step(a,1));
+    rw_target_state selected;
+    CHECK(RW_OK == rw_world_get_targets(a,1,&selected,NULL,0) && selected.attack_target_id==2);
+    CHECK(RW_OK == rw_world_get_attack_timer(a,1,&attack_timer) && attack_timer==20);
+    CHECK(RW_OK == rw_world_step(a,1));
+    CHECK(RW_OK == rw_world_get_targets(a,1,&selected,NULL,0) && selected.attack_target_id==0);
     rw_world_destroy(a); rw_world_destroy(b);
 }
 

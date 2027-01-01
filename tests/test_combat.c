@@ -2108,6 +2108,106 @@ static int target_validity_step(void) {
     return 0;
 }
 
+static int target_profile_step(void) {
+    rw_world_config config={3,64,64,20,20,0,0};
+    rw_world *world=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&world));
+    const int32_t teams[]={0,4,2};
+    const float x[]={100,120,80};
+    for (uint32_t id=1;id<=3;++id) {
+        rw_unit_state unit=world_unit(id);
+        unit.team=teams[id-1];
+        unit.motion.x=x[id-1]; unit.motion.y=100;
+        if (id==1) unit.flags|=RW_UNIT_AUTO_TARGET;
+        CHECK(RW_OK == rw_world_add(world,&unit));
+    }
+    rw_target_profile attacker={.attack_classes=1,.hostile_teams=(1u<<2)|(1u<<4),
+        .flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_SEARCH_ENABLED|RW_TARGET_RANGE_LIMITED|RW_TARGET_TEAM_MASK,
+        .attack_range=100};
+    rw_target_profile target={.target_classes=1};
+    CHECK(sizeof(rw_target_profile) == rw_target_profile_size());
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_set_target_profile(world,2,&target));
+    CHECK(RW_OK == rw_world_set_target_profile(world,3,&target));
+    rw_target_profile observed={0};
+    CHECK(RW_OK == rw_world_get_target_profile(world,1,&observed) && !memcmp(&attacker,&observed,sizeof(attacker)));
+    CHECK(RW_OK == rw_world_step(world,0));
+    rw_target_state state={0};
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==3);
+    float timer=0;
+    CHECK(RW_OK == rw_world_get_target_timer(world,1,&timer) && timer==20);
+    CHECK(RW_OK == rw_world_get_attack_timer(world,1,&timer) && timer==20);
+
+    attacker.hostile_teams=1u<<4;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==2);
+
+    attacker.attack_range=10;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==0);
+
+    /* 搜索回调使用半径平方加一，缓存检查使用严格小于，边界目标只保留到下一帧。 */
+    attacker.attack_range=20;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==2);
+    CHECK(RW_OK == rw_world_step(world,1));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==0);
+    CHECK(RW_OK == rw_world_get_target_timer(world,1,&timer) && timer==19);
+
+    attacker.attack_range=10;
+    attacker.attack_mode=RW_ATTACK_GUARD_AREA;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_step(world,19));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==2);
+    attacker.attack_mode=RW_ATTACK_HOLD_FIRE;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==0);
+
+    /* 可还击目标在武器射程内优先，禁用该类型后回退到另一队。 */
+    attacker.attack_range=100;
+    attacker.attack_mode=RW_ATTACK_ONLY_IN_RANGE;
+    attacker.target_classes=2;
+    attacker.hostile_teams|=1u<<2;
+    target.attack_classes=2;
+    target.flags=RW_TARGET_ATTACK_ENABLED;
+    CHECK(RW_OK == rw_world_set_target_profile(world,1,&attacker));
+    CHECK(RW_OK == rw_world_set_target_profile(world,2,&target));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==2);
+    target.target_classes=4;
+    CHECK(RW_OK == rw_world_set_target_profile(world,2,&target));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==3);
+    target.flags=RW_TARGET_UNTARGETABLE;
+    target.target_classes=1;
+    CHECK(RW_OK == rw_world_set_target_profile(world,3,&target));
+    CHECK(RW_OK == rw_world_step(world,20));
+    CHECK(RW_OK == rw_world_get_targets(world,1,&state,NULL,0) && state.attack_target_id==0);
+
+    rw_target_profile invalid=attacker;
+    invalid.flags=UINT32_MAX;
+    CHECK(RW_INVALID == rw_world_set_target_profile(world,1,&invalid));
+    invalid=attacker;
+    invalid.attack_range=NAN;
+    CHECK(RW_INVALID == rw_world_set_target_profile(world,1,&invalid));
+    invalid.attack_range=-1;
+    CHECK(RW_INVALID == rw_world_set_target_profile(world,1,&invalid));
+    invalid=attacker;
+    invalid.attack_mode=UINT32_MAX;
+    CHECK(RW_INVALID == rw_world_set_target_profile(world,1,&invalid));
+    CHECK(RW_INVALID == rw_world_set_target_profile(world,1,NULL));
+    CHECK(RW_INVALID == rw_world_get_target_profile(world,1,NULL));
+    CHECK(RW_NOT_FOUND == rw_world_set_target_profile(world,4,&attacker));
+    CHECK(RW_NOT_FOUND == rw_world_get_target_profile(world,4,&observed));
+    CHECK(RW_OK == rw_world_get_target_profile(world,1,&observed) && !memcmp(&attacker,&observed,sizeof(attacker)));
+    rw_world_destroy(world);
+    return 0;
+}
+
 static int death_fall(void) {
     CHECK(24 == rw_death_fall_state_size());
     for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
@@ -2262,7 +2362,8 @@ int main(void) {
     CHECK(!damage() && !repair() && !turret_turn() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
-    CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !attachment_transport());
+    CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() &&
+          !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

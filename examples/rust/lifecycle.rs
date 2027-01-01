@@ -239,15 +239,17 @@ fn main() {
         assert_eq!(1, calls); assert_eq!(100., state.health.health);
         assert_eq!(0, rw_world_set_cargo_condition(world, 6, None, std::ptr::null_mut()));
 
-        let target_config = WorldConfig { capacity: 7, map_width: 64, map_height: 64,
+        let target_config = WorldConfig { capacity: 8, map_width: 64, map_height: 64,
             tile_width: 20, tile_height: 20, time_ms: 0, tick: 0 };
         let mut target_world = std::ptr::null_mut();
         assert_eq!(0, rw_world_create(&target_config, &mut target_world));
         let mut target_unit = UnitState { radius: 1., mass: 1., ..Default::default() };
         let target_health = HealthState { health: 100., max_health: 100., build_progress: 1., ..Default::default() };
-        for identity in 1..=7 {
+        for identity in 1..=8 {
             target_unit.id = identity;
-            target_unit.team = i32::from(identity == 4);
+            (target_unit.team, target_unit.motion.x) = match identity {
+                4 => (4, 80.), 8 => (2, 120.), _ => (0, 100.),
+            };
             target_unit.flags = MOBILE | ORDERABLE | COLLIDABLE | ACTIVE |
                 if matches!(identity, 3 | 5 | 7) { AUTO_TARGET } else { 0 };
             target_unit.motion.y_scale = 1.;
@@ -278,6 +280,29 @@ fn main() {
         assert_eq!(0, rw_world_get_targets(target_world, 7, &mut target, turret_refs.as_mut_ptr(), 1));
         assert_eq!(0, target.attack_target_id);
         assert_eq!(1, turret_refs[0]);
+
+        assert_eq!(size_of::<TargetProfile>(), rw_target_profile_size() as usize);
+        let mut profile = TargetProfile { target_classes: 1, ..Default::default() };
+        for id in [4, 8] {
+            assert_eq!(0, rw_world_set_target_profile(target_world, id, &profile));
+        }
+        profile.attack_classes = 1;
+        profile.flags = TARGET_ATTACK_ENABLED | TARGET_SEARCH_ENABLED | TARGET_RANGE_LIMITED;
+        profile.attack_range = 100.;
+        assert_eq!(0, rw_world_set_target_profile(target_world, 7, &profile));
+        assert_eq!(0, rw_world_step(target_world, 0.));
+        assert_eq!(0, rw_world_get_targets(target_world, 7, &mut target, turret_refs.as_mut_ptr(), 1));
+        assert_eq!(8, target.attack_target_id);
+        assert_eq!(0, rw_world_get_attack_timer(target_world, 7, &mut attack_timer));
+        assert_eq!(20., attack_timer);
+        profile = TargetProfile::default();
+        assert_eq!(0, rw_world_get_target_profile(target_world, 7, &mut profile));
+        assert_eq!(100., profile.attack_range);
+        profile.attack_range = 10.;
+        assert_eq!(0, rw_world_set_target_profile(target_world, 7, &profile));
+        assert_eq!(0, rw_world_step(target_world, 20.));
+        assert_eq!(0, rw_world_get_targets(target_world, 7, &mut target, turret_refs.as_mut_ptr(), 1));
+        assert_eq!(0, target.attack_target_id);
         rw_world_destroy(target_world);
         rw_world_destroy(world);
     }

@@ -73,7 +73,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTerrainState,getTerrainState;
     private final MethodHandle queueMove,clearMoves,getMove,formMoves,getFormation,commandMove,getQueuedMove;
     private final MethodHandle setHealth,getHealth,healthDamage,healthRepair;
-    private final MethodHandle setTargets,getTargets,setTurrets,getTurrets;
+    private final MethodHandle setTargets,getTargets,setTargetProfile,getTargetProfile,setTurrets,getTurrets;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
@@ -147,6 +147,8 @@ public final class RwWorld implements AutoCloseable {
             healthRepair=bind("rw_world_health_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT,ADDRESS));
             setTargets=bind("rw_world_set_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS));
             getTargets=bind("rw_world_get_targets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
+            setTargetProfile=bind("rw_world_set_target_profile",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getTargetProfile=bind("rw_world_get_target_profile",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setTurrets=bind("rw_world_set_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getTurrets=bind("rw_world_get_turrets",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
@@ -589,6 +591,26 @@ public final class RwWorld implements AutoCloseable {
         int count=Math.toIntExact(ids.byteSize()/4);
         if (count>0) RwCombat.sized(ids,MemoryLayout.sequenceLayout(count,JAVA_INT),true);
         check((int)getTargets.invokeExact(handle(),id,RwCombat.sized(state,RwCombat.TARGETS,true),ids,count));
+    }
+
+    /**
+     * 复制目标配置，单位的目标更新资格由 {@link #AUTO_TARGET} 控制。
+     * @param id 世界保留的单位 ID
+     * @param profile 满足 {@link RwCombat#TARGET_PROFILE} 的本机缓冲
+     * @throws Throwable 缓冲无效或原生调用失败时抛出
+     */
+    public void setTargetProfile(int id,MemorySegment profile) throws Throwable {
+        check((int)setTargetProfile.invokeExact(handle(),id,RwCombat.sized(profile,RwCombat.TARGET_PROFILE,false)));
+    }
+
+    /**
+     * 读取已提交的目标配置。
+     * @param id 世界保留的单位 ID
+     * @param profile 满足 {@link RwCombat#TARGET_PROFILE} 的可写本机缓冲
+     * @throws Throwable 缓冲无效或原生调用失败时抛出
+     */
+    public void getTargetProfile(int id,MemorySegment profile) throws Throwable {
+        check((int)getTargetProfile.invokeExact(handle(),id,RwCombat.sized(profile,RwCombat.TARGET_PROFILE,true)));
     }
     /** 装入世界持有的炮塔转向状态和局部挂点数组。 */
     public void setTurrets(int id,MemorySegment states) throws Throwable {

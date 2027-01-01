@@ -21,6 +21,7 @@ typedef struct rw_world_entry {
     rw_health_state health;
     float paid_build_progress;
     rw_target_state targets;
+    rw_target_profile target_profile;
     uint32_t *turret_targets;
     rw_turret_state *turrets;
     uint32_t turret_state_count;
@@ -89,7 +90,7 @@ typedef struct rw_path_frame {
     rw_tile_cost *old_layers[RW_MOVE_TYPE_COUNT];
     int32_t refresh_ticks[RW_MOVE_TYPE_COUNT], tick, time_ms;
     uint8_t clearance_changes[RW_MOVE_TYPE_COUNT], building_changes[RW_MOVE_TYPE_COUNT];
-    int routes_changed;
+    int routes_changed, search_index_ready;
 } rw_path_frame;
 
 struct rw_world {
@@ -628,6 +629,29 @@ int32_t rw_world_get_targets(const rw_world *w, uint32_t id, rw_target_state *st
     if (capacity < state->stored_turret_count) return RW_CAPACITY;
     if (state->stored_turret_count)
         memcpy(turret_target_ids,e->turret_targets,(size_t)state->stored_turret_count*sizeof(*turret_target_ids));
+    return RW_OK;
+}
+
+static int valid_target_profile(const rw_target_profile *profile) {
+    return profile && !(profile->flags & ~(uint32_t)(RW_TARGET_ATTACK_ENABLED | RW_TARGET_SEARCH_ENABLED |
+        RW_TARGET_RANGE_LIMITED | RW_TARGET_UNTARGETABLE | RW_TARGET_TEAM_MASK)) &&
+        rw_finite_game_value(profile->attack_range) && profile->attack_range >= 0.0f &&
+        profile->attack_mode <= RW_ATTACK_AGGRESSIVE;
+}
+
+int32_t rw_world_set_target_profile(rw_world *w, uint32_t id, const rw_target_profile *profile) {
+    if (!w || w->callback_depth || !valid_target_profile(profile)) return RW_INVALID;
+    int32_t slot = find_slot(w, id);
+    if (slot < 0) return RW_NOT_FOUND;
+    w->current.entries[slot].target_profile = *profile;
+    return RW_OK;
+}
+
+int32_t rw_world_get_target_profile(const rw_world *w, uint32_t id, rw_target_profile *profile) {
+    if (!w || !profile) return RW_INVALID;
+    int32_t slot = find_slot(w, id);
+    if (slot < 0) return RW_NOT_FOUND;
+    *profile = w->current.entries[slot].target_profile;
     return RW_OK;
 }
 
@@ -2912,6 +2936,119 @@ static int32_t collide_pending(rw_world *w, float delta, int32_t time_ms, int32_
     return RW_OK;
 }
 
+static float target_search_range(const rw_target_profile *profile) {
+    switch (profile->attack_mode) {
+        case RW_ATTACK_OUT_OF_RANGE: return profile->attack_range + 250.0f;
+        case RW_ATTACK_GUARD_AREA: return profile->attack_range + 150.0f;
+        case RW_ATTACK_AGGRESSIVE: return profile->attack_range + 180.0f;
+        default: return profile->attack_range;
+    }
+}
+
+static int attack_classes_match(const rw_target_profile *attacker, const rw_target_profile *target) {
+    return !(attacker->attack_classes | target->target_classes) ||
+        (attacker->attack_classes & target->target_classes);
+}
+
+static int target_is_eligible(const rw_world_entry *attacker, const rw_world_entry *target) {
+    const rw_target_profile *profile = &attacker->target_profile;
+    int32_t team=target->unit.team;
+    if (team==attacker->unit.team || (target->unit.flags & (RW_UNIT_DEAD | RW_UNIT_TRANSPORTED)) ||
+        (target->target_profile.flags & RW_TARGET_UNTARGETABLE)) return 0;
+    /* 旧宿主只提供 AUTO_TARGET 和缓存引用，未声明武器或类别。 */
+    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED))
+        return !profile->flags && !profile->attack_classes && !profile->target_classes &&
+            !profile->hostile_teams && !profile->attack_range && !profile->attack_mode;
+    if (team==-1 || attacker->unit.team==-1 || profile->attack_mode==RW_ATTACK_HOLD_FIRE ||
+        profile->attack_mode==RW_ATTACK_RETURN_FIRE) return 0;
+    if ((profile->flags & RW_TARGET_TEAM_MASK) &&
+        ((uint32_t)team>=32 || !(profile->hostile_teams & (UINT32_C(1)<<team)))) return 0;
+    return attack_classes_match(profile,&target->target_profile);
+}
+
+static void search_target(rw_world *world, rw_world_entry *attacker, float radius) {
+    rw_world_bank *bank=&world->pending;
+    /* 首次搜索前只补入尚未入桶的新单位。已有桶在帧末碰撞前统一刷新。 */
+    if (!world->frame->search_index_ready) {
+        for (uint32_t i=0; i<world->count; ++i) {
+            uint32_t slot=world->order[i];
+            if (bank->entries[slot].listed && bank->entries[slot].collision.cell_x<0)
+                update_cell(world,bank,slot);
+        }
+        world->frame->search_index_ready=1;
+    }
+    const rw_motion *origin=&attacker->unit.motion;
+    float left=origin->x-radius, right=origin->x+radius, top=origin->y-radius, bottom=origin->y+radius;
+    int32_t x0=grid_axis(left,world->grid_x_scale), x1=grid_axis(right,world->grid_x_scale);
+    int32_t y0=grid_axis(top,world->grid_y_scale), y1=grid_axis(bottom,world->grid_y_scale);
+    float range=attacker->target_profile.attack_range;
+    float limit=radius*radius+1.0f, best_distance=limit;
+    const rw_world_entry *best=NULL;
+    int best_priority=0;
+    for (int32_t x=x0; x<=x1; ++x) for (int32_t y=y0; y<=y1; ++y) {
+        uint32_t cell=(uint32_t)x*RW_GRID_SIDE+(uint32_t)y;
+        for (int32_t slot=bank->heads[cell]; slot>=0; slot=bank->entries[slot].next) {
+            const rw_world_entry *target=&bank->entries[slot];
+            const rw_motion *pos=&target->unit.motion;
+            if (pos->x<left || pos->x>right || pos->y<top || pos->y>bottom ||
+                !target_is_eligible(attacker,target)) continue;
+            float distance=rw_distance_sq(origin->x,origin->y,pos->x,pos->y);
+            if (distance>=limit) continue;
+            /* 合并原版两轮搜索。可反击且在武器射程内者优先，等距按队号、桶和入桶顺序。 */
+            int priority=distance<range*range && (target->unit.flags & RW_UNIT_ORDERABLE) &&
+                (target->target_profile.flags & RW_TARGET_ATTACK_ENABLED) &&
+                attack_classes_match(&target->target_profile,&attacker->target_profile);
+            if (priority<best_priority) continue;
+            if (priority==best_priority && (distance>best_distance ||
+                (distance==best_distance && best && target->unit.team>=best->unit.team))) continue;
+            best=target;
+            best_priority=priority;
+            best_distance=distance;
+        }
+    }
+    if (best) attacker->targets.attack_target_id=best->unit.id;
+}
+
+static void step_targets(rw_world *world, rw_world_entry *entry, float delta) {
+    const rw_target_profile *profile=&entry->target_profile;
+    const rw_motion *pos=&entry->unit.motion;
+    float radius=target_search_range(profile);
+    int out_of_range=0;
+    uint32_t target_id=entry->targets.attack_target_id;
+    if (target_id) {
+        int32_t parent_slot=find_slot(world,entry->attachment.parent_id);
+        const rw_world_entry *parent=parent_slot<0 ? NULL : &world->pending.entries[parent_slot];
+        /* 继承父单位相同目标时，跳过失效清理与超距重选。 */
+        int inherited=parent && parent->attachment_targets && entry->attachment.slot>=0 &&
+            (uint32_t)entry->attachment.slot<parent->attachment.slot_count &&
+            (parent->attachment_targets[entry->attachment.slot]&RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY) &&
+            parent->targets.attack_target_id==target_id;
+        int32_t slot=find_slot(world,target_id);
+        const rw_world_entry *target=slot<0 ? NULL : &world->pending.entries[slot];
+        if (!inherited) {
+            if (!target || !target_is_eligible(entry,target)) entry->targets.attack_target_id=0;
+            else {
+                float distance=rw_distance_sq(pos->x,pos->y,target->unit.motion.x,target->unit.motion.y);
+                if ((profile->flags & RW_TARGET_RANGE_LIMITED) && distance>=radius*radius)
+                    entry->targets.attack_target_id=0;
+                out_of_range=distance>=profile->attack_range*profile->attack_range;
+            }
+        }
+    }
+    entry->target_timer=rw_approach_zero(entry->target_timer,delta);
+    entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
+    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED)) return;
+    float interval=20.0f+fmodf(pos->x,5.0f)+fmodf(pos->y,5.0f);
+    if ((!entry->targets.attack_target_id || out_of_range) && entry->target_timer==0.0f &&
+        (profile->flags & RW_TARGET_SEARCH_ENABLED)) {
+        entry->target_timer=interval;
+        search_target(world,entry,radius);
+        if (entry->targets.attack_target_id) entry->attack_timer=0.0f;
+    }
+    /* 搜索命中会在同一帧进入炮塔目标分配周期。 */
+    if (entry->targets.attack_target_id && entry->attack_timer==0.0f) entry->attack_timer=interval;
+}
+
 int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick) {
     if (!world || world->callback_depth || !rw_finite_game_value(delta) || delta < 0.0f) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
@@ -3282,6 +3419,8 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             if (!entry->exclusion.remaining) entry->exclusion.carrier_id=0;
         }
         int moving = entry->order_control && update_order(world,entry,delta);
+        /* 目标阶段在本单位位移前执行，后序单位仍保留上一帧的位置。 */
+        if (u->flags & RW_UNIT_AUTO_TARGET) step_targets(world,entry,delta);
         if (entry->incoming && entry->incoming->job->timing.readable) {
             /* 交付覆盖本帧早先的直达路线时同样回收。 */
             drop_route(world,slot,entry->route);
@@ -3323,27 +3462,6 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         if (u->flags & RW_UNIT_REFRESH_POSITION) {
             u->flags &= ~(uint32_t)RW_UNIT_REFRESH_POSITION;
             u->motion.moved = 1;
-        }
-        /* 两项原版目标阶段计时共用已解析资格，搜索与实际攻击仍由后续切片接入。 */
-        if (u->flags & RW_UNIT_AUTO_TARGET) {
-            uint32_t target_id=entry->targets.attack_target_id;
-            if (target_id) {
-                int32_t target_slot=find_slot(world,target_id);
-                const rw_world_entry *target=target_slot<0 ? NULL : &world->pending.entries[target_slot];
-                int32_t parent_slot=entry->attachment.parent_id ?
-                    find_slot(world,entry->attachment.parent_id) : -1;
-                const rw_world_entry *parent=parent_slot<0 ? NULL : &world->pending.entries[parent_slot];
-                /* 原版挂载子单位可保留与父单位相同的缓存目标，即使该目标通常无效。 */
-                int inherited_parent_target=parent && parent->attachment_targets &&
-                    entry->attachment.slot>=0 && (uint32_t)entry->attachment.slot<parent->attachment.slot_count &&
-                    (parent->attachment_targets[entry->attachment.slot]&RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY) &&
-                    parent->targets.attack_target_id==target_id;
-                if (!inherited_parent_target && (!target || target->unit.team==u->team ||
-                    (target->unit.flags&RW_UNIT_DEAD) || (target->unit.flags&RW_UNIT_TRANSPORTED)))
-                    entry->targets.attack_target_id=0;
-            }
-            entry->target_timer=rw_approach_zero(entry->target_timer,delta);
-            entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
         }
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
@@ -3559,6 +3677,12 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash, entry->targets.stored_turret_count);
     for (uint32_t i = 0; i < entry->targets.stored_turret_count; ++i)
         state_hash_u32(hash, entry->turret_targets[i]);
+    state_hash_u32(hash, entry->target_profile.attack_classes);
+    state_hash_u32(hash, entry->target_profile.target_classes);
+    state_hash_u32(hash, entry->target_profile.hostile_teams);
+    state_hash_u32(hash, entry->target_profile.flags);
+    state_hash_float(hash, entry->target_profile.attack_range);
+    state_hash_u32(hash, entry->target_profile.attack_mode);
     state_hash_u32(hash, entry->turret_state_count);
     for (uint32_t i = 0; i < entry->turret_state_count; ++i) {
         const rw_turret_motion *motion=&entry->turrets[i].motion;

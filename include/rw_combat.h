@@ -29,6 +29,33 @@ typedef struct rw_target_state {
     uint32_t attack_target_id, turret_count, stored_turret_count;
 } rw_target_state;
 
+/** 宿主映射单位类别和敌对关系。类别按位相交，双方均为零时通配。
+ * hostile_teams 的位号为队伍 ID 0..31，仅在 RW_TARGET_TEAM_MASK 下生效。
+ * attack_range 是基础武器射程，搜索范围另计攻击模式加成。 */
+typedef struct rw_target_profile {
+    uint32_t attack_classes, target_classes, hostile_teams, flags;
+    float attack_range;
+    uint32_t attack_mode;
+} rw_target_profile;
+
+enum rw_target_profile_flags {
+    RW_TARGET_ATTACK_ENABLED = 1u,
+    RW_TARGET_SEARCH_ENABLED = 2u,
+    RW_TARGET_RANGE_LIMITED = 4u,
+    RW_TARGET_UNTARGETABLE = 8u,
+    RW_TARGET_TEAM_MASK = 16u
+};
+
+/** 普通单位攻击模式。零值与原版默认 onlyInRange 对应。 */
+enum rw_attack_mode {
+    RW_ATTACK_ONLY_IN_RANGE = 0,
+    RW_ATTACK_OUT_OF_RANGE = 1,
+    RW_ATTACK_RETURN_FIRE = 2,
+    RW_ATTACK_HOLD_FIRE = 3,
+    RW_ATTACK_GUARD_AREA = 4,
+    RW_ATTACK_AGGRESSIVE = 5
+};
+
 /* 炮塔角度直接累加；加速度非正时选择原版恒速转向。 */
 typedef struct rw_turret_motion {
     float angle, angular_velocity, turn_speed, turn_acceleration, turn_deceleration;
@@ -44,6 +71,7 @@ RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
 RW_API uint32_t rw_target_state_size(void);
+RW_API uint32_t rw_target_profile_size(void);
 RW_API uint32_t rw_turret_motion_size(void);
 RW_API uint32_t rw_turret_state_size(void);
 
@@ -77,6 +105,10 @@ RW_API int32_t rw_world_set_targets(rw_world *world, uint32_t id, const rw_targe
 /* 容量不足只写出 state，返回 RW_CAPACITY；成功时复制全部已存储槽位。 */
 RW_API int32_t rw_world_get_targets(const rw_world *world, uint32_t id, rw_target_state *state,
                                     uint32_t *turret_target_ids, uint32_t capacity);
+/** 复制目标配置。全零配置恢复基础缓存校验和计时，单位阶段由 RW_UNIT_AUTO_TARGET 门控。 */
+RW_API int32_t rw_world_set_target_profile(rw_world *world, uint32_t id, const rw_target_profile *profile);
+/** 读取保留对象的目标配置。失败时保留调用方缓冲。 */
+RW_API int32_t rw_world_get_target_profile(const rw_world *world, uint32_t id, rw_target_profile *profile);
 /* 原版目标阶段的索敌与攻击计时由世界持有，初始为零；世界帧只按已解析资格推进计时。 */
 RW_API int32_t rw_world_set_target_timer(rw_world *world, uint32_t id, float timer);
 RW_API int32_t rw_world_get_target_timer(const rw_world *world, uint32_t id, float *timer);
