@@ -105,6 +105,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("state_hash_version", 6, "状态哈希版本"),
                  ("state_hash_version", 7, "状态哈希版本"),
                  ("state_hash_version", 8, "状态哈希版本"),
+                 ("state_hash_version", 9, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
@@ -183,7 +184,7 @@ class ReplayWorldTest(unittest.TestCase):
         transfer = cargo_transfer_cases(115, 1)
         lines = build_cases(115, 2) + event_cases(115, 1) + transfer + cargo_load_cases(115, 2)
         lines += cargo_team_cases(115, 2) + target_auto_search_cases(115, 16) + turret_step_cases(115, 12)
-        lines += weapon_step_cases(115, 16) + transfer
+        lines += weapon_step_cases(115, 16) + weapon_step_cases(115, 16, flight=True) + transfer
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"
@@ -208,9 +209,27 @@ class ReplayWorldTest(unittest.TestCase):
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
         index = lines.index("attachmentKeepTeam 1 3 0 1 0")
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
-        for command in ("turretRuntime", "randomSeed", "combatStats", "weapons"):
+        for command in ("turretRuntime", "randomSeed", "combatStats", "weapons", "ammo"):
             index = next(i for i, line in enumerate(lines) if line.startswith(command + " "))
             self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
+
+    def test_lifecycle_timestamp_preserves_firing_tick(self):
+        import ctypes as C
+        from compare_lifecycle import load, load_terrain, run_commands, weapon_step_cases
+        library = self._library()
+        lib = load(library)
+        lines = weapon_step_cases(115, 1, flight=True)
+        # 在首枚导弹发射后执行指定毫秒的命令。时钟改变，散布所用的 tick 只能由 step 推进。
+        lines = lines[:lines.index("dump") + 1] + ["step 3f800000", "damage 2 1 3f800000 777", "check 2 778"]
+        clocks = []
+
+        def capture(world, line, substep):
+            ms, tick = C.c_int32(), C.c_int32()
+            self.assertEqual(0, lib.rw_world_clock(world, C.byref(ms), C.byref(tick)))
+            clocks.append((ms.value, tick.value))
+
+        run_commands(lib, load_terrain(library), lines, on_state=capture)
+        self.assertEqual([(777, clocks[-3][1]), (778, clocks[-3][1])], clocks[-2:])
 
     def test_lifecycle_hash_reports_transient_paid_change_without_dump(self):
         from compare_lifecycle import build_cases
@@ -256,6 +275,7 @@ class ReplayWorldTest(unittest.TestCase):
                             "teamState 1", "turretRuntime 1 1 0", "turretRuntime 4294967297 0",
                             "randomSeed 100000000", "combatStats 1 0 0 0", "combatStats 4294967297 0 0 0 0",
                             "weapons 1 1 0", "weapons 4294967297 0", "weapons 1 -1",
+                            "ammo 1 1 0", "ammo 4294967297 0", "ammo 1 -1",
                             "targetProfile 1 0 0", "targetProfile 4294967297 0 0 0 0 0 0",
                             "targetProfile 1 100000000 0 0 0 0 0", "attachmentKeepTeam 1 2 1", "attachmentKeepTeam 1 1 4294967297",
                             "transportRules 1 1 1 0 0 1 1 a", "transportRules 1 1 1 0 0 -1 1",

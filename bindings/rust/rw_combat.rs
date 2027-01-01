@@ -103,6 +103,30 @@ pub struct ProjectileState {
     pub speed: f32, pub lifetime: f32, pub age: f32, pub damage: f32,
 }
 
+/// 弹体独立持有的变速、升降与重选状态。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct ProjectileFlight {
+    pub target_speed: f32, pub acceleration: f32, pub move_height: f32, pub peak_height: f32,
+    pub vertical_speed: f32, pub retarget_radius: f32, pub retarget_lead: f32, pub flags: u32,
+}
+
+pub const FLIGHT_BALLISTIC: u32 = 1;
+pub const FLIGHT_RETARGET: u32 = 2;
+pub const FLIGHT_AT_PEAK: u32 = 4;
+
+/// 按目标类别选取的可选弹种。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct WeaponAmmo {
+    pub target_classes: u32, pub flags: u32, pub speed: f32, pub lifetime: f32, pub damage: f32,
+    pub flight: ProjectileFlight,
+}
+
+pub const AMMO_ENABLED: u32 = 1;
+pub const AMMO_FROM_CENTER: u32 = 2;
+pub const AMMO_NO_AIM_OFFSET: u32 = 4;
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
@@ -116,6 +140,8 @@ unsafe extern "C" {
     pub fn rw_weapon_state_size() -> u32;
     pub fn rw_combat_stats_size() -> u32;
     pub fn rw_projectile_state_size() -> u32;
+    pub fn rw_projectile_flight_size() -> u32;
+    pub fn rw_weapon_ammo_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
                           remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
@@ -154,4 +180,8 @@ unsafe extern "C" {
     pub fn rw_world_get_combat_stats(world: *const c_void, id: u32, stats: *mut CombatStats) -> c_int;
     pub fn rw_world_projectile_count(world: *const c_void) -> u32;
     pub fn rw_world_projectile_at(world: *const c_void, ordinal: u32, shot: *mut ProjectileState) -> c_int;
+    pub fn rw_world_projectile_flight_at(world: *const c_void, ordinal: u32, flight: *mut ProjectileFlight) -> c_int;
+    pub fn rw_world_set_ammo(world: *mut c_void, id: u32, ammo: *const WeaponAmmo, count: u32) -> c_int;
+    pub fn rw_world_get_ammo(world: *const c_void, id: u32, ammo: *mut WeaponAmmo,
+                             capacity: u32, count: *mut u32) -> c_int;
 }

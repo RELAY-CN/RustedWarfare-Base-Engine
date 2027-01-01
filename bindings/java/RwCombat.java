@@ -32,6 +32,14 @@ public final class RwCombat implements AutoCloseable {
     /** 发射者、目标、炮塔索引，后接位置、高度、方向、偏移、速度、寿命、弹龄与伤害。 */
     public static final MemoryLayout PROJECTILE_STATE = MemoryLayout.structLayout(
         JAVA_INT, JAVA_INT, JAVA_INT, MemoryLayout.sequenceLayout(10,JAVA_FLOAT));
+    /** 目标速度、加速度、起飞阈值、顶点高度、升降速度、重选半径、前探距离、飞行标志。 */
+    public static final MemoryLayout PROJECTILE_FLIGHT = MemoryLayout.structLayout(
+        MemoryLayout.sequenceLayout(7,JAVA_FLOAT), JAVA_INT);
+    public static final int FLIGHT_BALLISTIC=1, FLIGHT_RETARGET=2, FLIGHT_AT_PEAK=4;
+    /** 类别掩码、弹种标志、初速、寿命、伤害与飞行参数。 */
+    public static final MemoryLayout WEAPON_AMMO = MemoryLayout.structLayout(
+        JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, PROJECTILE_FLIGHT);
+    public static final int AMMO_ENABLED=1, AMMO_FROM_CENTER=2, AMMO_NO_AIM_OFFSET=4;
     private final Arena arena = Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle damage, repair, turretTurn;
@@ -43,9 +51,10 @@ public final class RwCombat implements AutoCloseable {
     static void verifyLayout(SymbolLookup library) throws Throwable {
         String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size", "rw_target_profile_size",
             "rw_turret_motion_size", "rw_turret_state_size", "rw_turret_runtime_size",
-            "rw_weapon_state_size", "rw_combat_stats_size", "rw_projectile_state_size"};
+            "rw_weapon_state_size", "rw_combat_stats_size", "rw_projectile_state_size",
+            "rw_projectile_flight_size", "rw_weapon_ammo_size"};
         MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TARGET_PROFILE, TURRET_MOTION, TURRET_STATE,
-            TURRET_RUNTIME, WEAPON_STATE, COMBAT_STATS, PROJECTILE_STATE};
+            TURRET_RUNTIME, WEAPON_STATE, COMBAT_STATS, PROJECTILE_STATE, PROJECTILE_FLIGHT, WEAPON_AMMO};
         for (int i=0; i<names.length; ++i) {
             var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");

@@ -123,6 +123,16 @@
 4. 弹体在发射帧推进一次。命中使用移动前的水平距离平方，步长严格超过目标距离时收步并将判定距离置零。默认半径 6，建筑取 `max(6, radius * 0.8)`，护盾大于 `10 + damage` 时改取 `radius * 1.1`。更新后的高度差绝对值须小于 3。到期帧先判断命中。
 5. 命中死亡目标只移除弹体。负伤害分派为修复，普通非负伤害复用世界受击、死亡清理和建筑占位刷新。来源累计标称伤害，击杀时递增计数并派发 `RW_EVENT_KILLED_UNIT`（9），事件源为被击杀的单位。启用生命周期的存活对象在基础更新中按最大生命值和 `health_delta_age` 衰减 `health_delta`。
 
+## 按目标类别切换弹种
+
+`rw_world_set_ammo` 为每个已装武器槽复制一份 52 字节 `rw_weapon_ammo`。`RW_AMMO_ENABLED` 开启该槽弹种，`target_classes` 为零时适用全部目标，否则需与该槽目标的类别掩码相交。匹配后使用弹种的 `speed`、`lifetime`、`damage` 和 `flight`。`RW_AMMO_FROM_CENTER` 选择单位中心作为发射点，`RW_AMMO_NO_AIM_OFFSET` 使弹体直接追踪目标中心。其他情况沿用武器的炮口和当前瞄准偏移。`rw_world_get_ammo` 按容量返回配置。传入零槽或卸除武器可清空弹种。
+
+`rw_world_projectile_flight_at` 使用与 `rw_world_projectile_at` 相同的序号。返回的 `rw_projectile_flight` 为 32 字节，普通直射弹返回零值。发射时复制飞行参数，之后的配置变更只影响新弹。
+
+- `target_speed` 为正时，每次水平推进后以 `acceleration * delta` 向目标速度靠近。`RW_FLIGHT_BALLISTIC` 启用抛射，升降速度 `vertical_speed` 为负时使用当前弹速，此时原地爬升也可加速。
+- 帧首高度严格超过 `move_height` 或已到顶点才允许水平移动。升至 `peak_height` 后引擎设置 `RW_FLIGHT_AT_PEAK`，该位只可读取。后续水平判定距离小于 20 时才向目标高度靠近。抛射命中读取本次升降前的高度差。
+- `RW_FLIGHT_RETARGET` 在目标死亡后从当前航向前探 `retarget_lead`，反向遍历空间查询结果，在 `retarget_radius` 严格内圈按发射者的目标资格重选。同距保留先遇到者。发射者当前主目标可覆盖已有候选，后面更近的候选仍可取代它。没有合格候选时保留旧引用，下帧仍可重选。
+
 ## 世界基础生命周期
 
 先为活列表中的单位装入生命值，再调用 `rw_world_enable_lifecycle(world,id,policy,team_registered)`。`RW_DEATH_KEEP_WRECK` 决定是否保留在全对象列表，`RW_DEATH_CLEAR_COLLIDABLE` 清除碰撞标志，`RW_DEATH_BUILDING` 选择基础建筑死亡与地图通知，`RW_DEATH_IGNORE_HEALTH` 抑制生命耗尽触发的死亡；载具清舱的三个策略位见下节。宿主需要从单位定义提供这些能力，它们不代表任意具体类型的完整死亡回调。初始队伍登记值必须为 0 或 1。

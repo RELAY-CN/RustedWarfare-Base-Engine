@@ -12,6 +12,7 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
                           INHERIT_TARGET_IF_EMPTY)
 from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TurretState, TurretMotion,
                        TurretRuntime, WeaponState, CombatStats, ProjectileState, WEAPON_ENABLED, WEAPON_ALTERNATE,
+                       WeaponAmmo, ProjectileFlight, AMMO_ENABLED, FLIGHT_BALLISTIC, FLIGHT_AT_PEAK,
                        TARGET_ATTACK_ENABLED,
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
 from rw_world import WorldConfig, UnitFlags as F, UnitState
@@ -295,6 +296,17 @@ try:
         assert lib.rw_world_get_health(target_world, 8, C.byref(target_health)) == 0 and target_health.health == 75
         assert lib.rw_world_get_combat_stats(target_world, 7, C.byref(stats)) == 0
         assert (stats.random_counter, stats.damage_dealt) == (7, 25)
+        ammo = WeaponAmmo(1, AMMO_ENABLED, 3, 60, 15, ProjectileFlight(10, 1, 0, 4, 2, flags=FLIGHT_BALLISTIC))
+        assert lib.rw_world_set_weapons(target_world, 7, C.byref(weapon), 1) == 0
+        assert lib.rw_world_set_ammo(target_world, 7, C.byref(ammo), 1) == 0
+        assert lib.rw_world_get_ammo(target_world, 7, C.byref(ammo), 1, C.byref(count)) == 0 and count.value == 1
+        assert lib.rw_world_step(target_world, 1) == 0
+        assert lib.rw_world_set_weapons(target_world, 7, None, 0) == 0
+        assert lib.rw_world_step(target_world, 1) == 0
+        flight = ProjectileFlight()
+        assert lib.rw_world_projectile_flight_at(target_world, 0, C.byref(flight)) == 0 and flight.flags & FLIGHT_AT_PEAK
+        assert lib.rw_world_projectile_at(target_world, 0, C.byref(shot)) == 0
+        assert (shot.speed, shot.height, shot.damage) == (4, 4, 15)
         profile = TargetProfile()
         assert lib.rw_world_get_target_profile(target_world, 7, C.byref(profile)) == 0 and profile.attack_range == 100
         profile.attack_range = 10

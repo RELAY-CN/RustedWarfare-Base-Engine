@@ -358,6 +358,29 @@ public final class Lifecycle {
                     targetWorld.getCombatStats(7,stats);
                     if (targetWorld.projectileCount()!=0 || targetHealth.get(JAVA_FLOAT,0)!=75 ||
                         RwWorld.word(stats,0)!=7 || stats.get(JAVA_FLOAT,4)!=25) throw new AssertionError("Damage mismatch");
+                    var ammo=arena.allocate(RwCombat.WEAPON_AMMO);
+                    RwWorld.putInt(ammo,0,1);
+                    RwWorld.putInt(ammo,1,RwCombat.AMMO_ENABLED);
+                    RwWorld.putFloat(ammo,2,3);
+                    RwWorld.putFloat(ammo,3,60);
+                    RwWorld.putFloat(ammo,4,15);
+                    RwWorld.putFloat(ammo,5,10);
+                    RwWorld.putFloat(ammo,6,1);
+                    RwWorld.putFloat(ammo,8,4);
+                    RwWorld.putFloat(ammo,9,2);
+                    RwWorld.putInt(ammo,12,RwCombat.FLIGHT_BALLISTIC);
+                    targetWorld.setWeapons(7,weapon);
+                    targetWorld.setAmmo(7,ammo.asReadOnly());
+                    targetWorld.getAmmo(7,ammo,turretCount);
+                    if (RwWorld.word(turretCount,0)!=1) throw new AssertionError("Ammo count mismatch");
+                    targetWorld.step(1);
+                    targetWorld.setWeapons(7,MemorySegment.NULL);
+                    targetWorld.step(1);
+                    var flight=arena.allocate(RwCombat.PROJECTILE_FLIGHT);
+                    targetWorld.projectileFlightAt(0,flight);
+                    targetWorld.projectileAt(0,shot);
+                    if ((RwWorld.word(flight,7)&RwCombat.FLIGHT_AT_PEAK)==0 || shot.get(JAVA_FLOAT,36)!=4 ||
+                        shot.get(JAVA_FLOAT,20)!=4 || shot.get(JAVA_FLOAT,48)!=15) throw new AssertionError("Flight mismatch");
                     profile.fill((byte)0);
                     targetWorld.getTargetProfile(7,profile);
                     if (profile.get(JAVA_FLOAT,16)!=100) throw new AssertionError("Target profile round trip failed");

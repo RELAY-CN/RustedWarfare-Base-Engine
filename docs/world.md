@@ -27,7 +27,9 @@
 
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 9，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 10，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 10 在武器开关后写弹种配置开关，启用时每个武器槽后写入该槽的 `rw_weapon_ammo`。每颗在途弹体的 `rw_projectile_state` 后写 `rw_projectile_flight`。生命周期命令 `ammo` 接收十进制单位 ID、槽数及每槽 13 个十六进制原始字。指定毫秒的生命周期命令保留当前 tick，使中途换目标后的散布继续使用当前对局计数。
 
 版本 9 在每个单位状态之后写入 64 位创建序号与四字战斗统计。炮塔调度开关后写武器开关，每个已启用的武器槽紧跟该槽的炮塔运行态。世界末尾依次写对局种子、最后分配的 64 位创建序号、弹体数量及按发射顺序排列的创建序号和弹体字段。离线生命周期命令 `randomSeed` 接收一个十六进制字，`combatStats` 接收十进制单位 ID 和四个十六进制字，`weapons` 接收十进制单位 ID、槽数及每槽十个十六进制字。字段按 `rw_combat.h` 声明顺序传入。
 

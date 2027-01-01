@@ -111,6 +111,33 @@ typedef struct rw_projectile_state {
     float x, y, height, heading, aim_x, aim_y, speed, lifetime, age, damage;
 } rw_projectile_state;
 
+/** 发射时复制到弹体的变速与弹道参数。vertical_speed 为负时升降使用实时弹速。
+ * 到达顶点后由引擎设置 RW_FLIGHT_AT_PEAK。 */
+typedef struct rw_projectile_flight {
+    float target_speed, acceleration, move_height, peak_height, vertical_speed;
+    float retarget_radius, retarget_lead;
+    uint32_t flags;
+} rw_projectile_flight;
+
+enum rw_flight_flags {
+    RW_FLIGHT_BALLISTIC = 1u,
+    RW_FLIGHT_RETARGET = 2u,
+    RW_FLIGHT_AT_PEAK = 4u
+};
+
+/** 逐槽可选弹种。启用且 target_classes 为零或与目标类别相交时，使用此弹种的弹速、寿命和伤害。 */
+typedef struct rw_weapon_ammo {
+    uint32_t target_classes, flags;
+    float speed, lifetime, damage;
+    rw_projectile_flight flight;
+} rw_weapon_ammo;
+
+enum rw_ammo_flags {
+    RW_AMMO_ENABLED = 1u,
+    RW_AMMO_FROM_CENTER = 2u,
+    RW_AMMO_NO_AIM_OFFSET = 4u
+};
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
@@ -122,6 +149,8 @@ RW_API uint32_t rw_turret_runtime_size(void);
 RW_API uint32_t rw_weapon_state_size(void);
 RW_API uint32_t rw_combat_stats_size(void);
 RW_API uint32_t rw_projectile_state_size(void);
+RW_API uint32_t rw_projectile_flight_size(void);
+RW_API uint32_t rw_weapon_ammo_size(void);
 
 /* 执行一次炮塔转向并返回更新后的剩余角差，不推进锁定、装填或目标资格。
  * turn_speed、delta 非负；减速度可有符号。错误时状态和输出保持原状。 */
@@ -190,6 +219,13 @@ RW_API int32_t rw_world_get_combat_stats(const rw_world *world, uint32_t id, rw_
 /** 投射物独立于单位枚举，ordinal 为从零开始的已提交帧内序号。 */
 RW_API uint32_t rw_world_projectile_count(const rw_world *world);
 RW_API int32_t rw_world_projectile_at(const rw_world *world, uint32_t ordinal, rw_projectile_state *projectile);
+/** 逐槽装入弹种，数量与已装武器一致。零数量清空，卸除武器也会清空弹种。 */
+RW_API int32_t rw_world_set_ammo(rw_world *world, uint32_t id, const rw_weapon_ammo *ammo, uint32_t count);
+/** 容量不足只写所需数量，返回 RW_CAPACITY。 */
+RW_API int32_t rw_world_get_ammo(const rw_world *world, uint32_t id, rw_weapon_ammo *ammo,
+                                 uint32_t capacity, uint32_t *count);
+/** 与 rw_world_projectile_at 共用已提交帧的弹体序号。普通直射弹返回零值。 */
+RW_API int32_t rw_world_projectile_flight_at(const rw_world *world, uint32_t ordinal, rw_projectile_flight *flight);
 
 #ifdef __cplusplus
 }

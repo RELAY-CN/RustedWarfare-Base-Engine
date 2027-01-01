@@ -2408,6 +2408,72 @@ static int projectile_references(void) {
     return 0;
 }
 
+static int missile_flight(void) {
+    CHECK(sizeof(rw_projectile_flight)==rw_projectile_flight_size());
+    CHECK(sizeof(rw_weapon_ammo)==rw_weapon_ammo_size());
+    rw_world *w=NULL;
+    rw_world_config config={4,64,64,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&config,&w));
+    for (uint32_t id=1;id<=4;++id) {
+        rw_unit_state unit=world_unit(id);
+        unit.team=id==1 ? 0 : 1;
+        unit.motion.x=id==1 ? 100.0f : id==2 ? 180.0f : 170.0f;
+        if (id==1) unit.flags|=RW_UNIT_AUTO_TARGET;
+        if (id==2) unit.flags|=RW_UNIT_AIRBORNE;
+        CHECK(RW_OK==rw_world_add(w,&unit));
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK==rw_world_set_health(w,id,&health));
+        CHECK(RW_OK==rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+        rw_target_profile profile={.target_classes=id==2 ? 2u:1u};
+        if (id==1) {
+            profile.flags=RW_TARGET_ATTACK_ENABLED;
+            profile.attack_range=160;
+            profile.attack_classes=3;
+        }
+        CHECK(RW_OK==rw_world_set_target_profile(w,id,&profile));
+    }
+    CHECK(RW_OK==rw_world_set_height(w,2,16));
+    CHECK(RW_OK==rw_world_set_targets(w,1,&(rw_target_state){2,1,1},(uint32_t[]){2}));
+    rw_turret_state turret={.motion={.turn_speed=5}};
+    rw_turret_runtime runtime={.linked_turret=-1,.aim_tolerance=5,.reload_delay=70,.aim_x=1};
+    rw_weapon_state weapon={.barrel_length=21,.projectile_speed=4,.projectile_lifetime=60,.damage=30,.flags=RW_WEAPON_ENABLED};
+    rw_weapon_ammo missile={.target_classes=2,.flags=RW_AMMO_ENABLED|RW_AMMO_FROM_CENTER|RW_AMMO_NO_AIM_OFFSET,
+        .speed=.5f,.lifetime=190,.damage=50,.flight={5,.1f,10,15,2,120,15,RW_FLIGHT_BALLISTIC|RW_FLIGHT_RETARGET}};
+    CHECK(RW_INVALID==rw_world_set_ammo(w,1,&missile,1));
+    CHECK(RW_OK==rw_world_set_turrets(w,1,&turret,1));
+    CHECK(RW_OK==rw_world_set_turret_runtime(w,1,&runtime,1));
+    CHECK(RW_OK==rw_world_set_weapons(w,1,&weapon,1));
+    CHECK(RW_OK==rw_world_set_ammo(w,1,&missile,1));
+    missile.flight.flags|=RW_FLIGHT_AT_PEAK;
+    CHECK(RW_INVALID==rw_world_set_ammo(w,1,&missile,1));
+    uint32_t count=0;
+    CHECK(RW_CAPACITY==rw_world_get_ammo(w,1,NULL,0,&count) && count==1);
+    CHECK(RW_OK==rw_world_get_ammo(w,1,&missile,1,&count) && !(missile.flight.flags&RW_FLIGHT_AT_PEAK));
+    CHECK(RW_OK==rw_world_step(w,5));
+    rw_projectile_state shot;
+    rw_projectile_flight flight;
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot));
+    CHECK(shot.x==100 && shot.aim_x==0 && shot.height==10 && shot.speed==.5f && shot.lifetime==185);
+    CHECK(RW_OK==rw_world_step(w,1));
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot));
+    CHECK(shot.height==12 && shot.x==100 && shot.speed==.5f);
+    CHECK(RW_OK==rw_world_set_weapons(w,1,NULL,0));
+    CHECK(RW_OK==rw_world_get_ammo(w,1,NULL,0,&count) && count==0);
+    CHECK(RW_OK==rw_world_kill(w,2));
+    CHECK(RW_OK==rw_world_step(w,2));
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot) && shot.target_id==4 && shot.x>100 && shot.height==15);
+    CHECK(shot.speed==.7f && shot.damage==50);
+    CHECK(RW_OK==rw_world_projectile_flight_at(w,0,&flight) && (flight.flags&RW_FLIGHT_AT_PEAK));
+    CHECK(RW_OK==rw_world_step(w,100));
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot) && shot.height==0 && shot.speed==5);
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_projectile_count(w)==0);
+    CHECK(RW_NOT_FOUND==rw_world_projectile_flight_at(w,0,&flight) && (flight.flags&RW_FLIGHT_AT_PEAK));
+    rw_health_state health;
+    CHECK(RW_OK==rw_world_get_health(w,4,&health) && health.health==50);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int death_fall(void) {
     CHECK(24 == rw_death_fall_state_size());
     for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
@@ -2563,7 +2629,7 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() && !turret_tick() &&
-          !weapon_tick() && !projectile_references() && !attachment_transport());
+          !weapon_tick() && !projectile_references() && !missile_flight() && !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

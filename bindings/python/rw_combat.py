@@ -85,6 +85,29 @@ class ProjectileState(C.Structure):
         (name, C.c_float) for name in ("x", "y", "height", "heading", "aim_x", "aim_y", "speed", "lifetime", "age", "damage")]
 
 
+class ProjectileFlight(C.Structure):
+    """弹体独立持有的变速、升降与重选状态。"""
+    _fields_ = [(name, C.c_float) for name in (
+        "target_speed", "acceleration", "move_height", "peak_height", "vertical_speed", "retarget_radius",
+        "retarget_lead")] + [("flags", C.c_uint32)]
+
+
+FLIGHT_BALLISTIC = 1
+FLIGHT_RETARGET = 2
+FLIGHT_AT_PEAK = 4
+
+
+class WeaponAmmo(C.Structure):
+    """按目标类别选取的可选弹种。"""
+    _fields_ = [("target_classes", C.c_uint32), ("flags", C.c_uint32), ("speed", C.c_float),
+                ("lifetime", C.c_float), ("damage", C.c_float), ("flight", ProjectileFlight)]
+
+
+AMMO_ENABLED = 1
+AMMO_FROM_CENTER = 2
+AMMO_NO_AIM_OFFSET = 4
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
@@ -97,7 +120,9 @@ def load(path):
                          ("rw_turret_runtime_size", TurretRuntime),
                          ("rw_weapon_state_size", WeaponState),
                          ("rw_combat_stats_size", CombatStats),
-                         ("rw_projectile_state_size", ProjectileState)):
+                         ("rw_projectile_state_size", ProjectileState),
+                         ("rw_projectile_flight_size", ProjectileFlight),
+                         ("rw_weapon_ammo_size", WeaponAmmo)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -137,6 +162,9 @@ def load(path):
         "set_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
         "get_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
         "projectile_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileState)],
+        "projectile_flight_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileFlight)],
+        "set_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32],
+        "get_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32, C.POINTER(C.c_uint32)],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

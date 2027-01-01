@@ -21,6 +21,8 @@ public final class ReferenceLifecycle {
     boolean includeTurrets;
     boolean includeWeapons;
     final IdentityHashMap<Object,int[]> weaponDefinitions=new IdentityHashMap<>();
+    final IdentityHashMap<Object,int[]> ammoDefinitions=new IdentityHashMap<>();
+    final IdentityHashMap<Object,Integer> targetClasses=new IdentityHashMap<>();
     record Shot(Object projectile,int slot) {}
     final List<Shot> shots=new ArrayList<>();
     final String[] combatFields, projectileFields;
@@ -99,6 +101,7 @@ public final class ReferenceLifecycle {
         includeTransforms=false;
         includeTargetTimers=false; includeTurrets=false;
         includeWeapons=false; shots.clear(); weaponDefinitions.clear();
+        ammoDefinitions.clear(); targetClasses.clear();
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -616,9 +619,11 @@ public final class ReferenceLifecycle {
         } else ReferenceUnits.set(u,"activeTurrets",active);
         Field field=ReferenceUnits.field(ref.unitBase,ref.apk ? "cN":"cL");
         Class<?> type=field.getType().getComponentType();
+        Object[] previous=(Object[])field.get(u);
         Object array=stored==0 ? null:Array.newInstance(type,stored);
         for (int i=0;i<stored;++i) {
-            Object turret=type.getConstructor().newInstance();
+            // targets 只替换引用，重建整个槽会抹掉前一帧的角度、装填、预热与偏移。
+            Object turret=previous!=null && i<previous.length && previous[i]!=null ? previous[i]:type.getConstructor().newInstance();
             ReferenceUnits.set(turret,"j",world.reference(in.nextInt()));
             Array.set(array,i,turret);
         }
@@ -708,9 +713,33 @@ public final class ReferenceLifecycle {
         ReferenceUnits.set(shot,"K",ReferenceUnits.get(aim,ref.apk ? "x":"a"));
         ReferenceUnits.set(shot,"L",ReferenceUnits.get(aim,ref.apk ? "y":"b"));
         int[] values=weaponDefinitions.get(source);
-        ReferenceUnits.set(shot,"t",Float.intBitsToFloat(values[slot*10+6]));
-        ReferenceUnits.set(shot,"h",Float.intBitsToFloat(values[slot*10+7]));
-        ReferenceUnits.set(shot,"U",Float.intBitsToFloat(values[slot*10+8]));
+        int start=slot*10+6;
+        int[] ammo=ammoDefinitions.get(source);
+        if (ammo!=null) {
+            int pos=slot*13, mask=ammo[pos], flags=ammo[pos+1];
+            if ((flags&1)!=0 && (mask==0 || (mask&targetClasses.get(target))!=0)) {
+                values=ammo;
+                start=pos+2;
+                if ((flags&2)!=0) for (int axis=0;axis<2;++axis)
+                    ReferenceUnits.set(shot,projectileFields[axis],ReferenceUnits.get(source,projectileFields[axis]));
+                if ((flags&4)!=0) {
+                    ReferenceUnits.set(shot,"K",0f);
+                    ReferenceUnits.set(shot,"L",0f);
+                }
+                // 每颗弹的配置独立，避免修改原版共享的默认类型。
+                Object type=ReferenceUnits.field(projectile,"g").getType().getConstructor().newInstance();
+                ReferenceUnits.set(shot,"g",type);
+                String[] names={"r","s","aI","aJ","aL"};
+                for (int i=0;i<names.length;++i) ReferenceUnits.set(shot,names[i],Float.intBitsToFloat(ammo[pos+5+i]));
+                ReferenceUnits.set(type,"ax",Float.intBitsToFloat(ammo[pos+10]));
+                ReferenceUnits.set(type,"ay",Float.intBitsToFloat(ammo[pos+11]));
+                ReferenceUnits.set(shot,"aH",(ammo[pos+12]&1)!=0);
+                ReferenceUnits.set(shot,"aG",(ammo[pos+12]&2)!=0);
+            }
+        }
+        ReferenceUnits.set(shot,"t",Float.intBitsToFloat(values[start]));
+        ReferenceUnits.set(shot,"h",Float.intBitsToFloat(values[start+1]));
+        ReferenceUnits.set(shot,"U",Float.intBitsToFloat(values[start+2]));
         shots.add(new Shot(shot,slot));
     }
 
@@ -782,6 +811,21 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,world.id(ReferenceUnits.get(shot,"l")));
                 ReferenceUnits.bits(out,item.slot());
                 for (String field:projectileFields) ReferenceUnits.bits(out,ReferenceUnits.get(shot,field));
+                if (!ammoDefinitions.isEmpty()) {
+                    Object type=ReferenceUnits.get(shot,"g");
+                    if (type==ReferenceUnits.field(type.getClass(),"a").get(null)) {
+                        // 直射弹没有附加飞行状态。
+                        for (int i=0;i<8;++i) ReferenceUnits.bits(out,0);
+                    } else {
+                        for (String field:new String[]{"r","s","aI","aJ","aL"}) ReferenceUnits.bits(out,ReferenceUnits.get(shot,field));
+                        ReferenceUnits.bits(out,ReferenceUnits.get(type,"ax"));
+                        ReferenceUnits.bits(out,ReferenceUnits.get(type,"ay"));
+                        int flags=(boolean)ReferenceUnits.get(shot,"aH") ? 1:0;
+                        if ((boolean)ReferenceUnits.get(shot,"aG")) flags|=2;
+                        if ((boolean)ReferenceUnits.get(shot,"aK")) flags|=4;
+                        ReferenceUnits.bits(out,flags);
+                    }
+                }
             }
         }
         if (includeAttachments) for (Object u:created) {
@@ -1010,6 +1054,7 @@ public final class ReferenceLifecycle {
                     case "targetProfile" -> {
                         Object u=world.reference(in.nextInt());
                         int[] profile=ReferenceUnits.read(in,6);
+                        targetClasses.put(u,profile[1]);
                         int flags=profile[3];
                         float range=Float.intBitsToFloat(profile[4]);
                         Field mode=ReferenceUnits.field(ref.orderable,ref.apk ? "R":"P");
@@ -1064,6 +1109,12 @@ public final class ReferenceLifecycle {
                     case "targets" -> targets(in);
                     case "turretRuntime" -> turretRuntime(in);
                     case "weapons" -> weapons(in);
+                    case "ammo" -> {
+                        Object unit=world.reference(in.nextInt());
+                        int count=in.nextInt();
+                        if (count!=(int)ReferenceUnits.get(unit,"activeTurrets")) throw new IllegalArgumentException("Ammo count");
+                        ammoDefinitions.put(unit,ReferenceUnits.read(in,count*13));
+                    }
                     case "randomSeed" -> {
                         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",ReferenceUnits.read(in,1)[0]);
                         includeWeapons=true;

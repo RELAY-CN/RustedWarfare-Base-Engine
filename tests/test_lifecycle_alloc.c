@@ -570,8 +570,17 @@ static void weapon_frame_rollback(void) {
     REQUIRE(RW_OK==rw_world_set_turrets(w,1,turrets,SALVO));
     REQUIRE(RW_OK==rw_world_set_turret_runtime(w,1,runtime,SALVO));
     REQUIRE(RW_OK==rw_world_set_weapons(w,1,weapons,SALVO));
+    rw_weapon_ammo ammo[SALVO]={0};
+    ammo[0]=(rw_weapon_ammo){.flags=RW_AMMO_ENABLED,.speed=10,.lifetime=50,.damage=100,
+        .flight={.target_speed=12,.acceleration=1}};
+    REQUIRE(RW_OK==rw_world_set_ammo(w,1,ammo,SALVO));
     uint64_t before=checked_hash(w);
     size_t initial=live_allocations;
+    ammo[0].flight.acceleration=3;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION==rw_world_set_ammo(w,1,ammo,SALVO));
+    fail_at=0;
+    REQUIRE(initial==live_allocations && before==checked_hash(w));
     allocation_calls=0; fail_at=1;
     REQUIRE(RW_ALLOCATION==rw_world_set_weapons(w,1,weapons,SALVO));
     fail_at=0;
@@ -602,6 +611,7 @@ static void weapon_frame_rollback(void) {
             rw_projectile_state shot;
             REQUIRE(RW_OK==rw_world_projectile_at(w,i,&shot));
             REQUIRE(shot.turret_index==i && shot.age==(frame ? 3.5f:1.0f));
+            if (!frame) REQUIRE(shot.speed==(i ? 10.0f:11.0f));
         }
     }
     REQUIRE(failures>=12 && w->count==2 && w->current.entries[1].health.dead);

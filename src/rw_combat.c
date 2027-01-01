@@ -12,6 +12,8 @@ _Static_assert(sizeof(rw_turret_runtime)==52 && _Alignof(rw_turret_runtime)==4,"
 _Static_assert(sizeof(rw_weapon_state)==40,"weapon ABI layout");
 _Static_assert(sizeof(rw_combat_stats)==16,"combat stats ABI layout");
 _Static_assert(sizeof(rw_projectile_state)==52,"projectile ABI layout");
+_Static_assert(sizeof(rw_projectile_flight)==32,"projectile flight ABI layout");
+_Static_assert(sizeof(rw_weapon_ammo)==52,"weapon ammo ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
@@ -24,6 +26,8 @@ uint32_t rw_turret_runtime_size(void) { return (uint32_t)sizeof(rw_turret_runtim
 uint32_t rw_weapon_state_size(void) { return (uint32_t)sizeof(rw_weapon_state); }
 uint32_t rw_combat_stats_size(void) { return (uint32_t)sizeof(rw_combat_stats); }
 uint32_t rw_projectile_state_size(void) { return (uint32_t)sizeof(rw_projectile_state); }
+uint32_t rw_projectile_flight_size(void) { return (uint32_t)sizeof(rw_projectile_flight); }
+uint32_t rw_weapon_ammo_size(void) { return (uint32_t)sizeof(rw_weapon_ammo); }
 
 int rw_valid_weapon(const rw_weapon_state *weapon) {
     const float values[]={weapon->warmup,weapon->warmup_delay,weapon->warmup_decay,weapon->reload_extra,
@@ -35,33 +39,60 @@ int rw_valid_weapon(const rw_weapon_state *weapon) {
         weapon->projectile_speed>=0 && weapon->projectile_lifetime>=0;
 }
 
-int32_t rw_projectile_move(rw_projectile_state *p, const rw_unit_state *target, float height,
-                           float shield, int building, float delta, int *hit) {
+int rw_valid_ammo(const rw_weapon_ammo *ammo) {
+    const rw_projectile_flight *flight=&ammo->flight;
+    const float values[]={ammo->speed,ammo->lifetime,ammo->damage,flight->target_speed,flight->acceleration,
+        flight->move_height,flight->peak_height,flight->vertical_speed,flight->retarget_radius,flight->retarget_lead};
+    for (size_t i=0;i<sizeof(values)/sizeof(values[0]);++i)
+        if (!rw_finite_game_value(values[i])) return 0;
+    return !(ammo->flags&~(uint32_t)(RW_AMMO_ENABLED|RW_AMMO_FROM_CENTER|RW_AMMO_NO_AIM_OFFSET)) &&
+        !(flight->flags&~(uint32_t)(RW_FLIGHT_BALLISTIC|RW_FLIGHT_RETARGET)) &&
+        ammo->speed>=0 && ammo->lifetime>=0 && flight->acceleration>=0 && flight->retarget_radius>=0;
+}
+
+int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight, const rw_unit_state *target,
+                           float height, float shield, int building, float delta, int *hit) {
     float x=target->motion.x+p->aim_x, y=target->motion.y+p->aim_y;
     float distance=rw_distance_sq(p->x,p->y,x,y);
     float step=p->speed*delta;
     p->lifetime=rw_approach_zero(p->lifetime,delta);
     p->heading=rw_bearing(p->x,p->y,x,y);
-    /* 命中判断读取移动前的距离，只有本步越过目标时才将距离置零。 */
-    if (distance<step*step) {
-        step=rw_sqrt(distance);
-        distance=0.0f;
+    int ballistic=(flight->flags&RW_FLIGHT_BALLISTIC)!=0;
+    int moving=!ballistic || p->height>flight->move_height || (flight->flags&RW_FLIGHT_AT_PEAK);
+    if (moving) {
+        /* 命中判断读取移动前的距离，只有本步越过目标时才将距离置零。 */
+        if (distance<step*step) {
+            step=rw_sqrt(distance);
+            distance=0.0f;
+        }
+        p->x+=rw_cos_deg(p->heading)*step;
+        p->y+=rw_sin_deg(p->heading)*step;
     }
-    p->x+=rw_cos_deg(p->heading)*step;
-    p->y+=rw_sin_deg(p->heading)*step;
     float dz=height-p->height;
-    if (dz!=0.0f) {
+    if (ballistic) {
+        /* 抛射弹保留升降前的高度差用于命中。到顶当帧只切换状态，近于 20 才俯冲。 */
+        int use_speed=flight->vertical_speed<0.0f;
+        float rise=(use_speed ? p->speed : flight->vertical_speed)*delta;
+        moving|=use_speed;
+        if (!(flight->flags&RW_FLIGHT_AT_PEAK)) {
+            p->height=rw_approach(p->height,flight->peak_height,rise);
+            if (p->height>=flight->peak_height) flight->flags|=RW_FLIGHT_AT_PEAK;
+        } else if (distance<400.0f) p->height=rw_approach(p->height,height,rise);
+    } else if (dz!=0.0f) {
         float limit=p->speed*delta;
         if ((double)distance>0.1) {
             float vertical=rw_abs(dz)/rw_sqrt(distance)*p->speed*delta;
             limit=rw_clamp(vertical,-limit,limit);
         }
         p->height+=rw_clamp(dz,-limit,limit);
+        dz=height-p->height;
     }
+    if (moving && flight->target_speed>0.0f)
+        p->speed=rw_approach(p->speed,flight->target_speed,flight->acceleration*delta);
     float radius=6.0f;
     if (building && target->radius*0.8f>radius) radius=target->radius*0.8f;
     if (shield>10.0f+p->damage) radius=target->radius*1.1f;
-    *hit=distance<radius*radius && rw_abs(height-p->height)<3.0f;
+    *hit=distance<radius*radius && rw_abs(dz)<3.0f;
     p->age+=delta;
     return rw_finite_game_value(p->x) && rw_finite_game_value(p->y) && rw_finite_game_value(p->height) &&
         isfinite(p->age) ? RW_OK : RW_INVALID;

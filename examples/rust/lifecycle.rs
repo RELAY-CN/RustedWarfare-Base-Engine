@@ -336,6 +336,23 @@ fn main() {
         assert_eq!(75., victim.health);
         assert_eq!(0, rw_world_get_combat_stats(target_world, 7, &mut stats));
         assert_eq!((7, 25.), (stats.random_counter, stats.damage_dealt));
+        assert_eq!(size_of::<ProjectileFlight>(), rw_projectile_flight_size() as usize);
+        assert_eq!(size_of::<WeaponAmmo>(), rw_weapon_ammo_size() as usize);
+        let mut ammo = WeaponAmmo { target_classes: 1, flags: AMMO_ENABLED, speed: 3., lifetime: 60., damage: 15.,
+            flight: ProjectileFlight { target_speed: 10., acceleration: 1., peak_height: 4., vertical_speed: 2.,
+                                       flags: FLIGHT_BALLISTIC, ..Default::default() } };
+        assert_eq!(0, rw_world_set_weapons(target_world, 7, &weapon, 1));
+        assert_eq!(0, rw_world_set_ammo(target_world, 7, &ammo, 1));
+        assert_eq!(0, rw_world_get_ammo(target_world, 7, &mut ammo, 1, &mut count));
+        assert_eq!(1, count);
+        assert_eq!(0, rw_world_step(target_world, 1.));
+        assert_eq!(0, rw_world_set_weapons(target_world, 7, std::ptr::null(), 0));
+        assert_eq!(0, rw_world_step(target_world, 1.));
+        let mut flight = ProjectileFlight::default();
+        assert_eq!(0, rw_world_projectile_flight_at(target_world, 0, &mut flight));
+        assert_ne!(0, flight.flags & FLIGHT_AT_PEAK);
+        assert_eq!(0, rw_world_projectile_at(target_world, 0, &mut shot));
+        assert_eq!((4., 4., 15.), (shot.speed, shot.height, shot.damage));
         profile = TargetProfile::default();
         assert_eq!(0, rw_world_get_target_profile(target_world, 7, &mut profile));
         assert_eq!(100., profile.attack_range);

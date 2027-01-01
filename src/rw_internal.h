@@ -14,8 +14,9 @@ int rw_valid_body(const rw_body *body);
 int rw_valid_health(const rw_health_state *state);
 int rw_valid_turret_motion(const rw_turret_motion *state);
 int rw_valid_weapon(const rw_weapon_state *weapon);
-int32_t rw_projectile_move(rw_projectile_state *projectile, const rw_unit_state *target, float height,
-                           float shield, int building, float delta, int *hit);
+int rw_valid_ammo(const rw_weapon_ammo *ammo);
+int32_t rw_projectile_move(rw_projectile_state *projectile, rw_projectile_flight *flight, const rw_unit_state *target,
+                           float height, float shield, int building, float delta, int *hit);
 
 /* 明确支持域避免无穷循环/中间值溢出；拒绝时公共操作不产生部分修改。 */
 static inline int rw_finite_game_value(float value) {
