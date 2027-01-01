@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
 from rw_combat import TurretMotion, TurretState, load as load_combat
-from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig
+from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState, INCOME_EXTRACTOR
 from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
@@ -37,7 +37,21 @@ try:
     checked(combat.rw_world_get_turrets(world, 1, None, 0, C.byref(turret_count)))
     if turret_count.value != 0:
         raise RuntimeError("Turret state clear failed")
+    mine = UnitState(id=3, radius=10, mass=3000, flags=F.ORDERABLE | F.ACTIVE, motion=Motion(x=1900, y_scale=1))
+    checked(lib.rw_world_add(world, C.byref(mine)))
+    economy, income = TeamEconomy(1000.125), IncomeState(INCOME_EXTRACTOR, 2)
+    checked(lib.rw_world_set_team_economy(world, 0, C.byref(economy)))
+    checked(lib.rw_world_set_income_multiplier(world, 1.5))
+    checked(lib.rw_world_set_income(world, 3, C.byref(income)))
     for _ in range(120): checked(lib.rw_world_step(world, 1))
+    paid, multiplier = C.c_uint32(), C.c_float()
+    checked(lib.rw_world_add_credits(world, 0, 1))
+    checked(lib.rw_world_try_spend_credits(world, 0, 1.25, C.byref(paid)))
+    checked(lib.rw_world_get_team_economy(world, 0, C.byref(economy)))
+    checked(lib.rw_world_get_income_multiplier(world, C.byref(multiplier)))
+    checked(lib.rw_world_get_income(world, 3, C.byref(income)))
+    if (paid.value, economy.credits, economy.pending_ticks, multiplier.value, income.timer) != (1, 1053.875, 120, 1.5, 0):
+        raise RuntimeError("Income or payment mismatch")
     time, tick = C.c_int32(), C.c_int32()
     checked(lib.rw_world_clock(world, C.byref(time), C.byref(tick)))
     output = [time.value, tick.value]

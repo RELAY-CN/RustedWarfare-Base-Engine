@@ -25,13 +25,16 @@ public final class ReferenceLifecycle {
     final IdentityHashMap<Object,Integer> targetClasses=new IdentityHashMap<>();
     record Shot(Object projectile,int slot) {}
     final List<Shot> shots=new ArrayList<>();
+    final Set<Integer> accounts=new TreeSet<>();
+    final IdentityHashMap<Object,Integer> producers=new IdentityHashMap<>();
+    final String[] incomeTimers={null,"a","h","e"};
     final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
     boolean includeTeams;
     boolean includeCargo;
     boolean includeUnload;
-    final List<Integer> cargoResults=new ArrayList<>();
+    final List<Integer> commandResults=new ArrayList<>();
     final Set<Object> falling=Collections.newSetFromMap(new IdentityHashMap<>());
     Class<?> customType, attachmentSlotType;
     boolean includeEvents;
@@ -102,12 +105,13 @@ public final class ReferenceLifecycle {
         includeTargetTimers=false; includeTurrets=false;
         includeWeapons=false; shots.clear(); weaponDefinitions.clear();
         ammoDefinitions.clear(); targetClasses.clear();
+        accounts.clear(); producers.clear();
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
         includeTeams=false;
         includeCargo=false; includeUnload=false;
-        cargoResults.clear();
+        commandResults.clear();
         falling.clear();
         includeEvents=false; eventTypes.clear(); eventListeners.clear();
         if (customType!=null) ((List<?>)ReferenceUnits.field(customType,ref.apk ? "dY":"dW").get(null)).clear();
@@ -121,13 +125,8 @@ public final class ReferenceLifecycle {
     }
 
     @SuppressWarnings("unchecked")
-    void add(int[] unit,int[] health,int keep,int registered) throws Exception {
-        add(unit,health,keep,registered,false);
-    }
-
-    @SuppressWarnings("unchecked")
-    void add(int[] unit,int[] health,int keep,int registered,boolean custom) throws Exception {
-        boolean building=(keep&4)!=0;
+    void add(int[] unit,int[] health,int keep,int registered,boolean custom,int[] income) throws Exception {
+        boolean building=income!=null || (keep&4)!=0;
         boolean orderable=(unit[34]&2)!=0;
         if (custom && customType==null) {
             customType=Class.forName(ref.prefix+"game.units.custom.j");
@@ -135,8 +134,34 @@ public final class ReferenceLifecycle {
             for (Class<?> type:new Class<?>[]{customType,attachmentSlotType})
                 ReferenceMath.verifySource(type,world.referenceJar);
         }
-        Object u=ReferenceUnits.UNSAFE.allocateInstance(custom ? customType:building ? buildingFixture:
-            orderable ? fixture:ref.baseFixture);
+        Class<?> type=custom ? customType:building ? buildingFixture:orderable ? fixture:ref.baseFixture;
+        if (income!=null) {
+            String name=switch(income[0]) {
+                case 1 -> ref.apk ? "j":"g";
+                case 2 -> ref.apk ? "m":"h";
+                case 3 -> ref.apk ? "g":"e";
+                default -> throw new IllegalArgumentException("Resource building kind");
+            };
+            type=Class.forName(ref.prefix+"game.units.d."+name);
+            ReferenceMath.verifySource(type,world.referenceJar);
+        }
+        Object u=ReferenceUnits.UNSAFE.allocateInstance(type);
+        if (income!=null) {
+            // 跳过素材构造，保留真实建筑的单位帧、工厂队列与收入方法。
+            producers.put(u,income[0]);
+            income(u,income);
+            Field queue=ReferenceUnits.field(type,"z");
+            queue.set(u,queue.getType().getConstructor(ref.orderable).newInstance(u));
+            Field mode=ReferenceUnits.field(ref.orderable,ref.apk ? "R":"P");
+            mode.set(u,ReferenceUnits.field(mode.getType(),"d").get(null));
+            ReferenceUnits.set(u,ref.apk ? "U":"S",10000f);
+            Field slots=ReferenceUnits.field(ref.unitBase,ref.apk ? "cN":"cL");
+            Class<?> turret=slots.getType().getComponentType();
+            Object array=Array.newInstance(turret,1);
+            Array.set(array,0,turret.getConstructor().newInstance());
+            slots.set(u,array);
+            if ((unit[34]&64)!=0) world.set(u,"cN",u);
+        }
         if (custom) {
             Class<?> metadata=Class.forName(ref.prefix+"game.units.custom.l");
             Object definition=ReferenceUnits.UNSAFE.allocateInstance(metadata);
@@ -208,7 +233,7 @@ public final class ReferenceLifecycle {
             }
             world.set(u,"bX",world.teams.get(team));
         } else world.load(unit);
-        if (!custom && orderable) {
+        if (!custom && orderable && income==null) {
             ReferenceUnits.set(u,"unitType",unitType);
             ReferenceUnits.set(u,"keepWreck",(keep&1)!=0);
             ReferenceUnits.set(u,"activeTurrets",1);
@@ -217,8 +242,8 @@ public final class ReferenceLifecycle {
         ReferenceUnits.set(u,ref.apk ? "cS":"cQ",-9999);
         ReferenceUnits.set(u,ref.apk ? "ej":"eh",Integer.toUnsignedLong(id));
         ReferenceUnits.set(u,ref.apk ? "bN":"bL",true);
-        for (Class<?> type:new Class<?>[]{objectBase,ref.unitBase}) {
-            Object delayed=ReferenceUnits.field(type,"a").get(null);
+        for (Class<?> base:new Class<?>[]{objectBase,ref.unitBase}) {
+            Object delayed=ReferenceUnits.field(base,"a").get(null);
             delayed.getClass().getMethod("a",Object.class).invoke(delayed,u);
             delayed.getClass().getMethod("a").invoke(delayed);
         }
@@ -239,6 +264,60 @@ public final class ReferenceLifecycle {
             ReferenceUnits.field(ref.orderable,name).set(u,Array.newInstance(ReferenceUnits.field(ref.orderable,name).getType().getComponentType(),
                 name.equals(ref.apk ? "Q":"g") ? 30:120));
         world.index.getClass().getMethod("a",ref.unitBase).invoke(world.index,u);
+    }
+
+    void income(Object unit,int[] values) throws Exception {
+        int kind=producers.get(unit);
+        if (kind!=values[0]) throw new IllegalArgumentException("Building kind changed");
+        if (kind!=3) ReferenceUnits.set(unit,kind==1 ? "b":"r",values[1]);
+        ReferenceUnits.set(unit,incomeTimers[kind],Float.intBitsToFloat(values[2]));
+    }
+
+    static double binary64(int[] words,int index) {
+        return Double.longBitsToDouble(Integer.toUnsignedLong(words[index]) | ((long)words[index+1]<<32));
+    }
+
+    void teamEconomy(Scanner in) throws Exception {
+        int id=in.nextInt();
+        Object team=world.teams.get(id);
+        int[] words=ReferenceUnits.read(in,6);
+        ReferenceUnits.set(team,ref.apk ? "p":"o",binary64(words,0));
+        ReferenceUnits.set(team,ref.apk ? "q":"p",binary64(words,2));
+        ReferenceUnits.set(team,ref.apk ? "r":"q",words[4]);
+        ReferenceUnits.set(team,ref.apk ? "x":"w",words[5]!=0);
+        ReferenceUnits.set(team,ref.apk ? "y":"x",words[5]);
+        ReferenceUnits.set(team,ref.apk ? "z":"y",true);
+        Field resources=ReferenceUnits.field(teamBase,ref.apk ? "ap":"am");
+        resources.set(team,resources.getType().getConstructor().newInstance());
+        accounts.add(id);
+    }
+
+    void incomeMultiplier(float multiplier) throws Exception {
+        // 通过原版联机房间设置让建筑自然读取倍率。
+        Field field=ReferenceUnits.field(ref.engineBase,ref.apk ? "bU":"bX");
+        Object net=ReferenceUnits.UNSAFE.allocateInstance(field.getType());
+        Field setup=ReferenceUnits.field(field.getType(),ref.apk ? "aA":"ay");
+        Object rules=ReferenceUnits.UNSAFE.allocateInstance(setup.getType());
+        ReferenceUnits.set(rules,"h",multiplier);
+        setup.set(net,rules);
+        ReferenceUnits.set(net,ref.apk ? "G":"F",true);
+        field.set(ref.engine,net);
+    }
+
+    void spend(int team,double amount) throws Exception {
+        Object unit=null;
+        for (Object candidate:created) if (world.get(candidate,"bX")==world.teams.get(team)) {
+            unit=candidate;
+            break;
+        }
+        if (unit==null) throw new IllegalArgumentException("No payer");
+        // 原版可按 double 进度支付部分造价，造价为 1 时进度即实际金额。
+        Class<?> cost=Class.forName(ref.prefix+"game.units.custom.d.b");
+        ReferenceMath.verifySource(cost,world.referenceJar);
+        Object price=cost.getMethod("a",int.class).invoke(null,1);
+        boolean paid=(boolean)cost.getMethod("b",ref.unitBase,double.class).invoke(price,unit,amount);
+        if (paid) cost.getMethod("a",ref.unitBase,double.class).invoke(price,unit,amount);
+        commandResults.add(paid ? 1:0);
     }
 
     @SuppressWarnings("unchecked")
@@ -580,6 +659,7 @@ public final class ReferenceLifecycle {
         world.index.getClass().getMethod("a").invoke(world.index);
         world.dispatch.invoke(null,delta);
         if (customType != null) processEvents();
+        for (int id:accounts) teamBase.getMethod("a",float.class).invoke(world.teams.get(id),delta);
     }
 
     void footprint(Scanner in) throws Exception {
@@ -912,8 +992,35 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,value);
             }
         }
-        for (int result:cargoResults) ReferenceUnits.bits(out,result);
-        cargoResults.clear();
+        if (!accounts.isEmpty()) {
+            Object net=ReferenceUnits.get(ref.engine,ref.apk ? "bU":"bX");
+            ReferenceUnits.bits(out,ReferenceUnits.get(ReferenceUnits.get(net,ref.apk ? "aA":"ay"),"h"));
+            ReferenceUnits.bits(out,accounts.size());
+            for (int id:accounts) {
+                Object team=world.teams.get(id);
+                ReferenceUnits.bits(out,id);
+                for (String field:(ref.apk ? "p q":"o p").split(" ")) {
+                    long raw=Double.doubleToRawLongBits((double)ReferenceUnits.get(team,field));
+                    ReferenceUnits.bits(out,(int)raw);
+                    ReferenceUnits.bits(out,(int)(raw>>>32));
+                }
+                ReferenceUnits.bits(out,ReferenceUnits.get(team,ref.apk ? "r":"q"));
+                ReferenceUnits.bits(out,ReferenceUnits.get(team,ref.apk ? "y":"x"));
+            }
+            for (Object u:created) {
+                int kind=producers.getOrDefault(u,0);
+                ReferenceUnits.bits(out,kind);
+                ReferenceUnits.bits(out,switch(kind) {
+                    case 1 -> ReferenceUnits.get(u,"b");
+                    case 2 -> ReferenceUnits.get(u,"r");
+                    case 3 -> 1;
+                    default -> 0;
+                });
+                ReferenceUnits.bits(out,kind==0 ? 0f:ReferenceUnits.get(u,incomeTimers[kind]));
+            }
+        }
+        for (int result:commandResults) ReferenceUnits.bits(out,result);
+        commandResults.clear();
         out.println();
     }
 
@@ -923,8 +1030,15 @@ public final class ReferenceLifecycle {
                 String op=in.next();
                 switch(op) {
                     case "new" -> create(ReferenceUnits.read(in,7));
-                    case "add" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt());
-                    case "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),in.nextInt(),in.nextInt(),true);
+                    case "add", "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),
+                            in.nextInt(),in.nextInt(),op.equals("custom"),null);
+                    case "producer" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),0,0,false,ReferenceUnits.read(in,3));
+                    case "income" -> income(world.reference(in.nextInt()),ReferenceUnits.read(in,3));
+                    case "teamEconomy" -> teamEconomy(in);
+                    case "incomeMultiplier" -> incomeMultiplier(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
+                    case "credit" -> teamBase.getMethod(ref.apk ? "c":"d",float.class)
+                            .invoke(world.teams.get(in.nextInt()),Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
+                    case "spend" -> spend(in.nextInt(),binary64(ReferenceUnits.read(in,2),0));
                     case "attachments" -> attachmentConfig(in);
                     case "transforms" -> attachmentTransforms(in);
                     case "attachmentTargets" -> attachmentTargets(in);
@@ -963,14 +1077,14 @@ public final class ReferenceLifecycle {
                     case "cargoSlots" -> {
                         Method used=customType.getDeclaredMethod(ref.apk ? "do":"dI");
                         used.setAccessible(true);
-                        cargoResults.add((Integer)used.invoke(world.reference(in.nextInt())));
+                        commandResults.add((Integer)used.invoke(world.reference(in.nextInt())));
                     }
                     case "canLoadCargo", "tryLoadCargo" -> {
                         Object parent=world.reference(in.nextInt()), child=world.reference(in.nextInt());
                         String method=op.equals("canLoadCargo") ? (ref.apk ? "c":"d"):(ref.apk ? "d":"e");
                         boolean result=(Boolean)customType.getMethod(method,ref.unitBase,boolean.class)
                             .invoke(parent,child,in.nextInt()!=0);
-                        cargoResults.add(result ? 1:0);
+                        commandResults.add(result ? 1:0);
                         includeCargo=true;
                     }
                     case "loadCargo", "removeCargo" -> {
@@ -1002,13 +1116,13 @@ public final class ReferenceLifecycle {
                         else {
                             List<?> cargo=(List<?>)ReferenceUnits.get(parent,"B");
                             if(last) {
-                                if(cargo.isEmpty()) { cargoResults.add(0); includeCargo=true; break; }
+                                if(cargo.isEmpty()) { commandResults.add(0); includeCargo=true; break; }
                                 side=cargo.size()%2==0; child=cargo.remove(cargo.size()-1);
                             } else cargo.remove(child);
                             Method unload=customType.getDeclaredMethod("a",ref.unitBase,boolean.class,boolean.class);
                             unload.setAccessible(true); result=(Boolean)unload.invoke(parent,child,force,side);
                         }
-                        cargoResults.add(result?1:0);
+                        commandResults.add(result?1:0);
                         includeCargo=true;
                         includeTransport=includeTransforms=includeTargetTimers=true;
                         includeUnload=true;

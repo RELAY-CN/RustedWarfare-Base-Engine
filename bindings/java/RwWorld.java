@@ -9,6 +9,11 @@ public final class RwWorld implements AutoCloseable {
         AIRBORNE=16, SUBMERGED=32, TRANSPORTED=64, DEAD=128, MOVING=256,
         ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048, AUTO_TARGET=4096;
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
+    /** 实际余额、预计资金、预计资金计数和 AI 收入难度。 */
+    public static final MemoryLayout TEAM_ECONOMY=MemoryLayout.structLayout(JAVA_DOUBLE,JAVA_DOUBLE,JAVA_INT,JAVA_INT);
+    /** 资源建筑类型、等级、收入计时。 */
+    public static final MemoryLayout INCOME_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_FLOAT);
+    public static final int INCOME_NONE=0, INCOME_EXTRACTOR=1, INCOME_FABRICATOR=2, INCOME_COMMAND_CENTER=3;
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
     public static final int MOVE_NONE=0, MOVE_LAND=1, MOVE_BUILDING=2, MOVE_AIR=3, MOVE_WATER=4,
@@ -68,6 +73,8 @@ public final class RwWorld implements AutoCloseable {
     private final Arena arena=Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,stateHashVersion,stateHash,destroy;
+    private final MethodHandle setTeamEconomy,getTeamEconomy,setIncomeMultiplier,getIncomeMultiplier;
+    private final MethodHandle setIncome,getIncome,addCredits,trySpendCredits;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle setTerrainState,getTerrainState;
@@ -113,6 +120,8 @@ public final class RwWorld implements AutoCloseable {
             library=SymbolLookup.libraryLookup(path.toAbsolutePath(),arena);
             RwCombat.verifyLayout(library);
             if ((int)bind("rw_unit_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNIT.byteSize() ||
+                (int)bind("rw_team_economy_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_ECONOMY.byteSize() ||
+                (int)bind("rw_income_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=INCOME_STATE.byteSize() ||
                 (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
                 throw new IllegalStateException("Incompatible world ABI");
             add=bind("rw_world_add",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
@@ -124,6 +133,14 @@ public final class RwWorld implements AutoCloseable {
             count=bind("rw_world_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             idAt=bind("rw_world_id_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             clock=bind("rw_world_clock",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
+            setTeamEconomy=bind("rw_world_set_team_economy",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getTeamEconomy=bind("rw_world_get_team_economy",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setIncomeMultiplier=bind("rw_world_set_income_multiplier",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_FLOAT));
+            getIncomeMultiplier=bind("rw_world_get_income_multiplier",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
+            setIncome=bind("rw_world_set_income",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getIncome=bind("rw_world_get_income",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            addCredits=bind("rw_world_add_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
+            trySpendCredits=bind("rw_world_try_spend_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_DOUBLE,ADDRESS));
             stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
             stateHash=bind("rw_world_state_hash",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,ADDRESS));
             destroy=bind("rw_world_destroy",FunctionDescriptor.ofVoid(ADDRESS));
@@ -752,6 +769,38 @@ public final class RwWorld implements AutoCloseable {
     }
     public void clock(MemorySegment time,MemorySegment tick) throws Throwable {
         check((int)clock.invokeExact(handle(),sized(time,4),sized(tick,4)));
+    }
+    /** 为指定队伍装入 {@link #TEAM_ECONOMY}。 */
+    public void setTeamEconomy(int team,MemorySegment state) throws Throwable {
+        check((int)setTeamEconomy.invokeExact(handle(),team,RwCombat.sized(state,TEAM_ECONOMY,false)));
+    }
+    /** 读取队伍的已提交资金与计数。 */
+    public void getTeamEconomy(int team,MemorySegment state) throws Throwable {
+        check((int)getTeamEconomy.invokeExact(handle(),team,RwCombat.sized(state,TEAM_ECONOMY,true)));
+    }
+    /** 设置有效收入倍率。 */
+    public void setIncomeMultiplier(float multiplier) throws Throwable {
+        check((int)setIncomeMultiplier.invokeExact(handle(),multiplier));
+    }
+    /** 将当前收入倍率写入一个 float。 */
+    public void getIncomeMultiplier(MemorySegment multiplier) throws Throwable {
+        check((int)getIncomeMultiplier.invokeExact(handle(),RwCombat.sized(multiplier,JAVA_FLOAT,true)));
+    }
+    /** 装入资源建筑的 {@link #INCOME_STATE}。 */
+    public void setIncome(int id,MemorySegment income) throws Throwable {
+        check((int)setIncome.invokeExact(handle(),id,RwCombat.sized(income,INCOME_STATE,false)));
+    }
+    /** 读取建筑收入计时与类型。 */
+    public void getIncome(int id,MemorySegment income) throws Throwable {
+        check((int)getIncome.invokeExact(handle(),id,RwCombat.sized(income,INCOME_STATE,true)));
+    }
+    /** 直接调整余额，增量跳过收入倍率。 */
+    public void addCredits(int team,float amount) throws Throwable {
+        check((int)addCredits.invokeExact(handle(),team,amount));
+    }
+    /** 使用实际余额支付，paid 接收 1 或 0。 */
+    public void trySpendCredits(int team,double amount,MemorySegment paid) throws Throwable {
+        check((int)trySpendCredits.invokeExact(handle(),team,amount,RwCombat.sized(paid,JAVA_INT,true)));
     }
     /**
      * 读取状态哈希编码版本。

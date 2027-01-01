@@ -76,7 +76,7 @@ public final class RwCombat implements AutoCloseable {
     }
 
     static MemorySegment sized(MemorySegment data, MemoryLayout layout, boolean writable) {
-        if (data.byteSize() < layout.byteSize() || !data.isNative() || data.address() % 4 != 0 ||
+        if (data.byteSize() < layout.byteSize() || !data.isNative() || data.address() % Math.max(4,layout.byteAlignment()) != 0 ||
             (writable && data.isReadOnly())) {
             throw new IllegalArgumentException("Invalid native buffer for " + layout);
         }

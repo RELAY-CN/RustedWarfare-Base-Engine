@@ -27,6 +27,19 @@ class WorldConfig(C.Structure):
         "map_width map_height tile_width tile_height time_ms tick".split()]
 
 
+class TeamEconomy(C.Structure):
+    """实际与预计余额保留双精度，普通玩家的收入难度为零。"""
+    _fields_ = [("credits", C.c_double), ("pending_credits", C.c_double),
+                ("pending_ticks", C.c_int32), ("ai_difficulty", C.c_int32)]
+
+
+class IncomeState(C.Structure):
+    _fields_ = [("kind", C.c_uint32), ("level", C.c_uint32), ("timer", C.c_float)]
+
+
+INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
+
+
 class UnitState(C.Structure):
     _fields_ = [("motion", Motion)] + [(name, C.c_float) for name in
         "radius mass formation_age moving_time".split()] + [
@@ -46,6 +59,7 @@ class CollisionState(C.Structure):
 def load(path):
     lib = load_engine(path)
     for name, state in [("rw_unit_state_size", UnitState),
+                        ("rw_team_economy_size", TeamEconomy), ("rw_income_state_size", IncomeState),
                         ("rw_collision_state_size", CollisionState)]:
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -60,6 +74,14 @@ def load(path):
         "remove": [C.c_void_p, C.c_uint32], "count": [C.c_void_p],
         "id_at": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
         "clock": [C.c_void_p, C.POINTER(C.c_int32), C.POINTER(C.c_int32)],
+        "set_team_economy": [C.c_void_p, C.c_int32, C.POINTER(TeamEconomy)],
+        "get_team_economy": [C.c_void_p, C.c_int32, C.POINTER(TeamEconomy)],
+        "set_income_multiplier": [C.c_void_p, C.c_float],
+        "get_income_multiplier": [C.c_void_p, C.POINTER(C.c_float)],
+        "set_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
+        "get_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
+        "add_credits": [C.c_void_p, C.c_int32, C.c_float],
+        "try_spend_credits": [C.c_void_p, C.c_int32, C.c_double, C.POINTER(C.c_uint32)],
         "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],
         "step": [C.c_void_p, C.c_float],
     }

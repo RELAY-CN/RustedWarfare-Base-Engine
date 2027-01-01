@@ -49,7 +49,24 @@ fn main() {
         assert_eq!(0,rw_combat::rw_world_set_turrets(world.0,1,std::ptr::null(),0));
         assert_eq!(0,rw_combat::rw_world_get_turrets(world.0,1,std::ptr::null_mut(),0,&mut turret_count));
         assert_eq!(0,turret_count);
+        assert_eq!(size_of::<TeamEconomy>() as u32, rw_team_economy_size());
+        assert_eq!(size_of::<IncomeState>() as u32, rw_income_state_size());
+        let mine = UnitState { id: 3, radius: 10., mass: 3000., flags: ORDERABLE | ACTIVE,
+            motion: Motion { x: 1900., y_scale: 1., ..Default::default() }, ..Default::default() };
+        let mut economy = TeamEconomy { credits: 1000.125, ..Default::default() };
+        let mut income = IncomeState { kind: INCOME_EXTRACTOR, level: 2, timer: 0. };
+        assert_eq!(0, rw_world_add(world.0, &mine));
+        assert_eq!(0, rw_world_set_team_economy(world.0, 0, &economy));
+        assert_eq!(0, rw_world_set_income_multiplier(world.0, 1.5));
+        assert_eq!(0, rw_world_set_income(world.0, 3, &income));
         for _ in 0..120 { assert_eq!(0,rw_world_step(world.0,1.0)); }
+        let (mut paid, mut multiplier) = (0, 0.);
+        assert_eq!(0, rw_world_add_credits(world.0, 0, 1.));
+        assert_eq!(0, rw_world_try_spend_credits(world.0, 0, 1.25, &mut paid));
+        assert_eq!(0, rw_world_get_team_economy(world.0, 0, &mut economy));
+        assert_eq!(0, rw_world_get_income_multiplier(world.0, &mut multiplier));
+        assert_eq!(0, rw_world_get_income(world.0, 3, &mut income));
+        assert_eq!((1, 1053.875, 120, 1.5, 0.), (paid, economy.credits, economy.pending_ticks, multiplier, income.timer));
         let (mut time,mut tick)=(0,0);
         assert_eq!(0,rw_world_clock(world.0,&mut time,&mut tick));
         print!("{:08x} {:08x}",time,tick);

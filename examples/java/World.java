@@ -49,7 +49,33 @@ public final class World {
                 world.getTurrets(1,MemorySegment.NULL,turretCount);
                 if (turretCount.get(JAVA_INT,0)!=0)
                     throw new IllegalStateException("Turret state clear failed");
+                var mine=arena.allocate(RwWorld.UNIT);
+                RwWorld.putInt(mine,RwWorld.ID,3);
+                RwWorld.putInt(mine,RwWorld.FLAGS,RwWorld.ORDERABLE|RwWorld.ACTIVE);
+                RwWorld.putFloat(mine,RwWorld.X,1900);
+                RwWorld.putFloat(mine,RwWorld.RADIUS,10);
+                RwWorld.putFloat(mine,RwWorld.MASS,3000);
+                RwWorld.putFloat(mine,RwWorld.Y_SCALE,1);
+                world.add(mine);
+                var economy=arena.allocate(RwWorld.TEAM_ECONOMY);
+                economy.set(JAVA_DOUBLE,0,1000.125);
+                var income=arena.allocate(RwWorld.INCOME_STATE);
+                RwWorld.putInt(income,0,RwWorld.INCOME_EXTRACTOR);
+                RwWorld.putInt(income,1,2);
+                world.setTeamEconomy(0,economy.asReadOnly());
+                world.setIncomeMultiplier(1.5f);
+                world.setIncome(3,income);
                 for (int i=0;i<120;++i) world.step(1f);
+                var paid=arena.allocate(JAVA_INT);
+                var multiplier=arena.allocate(JAVA_FLOAT);
+                world.addCredits(0,1);
+                world.trySpendCredits(0,1.25,paid);
+                world.getTeamEconomy(0,economy);
+                world.getIncomeMultiplier(multiplier);
+                world.getIncome(3,income);
+                if (paid.get(JAVA_INT,0)!=1 || economy.get(JAVA_DOUBLE,0)!=1053.875 || RwWorld.word(economy,4)!=120 ||
+                    multiplier.get(JAVA_FLOAT,0)!=1.5f || income.get(JAVA_FLOAT,8)!=0)
+                    throw new AssertionError("Income or payment mismatch");
                 var time=arena.allocate(JAVA_INT); var tick=arena.allocate(JAVA_INT);
                 world.clock(time,tick);
                 System.out.printf("%08x %08x",time.get(JAVA_INT,0),tick.get(JAVA_INT,0));

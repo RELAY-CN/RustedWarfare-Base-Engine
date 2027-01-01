@@ -30,6 +30,23 @@ pub const COMMAND_MERGE_TAIL: u32 = 2;
 pub const COMMAND_LOOSE: u32 = 4;
 pub const UNIT_PATH_CAPACITY: usize = 120;
 
+/// 账户余额和预计余额使用 double，普通玩家的收入难度为零。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TeamEconomy {
+    pub credits: f64, pub pending_credits: f64, pub pending_ticks: i32, pub ai_difficulty: i32,
+}
+
+pub const INCOME_NONE: u32 = 0;
+pub const INCOME_EXTRACTOR: u32 = 1;
+pub const INCOME_FABRICATOR: u32 = 2;
+pub const INCOME_COMMAND_CENTER: u32 = 3;
+
+/// 资源建筑种类、等级和当前周期累计时间。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct IncomeState { pub kind: u32, pub level: u32, pub timer: f32 }
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct Vec2 { pub x: f32, pub y: f32 }
@@ -118,6 +135,16 @@ pub struct CollisionState {
 unsafe extern "C" {
     pub fn rw_unit_state_size() -> u32;
     pub fn rw_collision_state_size() -> u32;
+    pub fn rw_team_economy_size() -> u32;
+    pub fn rw_income_state_size() -> u32;
+    pub fn rw_world_set_team_economy(world: *mut c_void, team: i32, state: *const TeamEconomy) -> i32;
+    pub fn rw_world_get_team_economy(world: *const c_void, team: i32, state: *mut TeamEconomy) -> i32;
+    pub fn rw_world_set_income_multiplier(world: *mut c_void, multiplier: f32) -> i32;
+    pub fn rw_world_get_income_multiplier(world: *const c_void, multiplier: *mut f32) -> i32;
+    pub fn rw_world_set_income(world: *mut c_void, id: u32, income: *const IncomeState) -> i32;
+    pub fn rw_world_get_income(world: *const c_void, id: u32, income: *mut IncomeState) -> i32;
+    pub fn rw_world_add_credits(world: *mut c_void, team: i32, amount: f32) -> i32;
+    pub fn rw_world_try_spend_credits(world: *mut c_void, team: i32, amount: f64, paid: *mut u32) -> i32;
     pub fn rw_world_create(config: *const WorldConfig, world: *mut *mut c_void) -> i32;
     pub fn rw_world_destroy(world: *mut c_void);
     pub fn rw_world_add(world: *mut c_void, unit: *const UnitState) -> i32;

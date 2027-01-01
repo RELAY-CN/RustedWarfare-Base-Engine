@@ -9,6 +9,8 @@
 #define RW_GRID_SIDE 32u
 #define RW_GRID_CELLS (RW_GRID_SIDE * RW_GRID_SIDE)
 #define RW_UNIT_FLAGS_MASK 8191u
+/* 原版普通队伍上限 100，另有中立和特殊队伍。 */
+enum { FIRST_TEAM=-2, TEAM_LIMIT=100, TEAM_SLOTS=TEAM_LIMIT-FIRST_TEAM };
 
 typedef struct rw_unit_route {
     rw_path_job *job;
@@ -20,6 +22,7 @@ typedef struct rw_world_entry {
     rw_unit_state unit;
     uint64_t creation_order;
     rw_health_state health;
+    rw_income_state income;
     float paid_build_progress;
     rw_target_state targets;
     rw_target_profile target_profile;
@@ -93,6 +96,7 @@ typedef struct rw_world_bank {
     uint32_t event_count, event_capacity;
     uint64_t last_created;
     rw_projectile_list shots;
+    rw_team_economy accounts[TEAM_SLOTS];
 } rw_world_bank;
 
 struct rw_path_job {
@@ -118,6 +122,8 @@ struct rw_world {
     uint32_t used, count, storage_capacity, table_size;
     uint64_t last_group;
     int32_t random_seed;
+    float income_multiplier;
+    uint8_t account_index[TEAM_SLOTS], account_count;
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
@@ -228,6 +234,7 @@ static void compact_active_order(rw_world *w) {
 
 _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
+_Static_assert(sizeof(rw_team_economy)==24 && sizeof(rw_income_state)==12,"economy ABI layout");
 _Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
 _Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
 _Static_assert(sizeof(rw_attachment_state) == 28, "attachment ABI layout");
@@ -236,6 +243,8 @@ _Static_assert(sizeof(rw_transport_rules) == 24, "transport rules ABI layout");
 
 uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
 uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
+uint32_t rw_team_economy_size(void) { return (uint32_t)sizeof(rw_team_economy); }
+uint32_t rw_income_state_size(void) { return (uint32_t)sizeof(rw_income_state); }
 uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
@@ -441,6 +450,7 @@ int32_t rw_world_create(const rw_world_config *config, rw_world **result) {
     rw_world *w = calloc(1, sizeof(*w));
     if (!w) return RW_ALLOCATION;
     w->config = *config;
+    w->income_multiplier=1.0f;
     for (int i = 0; i < RW_MOVE_TYPE_COUNT; ++i) w->object_refresh_tick[i] = -99;
     w->storage_capacity = config->capacity;
     w->grid_x_scale = 1.0f / (float)(width / RW_GRID_SIDE);
@@ -544,6 +554,122 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
 }
 
 uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
+
+/* 索引从一开始，零表示尚未装入。帧只复制已配置的队伍，按队号访问和编码。 */
+static int32_t account_slot(const rw_world *w, int32_t team) {
+    if (team<FIRST_TEAM || team>=TEAM_LIMIT) return RW_INVALID;
+    uint8_t index=w->account_index[team-FIRST_TEAM];
+    return index ? (int32_t)index-1 : RW_NOT_FOUND;
+}
+
+int32_t rw_world_set_team_economy(rw_world *w, int32_t team, const rw_team_economy *economy) {
+    if (!w || w->callback_depth || !economy || !isfinite(economy->credits) || !isfinite(economy->pending_credits))
+        return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot==RW_INVALID) return RW_INVALID;
+    if (slot==RW_NOT_FOUND) {
+        slot=w->account_count++;
+        w->account_index[team-FIRST_TEAM]=w->account_count;
+    }
+    w->current.accounts[slot]=*economy;
+    return RW_OK;
+}
+
+int32_t rw_world_get_team_economy(const rw_world *w, int32_t team, rw_team_economy *economy) {
+    if (!w || !economy) return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot<0) return slot;
+    *economy=w->current.accounts[slot];
+    return RW_OK;
+}
+
+int32_t rw_world_set_income_multiplier(rw_world *w, float multiplier) {
+    if (!w || w->callback_depth || !rw_finite_game_value(multiplier) || multiplier<0) return RW_INVALID;
+    w->income_multiplier=multiplier;
+    return RW_OK;
+}
+
+int32_t rw_world_get_income_multiplier(const rw_world *w, float *multiplier) {
+    if (!w || !multiplier) return RW_INVALID;
+    *multiplier=w->income_multiplier;
+    return RW_OK;
+}
+
+int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *income) {
+    if (!w || w->callback_depth || !income || !rw_finite_game_value(income->timer) ||
+        income->kind>RW_INCOME_COMMAND_CENTER) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *entry=&w->current.entries[slot];
+    if (income->kind==RW_INCOME_NONE) {
+        if (income->level || income->timer!=0.0f) return RW_INVALID;
+    } else if (!(entry->unit.flags&RW_UNIT_ORDERABLE) || !income->level || income->level>3 ||
+               (income->kind==RW_INCOME_COMMAND_CENTER && income->level!=1)) return RW_INVALID;
+    entry->income=*income;
+    return RW_OK;
+}
+
+int32_t rw_world_get_income(const rw_world *w, uint32_t id, rw_income_state *income) {
+    if (!w || !income) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *income=w->current.entries[slot].income;
+    return RW_OK;
+}
+
+static void add_credits(rw_team_economy *account, float amount) {
+    /* 先按 binary32 计算增量，最后一次加法才提升到队伍的 binary64 余额。 */
+    account->credits+=(double)amount;
+    if (account->credits>999999999.0) account->credits=999999999.0;
+}
+
+int32_t rw_world_add_credits(rw_world *w, int32_t team, float amount) {
+    if (!w || w->callback_depth || !isfinite(amount)) return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot<0) return slot;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    add_credits(&w->current.accounts[slot],amount);
+    return RW_OK;
+}
+
+int32_t rw_world_try_spend_credits(rw_world *w, int32_t team, double amount, uint32_t *paid) {
+    if (!w || w->callback_depth || !paid || !isfinite(amount) || amount<0.0) return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot<0) return slot;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    rw_team_economy *account=&w->current.accounts[slot];
+    *paid=account->credits>=amount || amount==0.0;
+    if (*paid) account->credits-=amount;
+    return RW_OK;
+}
+
+static int32_t step_income(rw_world *w, rw_world_entry *entry, float delta) {
+    static const float rates[][3]={
+        [RW_INCOME_EXTRACTOR]={8,12,18},
+        [RW_INCOME_FABRICATOR]={2,7,14},
+        [RW_INCOME_COMMAND_CENTER]={18}
+    };
+    rw_income_state *income=&entry->income;
+    income->timer+=delta;
+    /* 原版每次更新最多结算一个周期，超过的时间留给后续帧。 */
+    const float period=10.0f;
+    if (income->timer<=period-0.1f) return RW_OK;
+    income->timer-=period;
+    if (!rw_finite_game_value(income->timer)) return RW_INVALID;
+    int32_t slot=account_slot(w,entry->unit.team);
+    if (slot<0) return slot;
+    rw_team_economy *account=&w->pending.accounts[slot];
+    float amount=rates[income->kind][income->level-1]*(period/40.0f);
+    int32_t difficulty=account->ai_difficulty;
+    if (difficulty) {
+        float factor=1.0f+(float)difficulty*(difficulty>0 ? 0.4f:0.3f);
+        if (difficulty==3) factor+=1.5f;
+        if (factor<0.1f) factor=0.1f;
+        amount*=factor;
+    }
+    add_credits(account,amount*w->income_multiplier);
+    return RW_OK;
+}
 
 static void update_active_flag(rw_world_entry *entry) {
     if (entry->health.build_progress >= 1) entry->unit.flags |= RW_UNIT_ACTIVE;
@@ -3050,6 +3176,7 @@ int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick) {
 }
 
 static void begin_step(rw_world *w) {
+    memcpy(w->pending.accounts,w->current.accounts,w->account_count*sizeof(*w->current.accounts));
     memcpy(w->pending.entries, w->current.entries, w->used * sizeof(*w->current.entries));
     memcpy(w->pending.heads, w->current.heads, sizeof(w->current.heads));
     memcpy(w->pending.tails, w->current.tails, sizeof(w->current.tails));
@@ -3990,6 +4117,10 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         }
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
+        if (entry->income.kind) {
+            result=step_income(world,entry,delta);
+            if (result!=RW_OK) return result;
+        }
     }
     /* 原版延迟加入的对象在帧末再遍历一遍，新弹也在发射帧移动和命中。 */
     int32_t result=step_projectiles(world,0,delta,last_group);
@@ -4012,6 +4143,12 @@ int32_t rw_world_step(rw_world *world, float delta) {
     int32_t result = step_units(world,delta,tick,&last_group);
     if (result == RW_OK) result = collide_pending(world,delta,time_ms,tick);
     if (result == RW_OK) result = process_events_pending(world);
+    if (result==RW_OK) for (uint32_t i=0;i<world->account_count;++i) {
+        rw_team_economy *account=&world->pending.accounts[i];
+        /* 预计扣款按已提交的更新次数过期，与 delta 无关。 */
+        account->pending_ticks=add_java_int(account->pending_ticks,1);
+        if (account->pending_ticks>1000 && account->pending_credits!=0.0) account->pending_credits=0.0;
+    }
     world->frame = NULL;
     for (unsigned i=0; i<RW_MOVE_TYPE_COUNT; ++i) {
         if (!frame.old_layers[i]) continue;
@@ -4081,6 +4218,12 @@ static void state_hash_i64(rw_state_hasher *hash, int64_t value) {
 
 static void state_hash_float(rw_state_hasher *hash, float value) {
     state_hash_u32(hash, rw_float_bits(value));
+}
+
+static void state_hash_double(rw_state_hasher *hash, double value) {
+    uint64_t raw;
+    memcpy(&raw,&value,sizeof(raw));
+    state_hash_u64(hash,raw);
 }
 
 static void state_hash_bytes(rw_state_hasher *hash, const void *data, size_t count) {
@@ -4211,6 +4354,9 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_float(hash,entry->combat_stats.damage_dealt);
     state_hash_i32(hash,entry->combat_stats.kills);
     state_hash_float(hash,entry->combat_stats.health_delta_age);
+    state_hash_u32(hash,entry->income.kind);
+    state_hash_u32(hash,entry->income.level);
+    state_hash_float(hash,entry->income.timer);
     state_hash_u32(hash, entry->has_health);
     if (entry->has_health) state_hash_health(hash, &entry->health);
     state_hash_float(hash, entry->paid_build_progress);
@@ -4432,6 +4578,16 @@ int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *
         state_hash_float(&hash,p->speed); state_hash_float(&hash,p->lifetime);
         state_hash_float(&hash,p->age); state_hash_float(&hash,p->damage);
         state_hash_flight(&hash,&shot->flight);
+    }
+    state_hash_float(&hash,world->income_multiplier);
+    state_hash_u32(&hash,world->account_count);
+    for (int32_t team=FIRST_TEAM;team<TEAM_LIMIT;++team) {
+        int32_t slot=account_slot(world,team);
+        if (slot<0) continue;
+        const rw_team_economy *account=&world->current.accounts[slot];
+        state_hash_i32(&hash,team);
+        state_hash_double(&hash,account->credits); state_hash_double(&hash,account->pending_credits);
+        state_hash_i32(&hash,account->pending_ticks); state_hash_i32(&hash,account->ai_difficulty);
     }
     *hash_lo = (uint32_t)hash.value;
     *hash_hi = (uint32_t)(hash.value >> 32);

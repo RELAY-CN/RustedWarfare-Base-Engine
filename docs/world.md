@@ -25,9 +25,27 @@
 
 新增返回值：`RW_CAPACITY=-3`（同时存在的单位已满）、`RW_NOT_FOUND=-4`、`RW_ALLOCATION=-5`。其余沿用 `RW_OK`、`RW_INVALID`、`RW_FLOAT_ENV`。访问已销毁指针不在 C 可验证范围内。
 
+## 队伍资金与建筑收入
+
+`rw_world_set_team_economy` / `rw_world_get_team_economy` 按队伍 ID 读写 24 字节账户。普通队伍为 0..99，特殊队伍为 -2 和 -1。账户由宿主显式装入。`credits` 与 `pending_credits` 使用 binary64，后者是待确认指令的预计增量。`pending_ticks` 是 Java 有符号 32 位计数，成功帧末加一，超过 1,000 时清除非零预计增量。`ai_difficulty` 为解析后的难度，普通玩家填 0。
+
+`rw_world_set_income` / `rw_world_get_income` 读写 12 字节 `rw_income_state`。`kind` 和 `level` 决定收入，`timer` 保存建筑已经累计的步长。全零配置关闭收入。存活、已完工、可接单且未运输的单位在自身更新后推进计时。结算到当时的单位所属队伍。缺少账户时，结算帧返回 `RW_NOT_FOUND`，该帧之前的入账与计时一起回滚。
+
+| 建筑 | 一级 | 二级 | 三级 |
+| --- | ---: | ---: | ---: |
+| `RW_INCOME_EXTRACTOR` 矿机 | 8 | 12 | 18 |
+| `RW_INCOME_FABRICATOR` 资源制造仪 | 2 | 7 | 14 |
+| `RW_INCOME_COMMAND_CENTER` 指挥中心 | 18 | — | — |
+
+表中数值为每 40 个模拟时间单位的基础收入。计时严格超过 `10.0f - 0.1f` 时扣除 10，每帧最多结算一次，保留余量。单次增量为基础值乘以 `10/40`。AI 正难度每级增加 0.4，负难度每级降低 0.3，难度 3 额外加 1.5，倍率下限为 0.1。之后再乘世界的 `income_multiplier`，默认 1，由 `rw_world_set_income_multiplier` 设置。全部乘法按 binary32 进行，最后用 binary64 累加余额，上限为 999,999,999。
+
+`rw_world_add_credits` 直接加上有符号 float 并应用同一上限。`rw_world_try_spend_credits` 根据实际余额支付非负 double 费用。余额不足时返回 `RW_OK`、`paid=0`，零费用总能支付。预计资金独立于实际支付。
+
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 10，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 11，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 11 在对象的战斗统计之后写入收入类型、等级和计时。世界末尾写入收入倍率与账户数量，按队号从小到大写入队号和账户字段。`producer` 依次装入单位、生命和收入状态，`income` 更新指定单位的收入设置。`teamEconomy` 接收十进制队号和六个十六进制字，`incomeMultiplier` 设置倍率，`credit` 和 `spend` 调整与支付资金。双精度数值均低 32 位在前。
 
 版本 10 在武器开关后写弹种配置开关，启用时每个武器槽后写入该槽的 `rw_weapon_ammo`。每颗在途弹体的 `rw_projectile_state` 后写 `rw_projectile_flight`。生命周期命令 `ammo` 接收十进制单位 ID、槽数及每槽 13 个十六进制原始字。指定毫秒的生命周期命令保留当前 tick，使中途换目标后的散布继续使用当前对局计数。
 

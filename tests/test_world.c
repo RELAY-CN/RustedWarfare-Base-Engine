@@ -22,14 +22,97 @@ static uint64_t world_hash(const rw_world *world) {
     return ((uint64_t)high << 32) | low;
 }
 
+static void economy_contract(void) {
+    CHECK(sizeof(rw_team_economy)==rw_team_economy_size() && sizeof(rw_income_state)==rw_income_state_size());
+    rw_world *world=NULL;
+    rw_world_config cfg={2,64,64,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&world));
+    rw_team_economy team={100.125,27.5,999,0};
+    CHECK(RW_NOT_FOUND==rw_world_get_team_economy(world,0,&team) && team.credits==100.125);
+    CHECK(RW_INVALID==rw_world_set_team_economy(world,100,&team));
+    CHECK(RW_INVALID==rw_world_set_team_economy(world,-3,&team));
+    uint64_t before=world_hash(world);
+    CHECK(RW_OK==rw_world_set_team_economy(world,0,&team) && before!=world_hash(world));
+    float multiplier=0;
+    CHECK(RW_OK==rw_world_get_income_multiplier(world,&multiplier) && multiplier==1);
+    CHECK(RW_OK==rw_world_set_income_multiplier(world,1.5f));
+    rw_unit_state first=unit(1,100),second=unit(2,180);
+    first.flags=second.flags=RW_UNIT_ACTIVE|RW_UNIT_ORDERABLE;
+    second.team=1;
+    CHECK(RW_OK==rw_world_add(world,&first) && RW_OK==rw_world_add(world,&second));
+    rw_income_state mine={RW_INCOME_EXTRACTOR,2,0};
+    rw_income_state factory={RW_INCOME_FABRICATOR,3,0};
+    CHECK(RW_OK==rw_world_set_income(world,1,&mine));
+    CHECK(RW_OK==rw_world_set_income(world,2,&factory));
+    CHECK(RW_OK==rw_world_step(world,9.9f));
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team));
+    CHECK(team.credits==100.125 && team.pending_ticks==1000 && team.pending_credits==27.5);
+    before=world_hash(world);
+    /* 第二座建筑结算时缺少账户，第一笔和两座建筑的计时均须回滚。 */
+    CHECK(RW_NOT_FOUND==rw_world_step(world,.1f) && before==world_hash(world));
+    CHECK(RW_OK==rw_world_set_team_economy(world,1,&(rw_team_economy){0,0,INT32_MAX,3}));
+    CHECK(RW_OK==rw_world_step(world,.1f));
+    CHECK(RW_OK==rw_world_get_income(world,1,&mine) && mine.timer==0);
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team));
+    CHECK(team.credits==104.625 && team.pending_ticks==1001 && team.pending_credits==0);
+    CHECK(RW_OK==rw_world_get_team_economy(world,1,&team));
+    CHECK(team.credits==(double)(3.5f*3.7f*1.5f) && team.pending_ticks==INT32_MIN);
+    CHECK(RW_OK==rw_world_step(world,35));
+    CHECK(RW_OK==rw_world_get_income(world,2,&factory) && factory.timer==25);
+    CHECK(RW_OK==rw_world_step(world,0));
+    CHECK(RW_OK==rw_world_get_income(world,2,&factory) && factory.timer==15);
+    second.flags|=RW_UNIT_TRANSPORTED;
+    CHECK(RW_OK==rw_world_set(world,&second) && RW_OK==rw_world_step(world,10));
+    CHECK(RW_OK==rw_world_get_income(world,2,&factory) && factory.timer==15);
+    second.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE;
+    second.team=0;
+    CHECK(RW_OK==rw_world_set(world,&second));
+    CHECK(RW_OK==rw_world_set_income(world,1,&(rw_income_state){0}));
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team));
+    double credits=team.credits;
+    CHECK(RW_OK==rw_world_step(world,0));
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==credits+5.25);
+    CHECK(RW_OK==rw_world_set_team_economy(world,-1,&(rw_team_economy){-.25,10,0,0}));
+    uint32_t paid=9;
+    CHECK(RW_OK==rw_world_try_spend_credits(world,-1,0,&paid) && paid==1);
+    CHECK(RW_OK==rw_world_try_spend_credits(world,-1,1,&paid) && paid==0);
+    CHECK(RW_OK==rw_world_add_credits(world,-1,1.5f));
+    CHECK(RW_OK==rw_world_try_spend_credits(world,-1,1.25,&paid) && paid==1);
+    CHECK(RW_OK==rw_world_get_team_economy(world,-1,&team) && team.credits==0);
+    CHECK(RW_OK==rw_world_add_credits(world,-1,1e9f));
+    CHECK(RW_OK==rw_world_get_team_economy(world,-1,&team) && team.credits==999999999.0);
+    before=world_hash(world);
+    CHECK(RW_INVALID==rw_world_try_spend_credits(world,0,NAN,&paid) && paid==1);
+    CHECK(RW_INVALID==rw_world_add_credits(world,0,INFINITY));
+    CHECK(RW_INVALID==rw_world_set_income_multiplier(world,-1));
+    CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){RW_INCOME_COMMAND_CENTER,2,0}));
+    CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){RW_INCOME_EXTRACTOR,0,0}));
+    team.pending_credits=NAN;
+    CHECK(RW_INVALID==rw_world_set_team_economy(world,0,&team) && before==world_hash(world));
+    rw_world_destroy(world);
+
+    /* 队伍的装入顺序不能进入哈希，余额低位须保留 binary64 精度。 */
+    rw_world *other=NULL;
+    CHECK(RW_OK==rw_world_create(&cfg,&world) && RW_OK==rw_world_create(&cfg,&other));
+    for (int32_t id=-2;id<=99;++id) {
+        CHECK(RW_OK==rw_world_set_team_economy(world,id,&(rw_team_economy){.credits=(double)id}));
+        CHECK(RW_OK==rw_world_set_team_economy(other,97-id,&(rw_team_economy){.credits=(double)(97-id)}));
+    }
+    CHECK(world_hash(world)==world_hash(other));
+    CHECK(RW_OK==rw_world_set_team_economy(world,1,&(rw_team_economy){.credits=1.0+DBL_EPSILON}));
+    CHECK(world_hash(world)!=world_hash(other));
+    rw_world_destroy(other);
+    rw_world_destroy(world);
+}
+
 static void state_hash_contract(void) {
     rw_world_config cfg={4,8,8,20,20,7,9};
     rw_world *a=NULL,*b=NULL;
     CHECK(RW_OK == rw_world_create(&cfg,&a));
     CHECK(RW_OK == rw_world_create(&cfg,&b));
-    /* 独立按 LE 字段拼接的 4320 字节空世界向量，锁定编码版本而非 C 内存布局。 */
+    /* 独立按 LE 字段拼接的 4328 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x0099d51593902f15) == empty_hash);
+    CHECK(UINT64_C(0xa3f045eac411e049) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -229,6 +312,7 @@ static void state_hash_contract(void) {
 
 int main(void) {
     state_hash_contract();
+    economy_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;
