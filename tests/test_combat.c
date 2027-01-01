@@ -1022,15 +1022,15 @@ static int cargo_unload(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&w));
     for (uint32_t id=1; id<=3; ++id) {
         rw_unit_state u=world_unit(id);
-        u.motion.x=id==1 ? 65:30;
-        u.motion.y=id==1 ? 60:20;
+        u.motion.x=id==1 ? 65.0f:30.0f;
+        u.motion.y=id==1 ? 60.0f:20.0f;
         u.motion.vx=2;
         if (id==3) u.flags=0;
         rw_health_state h={.health=100,.max_health=100,.build_progress=1};
         CHECK(RW_OK == rw_world_add(w,&u));
         CHECK(RW_OK == rw_world_set_health(w,id,&h));
         CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,0));
-        CHECK(RW_OK == rw_world_set_height(w,id,id==1 ? 3:11));
+        CHECK(RW_OK == rw_world_set_height(w,id,id==1 ? 3.0f:11.0f));
     }
     uint32_t done=99, count, ids[3], parent;
     rw_unload_state state={42,9};
