@@ -9,6 +9,9 @@ _Static_assert(sizeof(rw_target_profile)==24 && _Alignof(rw_target_profile)==4,"
 _Static_assert(sizeof(rw_turret_motion)==20 && _Alignof(rw_turret_motion)==4,"turret motion ABI layout");
 _Static_assert(sizeof(rw_turret_state)==28 && _Alignof(rw_turret_state)==4,"turret state ABI layout");
 _Static_assert(sizeof(rw_turret_runtime)==52 && _Alignof(rw_turret_runtime)==4,"turret runtime ABI layout");
+_Static_assert(sizeof(rw_weapon_state)==40,"weapon ABI layout");
+_Static_assert(sizeof(rw_combat_stats)==16,"combat stats ABI layout");
+_Static_assert(sizeof(rw_projectile_state)==52,"projectile ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
@@ -18,6 +21,51 @@ uint32_t rw_target_profile_size(void) { return (uint32_t)sizeof(rw_target_profil
 uint32_t rw_turret_motion_size(void) { return (uint32_t)sizeof(rw_turret_motion); }
 uint32_t rw_turret_state_size(void) { return (uint32_t)sizeof(rw_turret_state); }
 uint32_t rw_turret_runtime_size(void) { return (uint32_t)sizeof(rw_turret_runtime); }
+uint32_t rw_weapon_state_size(void) { return (uint32_t)sizeof(rw_weapon_state); }
+uint32_t rw_combat_stats_size(void) { return (uint32_t)sizeof(rw_combat_stats); }
+uint32_t rw_projectile_state_size(void) { return (uint32_t)sizeof(rw_projectile_state); }
+
+int rw_valid_weapon(const rw_weapon_state *weapon) {
+    const float values[]={weapon->warmup,weapon->warmup_delay,weapon->warmup_decay,weapon->reload_extra,
+        weapon->barrel_length,weapon->spread,weapon->projectile_speed,weapon->projectile_lifetime,weapon->damage};
+    for (size_t i=0; i<sizeof(values)/sizeof(values[0]); ++i)
+        if (!rw_finite_game_value(values[i])) return 0;
+    return !(weapon->flags & ~(uint32_t)(RW_WEAPON_ENABLED|RW_WEAPON_CONTINUOUS_WARMUP|RW_WEAPON_ALTERNATE)) &&
+        weapon->warmup>=0 && weapon->warmup_delay>=0 && weapon->warmup_decay>=0 && weapon->spread>=0 &&
+        weapon->projectile_speed>=0 && weapon->projectile_lifetime>=0;
+}
+
+int32_t rw_projectile_move(rw_projectile_state *p, const rw_unit_state *target, float height,
+                           float shield, int building, float delta, int *hit) {
+    float x=target->motion.x+p->aim_x, y=target->motion.y+p->aim_y;
+    float distance=rw_distance_sq(p->x,p->y,x,y);
+    float step=p->speed*delta;
+    p->lifetime=rw_approach_zero(p->lifetime,delta);
+    p->heading=rw_bearing(p->x,p->y,x,y);
+    /* 命中判断读取移动前的距离，只有本步越过目标时才将距离置零。 */
+    if (distance<step*step) {
+        step=rw_sqrt(distance);
+        distance=0.0f;
+    }
+    p->x+=rw_cos_deg(p->heading)*step;
+    p->y+=rw_sin_deg(p->heading)*step;
+    float dz=height-p->height;
+    if (dz!=0.0f) {
+        float limit=p->speed*delta;
+        if ((double)distance>0.1) {
+            float vertical=rw_abs(dz)/rw_sqrt(distance)*p->speed*delta;
+            limit=rw_clamp(vertical,-limit,limit);
+        }
+        p->height+=rw_clamp(dz,-limit,limit);
+    }
+    float radius=6.0f;
+    if (building && target->radius*0.8f>radius) radius=target->radius*0.8f;
+    if (shield>10.0f+p->damage) radius=target->radius*1.1f;
+    *hit=distance<radius*radius && rw_abs(height-p->height)<3.0f;
+    p->age+=delta;
+    return rw_finite_game_value(p->x) && rw_finite_game_value(p->y) && rw_finite_game_value(p->height) &&
+        isfinite(p->age) ? RW_OK : RW_INVALID;
+}
 
 int rw_valid_turret_motion(const rw_turret_motion *s) {
     return s && rw_finite_game_value(s->angle) && rw_finite_game_value(s->angular_velocity) &&

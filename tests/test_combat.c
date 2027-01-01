@@ -2301,6 +2301,113 @@ static int turret_tick(void) {
     return 0;
 }
 
+static int weapon_tick(void) {
+    CHECK(sizeof(rw_weapon_state)==rw_weapon_state_size());
+    CHECK(sizeof(rw_combat_stats)==rw_combat_stats_size());
+    CHECK(sizeof(rw_projectile_state)==rw_projectile_state_size());
+    rw_world *w=NULL;
+    rw_world_config config={2,64,64,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&config,&w));
+    rw_unit_state shooter=world_unit(1),victim=world_unit(2);
+    shooter.flags|=RW_UNIT_AUTO_TARGET;
+    victim.team=1;
+    victim.motion.x=40;
+    CHECK(RW_OK==rw_world_add(w,&shooter));
+    CHECK(RW_OK==rw_world_add(w,&victim));
+    rw_health_state health={.health=65,.max_health=100,.build_progress=1};
+    CHECK(RW_OK==rw_world_set_health(w,2,&health));
+    CHECK(RW_OK==rw_world_enable_lifecycle(w,2,RW_DEATH_KEEP_WRECK,1));
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_SEARCH_ENABLED|RW_TARGET_RANGE_LIMITED,
+        .attack_range=160};
+    CHECK(RW_OK==rw_world_set_target_profile(w,1,&profile));
+    CHECK(RW_OK==rw_world_set_targets(w,1,&(rw_target_state){0,1,1},(uint32_t[]){0}));
+    rw_turret_state turret={.motion={.turn_speed=5}};
+    rw_turret_runtime runtime={.linked_turret=-1,.aim_tolerance=5,.reload_delay=10};
+    rw_weapon_state weapon={.warmup_delay=2,.warmup_decay=1,.barrel_length=10,.projectile_speed=10,
+        .projectile_lifetime=60,.damage=40,.flags=RW_WEAPON_ENABLED};
+    CHECK(RW_INVALID==rw_world_set_weapons(w,1,&weapon,1));
+    CHECK(RW_OK==rw_world_set_turrets(w,1,&turret,1));
+    CHECK(RW_OK==rw_world_set_turret_runtime(w,1,&runtime,1));
+    CHECK(RW_OK==rw_world_set_weapons(w,1,&weapon,1));
+    CHECK(RW_INVALID==rw_world_set_turret_runtime(w,1,NULL,0));
+    uint32_t count=0;
+    CHECK(RW_CAPACITY==rw_world_get_weapons(w,1,NULL,0,&count) && count==1);
+    CHECK(RW_OK==rw_world_set_random_seed(w,-100));
+    int32_t seed=0;
+    CHECK(RW_OK==rw_world_get_random_seed(w,&seed) && seed==-100);
+    CHECK(RW_OK==rw_world_set_combat_stats(w,1,&(rw_combat_stats){.random_counter=7}));
+    CHECK(RW_OK==rw_world_step(w,2));
+    CHECK(!rw_world_projectile_count(w));
+    CHECK(RW_OK==rw_world_get_weapons(w,1,&weapon,1,&count) && weapon.warmup==2);
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_projectile_count(w)==1);
+    rw_projectile_state shot;
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot));
+    CHECK(shot.source_id==1 && shot.target_id==2 && shot.turret_index==0 && shot.age==1 && shot.lifetime==59);
+    CHECK(shot.x>19.9f && shot.x<=20 && shot.damage==40);
+    CHECK(RW_OK==rw_world_get_turret_runtime(w,1,&runtime,1,&count) && runtime.reload_timer==9);
+    CHECK(RW_OK==rw_world_get_weapons(w,1,&weapon,1,&count));
+    CHECK(weapon.warmup==0 && (weapon.flags&RW_WEAPON_ALTERNATE));
+    CHECK(RW_OK==rw_world_step(w,3) && rw_world_projectile_count(w)==0);
+    CHECK(RW_NOT_FOUND==rw_world_projectile_at(w,0,&shot) && shot.damage==40);
+    CHECK(RW_OK==rw_world_get_health(w,2,&health) && health.health==25 && health.last_attacker_id==1);
+    rw_combat_stats stats;
+    CHECK(RW_OK==rw_world_get_combat_stats(w,1,&stats) && stats.damage_dealt==40 && stats.kills==0);
+    CHECK(RW_OK==rw_world_step(w,6) && !rw_world_projectile_count(w));
+    CHECK(RW_OK==rw_world_step(w,2) && !rw_world_projectile_count(w));
+    CHECK(RW_OK==rw_world_step(w,4) && !rw_world_projectile_count(w));
+    rw_object_state wreck;
+    CHECK(RW_OK==rw_world_get_object(w,2,&wreck) && wreck.health.dead && wreck.health.health==0);
+    CHECK(RW_OK==rw_world_get_combat_stats(w,1,&stats) && stats.damage_dealt==80 && stats.kills==1);
+    CHECK(stats.random_counter==7 && rw_world_count(w)==1);
+    weapon.projectile_lifetime=-1;
+    CHECK(RW_INVALID==rw_world_set_weapons(w,1,&weapon,1));
+    CHECK(RW_OK==rw_world_set_weapons(w,1,NULL,0));
+    CHECK(RW_OK==rw_world_set_turret_runtime(w,1,NULL,0));
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int projectile_references(void) {
+    rw_world *w=NULL;
+    rw_world_config config={2,64,64,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&config,&w));
+    rw_unit_state shooter=world_unit(1),victim=world_unit(2);
+    shooter.flags|=RW_UNIT_AUTO_TARGET;
+    victim.motion.x=30;
+    victim.team=1;
+    CHECK(RW_OK==rw_world_add(w,&shooter));
+    CHECK(RW_OK==rw_world_add(w,&victim));
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED,.attack_range=100};
+    CHECK(RW_OK==rw_world_set_target_profile(w,1,&profile));
+    CHECK(RW_OK==rw_world_set_targets(w,1,&(rw_target_state){2,1,1},(uint32_t[]){2}));
+    rw_turret_state turret={.motion={.turn_speed=5}};
+    rw_turret_runtime runtime={.linked_turret=-1,.aim_tolerance=5,.reload_delay=20};
+    rw_weapon_state weapon={.projectile_speed=10,.projectile_lifetime=4,.damage=50,.flags=RW_WEAPON_ENABLED};
+    CHECK(RW_OK==rw_world_set_turrets(w,1,&turret,1));
+    CHECK(RW_OK==rw_world_set_turret_runtime(w,1,&runtime,1));
+    CHECK(RW_OK==rw_world_set_weapons(w,1,&weapon,1));
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_projectile_count(w)==1);
+    rw_projectile_state before,after;
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&before));
+    CHECK(RW_NOT_FOUND==rw_world_step(w,3));
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&after) && !memcmp(&before,&after,sizeof(before)));
+    rw_health_state health={.health=60,.max_health=60,.build_progress=1};
+    CHECK(RW_OK==rw_world_set_health(w,2,&health));
+    CHECK(RW_OK==rw_world_enable_lifecycle(w,2,0,1));
+    /* 强制回收已退出活列表的发射者，弹体单独保留其身份直到命中。 */
+    CHECK(RW_OK==rw_world_remove(w,1));
+    rw_unit_state other=world_unit(3);
+    CHECK(RW_OK==rw_world_add(w,&other));
+    rw_object_state source;
+    CHECK(RW_OK==rw_world_get_object(w,1,&source) && source.lifecycle.removed);
+    CHECK(RW_OK==rw_world_step(w,3) && rw_world_projectile_count(w)==0);
+    CHECK(RW_OK==rw_world_get_health(w,2,&health) && health.health==10 && health.last_attacker_id==1);
+    rw_combat_stats stats;
+    CHECK(RW_OK==rw_world_get_combat_stats(w,1,&stats) && stats.damage_dealt==50);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int death_fall(void) {
     CHECK(24 == rw_death_fall_state_size());
     for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
@@ -2456,7 +2563,7 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() && !turret_tick() &&
-          !attachment_transport());
+          !weapon_tick() && !projectile_references() && !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

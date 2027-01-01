@@ -148,13 +148,13 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 8u
+#define RW_WORLD_STATE_HASH_VERSION 9u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**
  * 计算当前已提交世界的 FNV-1a 64 位校验值；不修改世界，宿主须串行调用。
  * 标量按 little-endian 编码，binary32 保留原始位（包括 +0/-0）。覆盖全部保留对象、
- * 更新顺序、空间桶、事件、路径作业和地图状态；配置的容量上限属于输入。
+ * 更新顺序、随机种子、武器、在途投射物、空间桶、事件、路径作业和地图状态。配置的容量上限属于输入。
  * 排除地址、padding、分配容量、pending 和由地形派生的惰性连通区缓存。
  * 动态清舱条件仅记录是否安装：宿主必须另行校验回调逻辑、context 和外部状态。
  * 此非密码学校验值不是存档格式或原版校验协议，相同值不能保证没有碰撞。
@@ -173,7 +173,7 @@ RW_API int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uin
  * @return RW_OK 或负错误码。
  */
 RW_API int32_t rw_world_collide(rw_world *world, float delta, int32_t time_ms, int32_t tick);
-/** 推进时钟、目标阶段、移动、已装入的地形阻挡、空间索引与两遍碰撞。
+/** 推进时钟、目标和武器、移动、投射物命中、已装入的地形阻挡、空间索引与两遍碰撞。
  * @param world 有效世界，同实例调用由宿主串行化。
  * @param delta 原版帧步长，单位与 rw_motion_step 保持一致。
  * @return RW_OK 或负错误码。

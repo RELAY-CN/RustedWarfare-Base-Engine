@@ -75,6 +75,34 @@ pub struct TurretRuntime {
 pub const TURRET_RETURN_TO_IDLE: u32 = 1;
 pub const TURRET_ALIGNED: u32 = 2;
 
+/// 普通地面直射武器。预热和交替发射位随模拟推进。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct WeaponState {
+    pub warmup: f32, pub warmup_delay: f32, pub warmup_decay: f32, pub reload_extra: f32,
+    pub barrel_length: f32, pub spread: f32, pub projectile_speed: f32, pub projectile_lifetime: f32,
+    pub damage: f32, pub flags: u32,
+}
+
+pub const WEAPON_ENABLED: u32 = 1;
+pub const WEAPON_CONTINUOUS_WARMUP: u32 = 2;
+pub const WEAPON_ALTERNATE: u32 = 4;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CombatStats {
+    pub random_counter: i32, pub damage_dealt: f32, pub kills: i32, pub health_delta_age: f32,
+}
+
+/// 按发射顺序枚举的已提交弹体。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct ProjectileState {
+    pub source_id: u32, pub target_id: u32, pub turret_index: u32,
+    pub x: f32, pub y: f32, pub height: f32, pub heading: f32, pub aim_x: f32, pub aim_y: f32,
+    pub speed: f32, pub lifetime: f32, pub age: f32, pub damage: f32,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
@@ -85,6 +113,9 @@ unsafe extern "C" {
     pub fn rw_turret_motion_size() -> u32;
     pub fn rw_turret_state_size() -> u32;
     pub fn rw_turret_runtime_size() -> u32;
+    pub fn rw_weapon_state_size() -> u32;
+    pub fn rw_combat_stats_size() -> u32;
+    pub fn rw_projectile_state_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
                           remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
@@ -114,4 +145,13 @@ unsafe extern "C" {
     pub fn rw_world_set_turret_runtime(world: *mut c_void, id: u32, runtime: *const TurretRuntime, count: u32) -> c_int;
     pub fn rw_world_get_turret_runtime(world: *const c_void, id: u32, runtime: *mut TurretRuntime,
                                        capacity: u32, count: *mut u32) -> c_int;
+    pub fn rw_world_set_weapons(world: *mut c_void, id: u32, weapons: *const WeaponState, count: u32) -> c_int;
+    pub fn rw_world_get_weapons(world: *const c_void, id: u32, weapons: *mut WeaponState,
+                                capacity: u32, count: *mut u32) -> c_int;
+    pub fn rw_world_set_random_seed(world: *mut c_void, seed: i32) -> c_int;
+    pub fn rw_world_get_random_seed(world: *const c_void, seed: *mut i32) -> c_int;
+    pub fn rw_world_set_combat_stats(world: *mut c_void, id: u32, stats: *const CombatStats) -> c_int;
+    pub fn rw_world_get_combat_stats(world: *const c_void, id: u32, stats: *mut CombatStats) -> c_int;
+    pub fn rw_world_projectile_count(world: *const c_void) -> u32;
+    pub fn rw_world_projectile_at(world: *const c_void, ordinal: u32, shot: *mut ProjectileState) -> c_int;
 }

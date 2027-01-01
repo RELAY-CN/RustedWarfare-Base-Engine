@@ -18,6 +18,7 @@ typedef struct rw_unit_route {
 
 typedef struct rw_world_entry {
     rw_unit_state unit;
+    uint64_t creation_order;
     rw_health_state health;
     float paid_build_progress;
     rw_target_state targets;
@@ -25,6 +26,8 @@ typedef struct rw_world_entry {
     uint32_t *turret_targets;
     rw_turret_state *turrets;
     rw_turret_runtime *turret_runtime;
+    rw_weapon_state *weapons;
+    rw_combat_stats combat_stats;
     uint32_t turret_state_count, turret_offset;
     float target_timer;
     float attack_timer;
@@ -69,6 +72,16 @@ typedef struct rw_world_entry {
     int32_t object_previous, object_next;
 } rw_world_entry;
 
+typedef struct rw_projectile {
+    uint64_t creation_order;
+    rw_projectile_state state;
+} rw_projectile;
+
+typedef struct rw_projectile_list {
+    rw_projectile *items;
+    uint32_t count, capacity, offset;
+} rw_projectile_list;
+
 typedef struct rw_world_bank {
     rw_world_entry *entries;
     int32_t heads[RW_GRID_CELLS], tails[RW_GRID_CELLS];
@@ -76,6 +89,8 @@ typedef struct rw_world_bank {
     uint32_t object_count;
     rw_queued_event *events;
     uint32_t event_count, event_capacity;
+    uint64_t last_created;
+    rw_projectile_list shots;
 } rw_world_bank;
 
 struct rw_path_job {
@@ -92,6 +107,7 @@ typedef struct rw_path_frame {
     int32_t refresh_ticks[RW_MOVE_TYPE_COUNT], tick, time_ms;
     uint8_t clearance_changes[RW_MOVE_TYPE_COUNT], building_changes[RW_MOVE_TYPE_COUNT];
     int routes_changed, search_index_ready;
+    uint32_t next_shot, kept_shots;
 } rw_path_frame;
 
 struct rw_world {
@@ -99,6 +115,7 @@ struct rw_world {
     float grid_x_scale, grid_y_scale;
     uint32_t used, count, storage_capacity, table_size;
     uint64_t last_group;
+    int32_t random_seed;
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
@@ -163,6 +180,8 @@ static void free_entry_resources(rw_world_entry *entry) {
     entry->turrets = NULL;
     free(entry->turret_runtime);
     entry->turret_runtime = NULL;
+    free(entry->weapons);
+    entry->weapons = NULL;
     entry->turret_offset = 0;
     entry->turret_state_count = 0;
     free(entry->attachments);
@@ -227,11 +246,14 @@ uint32_t rw_event_state_size(void) { return (uint32_t)sizeof(rw_event_state); }
 uint32_t rw_event_listener_size(void) { return (uint32_t)sizeof(rw_event_listener); }
 uint32_t rw_queued_event_size(void) { return (uint32_t)sizeof(rw_queued_event); }
 
-static int32_t add_java_int(int32_t a, int32_t b) {
-    uint32_t raw = (uint32_t)a + (uint32_t)b;
+static int32_t java_signed(uint32_t raw) {
     int32_t result;
     memcpy(&result, &raw, sizeof(result));
     return result;
+}
+
+static int32_t add_java_int(int32_t a, int32_t b) {
+    return java_signed((uint32_t)a+(uint32_t)b);
 }
 
 static rw_body body_view(const rw_world_entry *entry) {
@@ -296,6 +318,12 @@ static void mark_unit_references(rw_world *w, const rw_unit_state *unit, uint32_
 static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
     for (uint32_t i = 0; i < w->used; ++i) w->current.entries[i].marked = 0;
     uint32_t length = 0;
+    /* 在途弹体要保留发射者和目标，即使此时已不在活列表。 */
+    for (uint32_t i=0; i<w->current.shots.count; ++i) {
+        const rw_projectile_state *p=&w->current.shots.items[w->current.shots.offset+i].state;
+        mark_reference(w,p->source_id,&length);
+        mark_reference(w,p->target_id,&length);
+    }
     /* 全对象列表中的残骸也拥有生命周期，不能因已离开活列表而被回收。 */
     for (int32_t i = w->current.object_head; i >= 0; i = w->current.entries[i].object_next)
         mark_reference(w, w->current.entries[i].unit.id, &length);
@@ -443,18 +471,20 @@ void rw_world_destroy(rw_world *world) {
     free(world->table); free(world->order); free(world->queue);
     free(world->ground_flags);
     free(world->current.events);
+    free(world->current.shots.items);
     free(world->current.entries); free(world->pending.entries); free(world);
 }
 
 int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
     if (!world || world->callback_depth || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
-    if (world->count == world->config.capacity) return RW_CAPACITY;
+    if (world->count == world->config.capacity || world->current.last_created==UINT64_MAX) return RW_CAPACITY;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     uint32_t slot;
     int32_t status = reserve_slot(world, unit, &slot);
     if (status != RW_OK) return status;
     rw_world_entry *e = &world->current.entries[slot];
-    *e = (rw_world_entry){.unit=*unit, .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
+    *e = (rw_world_entry){.unit=*unit, .creation_order=++world->current.last_created,
+                          .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
                           .paid_build_progress=1, .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
                           .terrain={.movement_type=RW_MOVE_LAND}, .transport={.slots_needed=1},
                           .unload={.angle=180,.move_distance=70},
@@ -749,6 +779,7 @@ int32_t rw_world_set_turret_runtime(rw_world *w, uint32_t id, const rw_turret_ru
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
     rw_world_entry *entry=&w->current.entries[slot];
+    if (entry->weapons && !count) return RW_INVALID;
     if (count && (!(entry->unit.flags & RW_UNIT_ORDERABLE) || count!=entry->turret_state_count ||
         count!=entry->targets.turret_count || !entry->turret_targets)) return RW_INVALID;
     for (uint32_t i=0; i<count; ++i) {
@@ -782,6 +813,77 @@ int32_t rw_world_get_turret_runtime(const rw_world *w, uint32_t id, rw_turret_ru
     *count=entry->turret_runtime ? entry->turret_state_count : 0;
     if (capacity<*count) return RW_CAPACITY;
     if (*count) memcpy(runtime,entry->turret_runtime+entry->turret_offset,(size_t)*count*sizeof(*runtime));
+    return RW_OK;
+}
+
+int32_t rw_world_set_weapons(rw_world *w, uint32_t id, const rw_weapon_state *weapons, uint32_t count) {
+    if (!w || w->callback_depth || (count && (!weapons || SIZE_MAX/count<2*sizeof(*weapons)))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *e=&w->current.entries[slot];
+    if (count && (!e->turret_runtime || count!=e->turret_state_count)) return RW_INVALID;
+    for (uint32_t i=0; i<count; ++i) if (!rw_valid_weapon(&weapons[i])) return RW_INVALID;
+    rw_weapon_state *copy=NULL;
+    if (count) {
+        size_t bytes=(size_t)count*sizeof(*weapons);
+        copy=malloc(2*bytes);
+        if (!copy) return RW_ALLOCATION;
+        memcpy(copy+e->turret_offset,weapons,bytes);
+    }
+    free(e->weapons);
+    e->weapons=copy;
+    return RW_OK;
+}
+
+int32_t rw_world_get_weapons(const rw_world *w, uint32_t id, rw_weapon_state *weapons,
+                             uint32_t capacity, uint32_t *count) {
+    if (!w || !count || (capacity && (!weapons || SIZE_MAX/capacity<sizeof(*weapons) ||
+        rw_ranges_overlap(weapons,(size_t)capacity*sizeof(*weapons),count,sizeof(*count))))) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *e=&w->current.entries[slot];
+    *count=e->weapons ? e->turret_state_count : 0;
+    if (capacity<*count) return RW_CAPACITY;
+    if (*count) memcpy(weapons,e->weapons+e->turret_offset,(size_t)*count*sizeof(*weapons));
+    return RW_OK;
+}
+
+int32_t rw_world_set_random_seed(rw_world *w, int32_t seed) {
+    if (!w || w->callback_depth) return RW_INVALID;
+    w->random_seed=seed;
+    return RW_OK;
+}
+
+int32_t rw_world_get_random_seed(const rw_world *w, int32_t *seed) {
+    if (!w || !seed) return RW_INVALID;
+    *seed=w->random_seed;
+    return RW_OK;
+}
+
+int32_t rw_world_set_combat_stats(rw_world *w, uint32_t id, const rw_combat_stats *stats) {
+    if (!w || w->callback_depth || !stats || !isfinite(stats->damage_dealt) ||
+        !isfinite(stats->health_delta_age) || stats->health_delta_age<0) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    w->current.entries[slot].combat_stats=*stats;
+    return RW_OK;
+}
+
+int32_t rw_world_get_combat_stats(const rw_world *w, uint32_t id, rw_combat_stats *stats) {
+    if (!w || !stats) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *stats=w->current.entries[slot].combat_stats;
+    return RW_OK;
+}
+
+uint32_t rw_world_projectile_count(const rw_world *w) { return w ? w->current.shots.count : 0; }
+
+int32_t rw_world_projectile_at(const rw_world *w, uint32_t ordinal, rw_projectile_state *projectile) {
+    if (!w || !projectile) return RW_INVALID;
+    const rw_projectile_list *shots=&w->current.shots;
+    if (ordinal>=shots->count) return RW_NOT_FOUND;
+    *projectile=shots->items[shots->offset+ordinal].state;
     return RW_OK;
 }
 
@@ -2071,7 +2173,7 @@ static int32_t clear_lifecycle_pending(rw_world *w, rw_world_entry *e, uint64_t 
 }
 
 static int valid_event(uint32_t event) {
-    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_TEAM_CHANGED;
+    return event >= RW_EVENT_DESTROYED && event <= RW_EVENT_KILLED_UNIT;
 }
 
 int32_t rw_world_set_events(rw_world *w, uint32_t id, const rw_event_state *state,
@@ -2688,21 +2790,30 @@ int32_t rw_world_check_death(rw_world *w, uint32_t id) {
     return health_death_requested(e->death_policy,&e->health) ? rw_world_kill(w,id):RW_OK;
 }
 
+static int32_t damage_pending(rw_world *w, uint32_t slot, float amount, const rw_damage_factors *factors,
+                              uint32_t attacker_id, rw_damage_result *damage, uint64_t *last_group) {
+    rw_world_entry *target=&w->pending.entries[slot];
+    int32_t time=w->frame ? w->frame->time_ms : w->config.time_ms;
+    int32_t result=rw_health_damage(&target->health,amount,factors,attacker_id,time,damage);
+    if (result!=RW_OK) return result;
+    damage->death_requested=health_death_requested(target->death_policy,&target->health);
+    if (!damage->death_requested) return RW_OK;
+    result=lifecycle_pending(w,slot,last_group,KILL_OBJECT);
+    if (result==RW_OK && w->frame && (target->death_policy&RW_DEATH_BUILDING))
+        result=notify_frame_building_change(w,target);
+    return result;
+}
+
 int32_t rw_world_damage(rw_world *w, uint32_t id, float amount, const rw_damage_factors *factors,
                         uint32_t attacker_id, rw_damage_result *result) {
     if (!w || w->callback_depth || !result || (factors && rw_ranges_overlap(factors,sizeof(*factors),result,sizeof(*result)))) return RW_INVALID;
     int32_t slot = lifecycle_slot(w,id);
     if (slot < 0) return slot;
     if (attacker_id && find_slot(w,attacker_id) < 0) return RW_NOT_FOUND;
-    rw_health_state health = w->current.entries[slot].health;
     rw_damage_result damage;
-    int32_t status = rw_health_damage(&health,amount,factors,attacker_id,w->config.time_ms,&damage);
-    if (status != RW_OK) return status;
-    damage.death_requested=health_death_requested(w->current.entries[slot].death_policy,&health);
     begin_step(w);
-    w->pending.entries[slot].health = health;
     uint64_t last_group = w->last_group;
-    if (damage.death_requested) status = lifecycle_pending(w,(uint32_t)slot,&last_group,KILL_OBJECT);
+    int32_t status=damage_pending(w,(uint32_t)slot,amount,factors,attacker_id,&damage,&last_group);
     status = finish_lifecycle(w,last_group,status);
     if (status != RW_OK) return status;
     if (damage.death_requested && (w->current.entries[slot].death_policy & RW_DEATH_BUILDING))
@@ -2901,10 +3012,13 @@ static void begin_step(rw_world *w) {
     w->pending.events = w->current.events;
     w->pending.event_count = w->current.event_count;
     w->pending.event_capacity = w->current.event_capacity;
+    w->pending.last_created = w->current.last_created;
+    w->pending.shots = w->current.shots;
 }
 
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick) {
     if (w->pending.events != w->current.events) free(w->current.events);
+    if (w->pending.shots.items != w->current.shots.items) free(w->current.shots.items);
     rw_world_bank temporary = w->current;
     w->current = w->pending; w->pending = temporary;
     w->config.time_ms = time_ms; w->config.tick = tick;
@@ -3081,6 +3195,7 @@ static int32_t step_idle_turrets(rw_world_entry *entry, float delta) {
     uint32_t next=count-old;
     memcpy(entry->turrets+next,entry->turrets+old,count*sizeof(*entry->turrets));
     memcpy(entry->turret_runtime+next,entry->turret_runtime+old,count*sizeof(*entry->turret_runtime));
+    if (entry->weapons) memcpy(entry->weapons+next,entry->weapons+old,count*sizeof(*entry->weapons));
     entry->turret_offset=next;
     for (uint32_t i=0; i<count; ++i) {
         rw_turret_runtime *r=&entry->turret_runtime[next+i];
@@ -3125,6 +3240,62 @@ static rw_vec2 turret_origin(const rw_motion *unit, const rw_turret_state *state
     return origin;
 }
 
+/* 散布逐次窄化坐标加法，再按 Java int 回绕。余数使用有符号值，区间上界不含。 */
+static float shot_offset(const rw_world *w, const rw_world_entry *e, float range, uint32_t salt) {
+    int32_t low=rw_java_int(-range), high=rw_java_int(range);
+    if (low>=high) return (float)low;
+    uint32_t tick=(uint32_t)w->frame->tick+1u, id=e->unit.id;
+    int32_t value=java_signed((uint32_t)w->random_seed+id*1313u);
+    const rw_motion *pos=&e->unit.motion;
+    value=rw_java_int((float)value+pos->x*13.0f);
+    value=rw_java_int((float)value+pos->y*13.0f);
+    value=rw_java_int((float)value+pos->x*130.0f);
+    value=rw_java_int((float)value+pos->y*130.0f);
+    uint32_t raw=(uint32_t)value+(uint32_t)e->combat_stats.random_counter*(13131u+tick);
+    raw+=salt*(133u*(uint32_t)high+id+1u+tick*1313u);
+    raw+=tick*13u+(uint32_t)(java_signed(tick)%10);
+    int32_t width=java_signed((uint32_t)high-(uint32_t)low);
+    int32_t remainder=(int32_t)((int64_t)java_signed(raw)%width);
+    return (float)(low+(remainder<0 ? -remainder : remainder));
+}
+
+static int32_t fire_weapon(rw_world *w, rw_world_entry *entry, uint32_t index) {
+    rw_projectile_list *shots=&w->pending.shots;
+    if (w->pending.last_created==UINT64_MAX || shots->count==INT32_MAX) return RW_CAPACITY;
+    if (shots->count==shots->capacity) {
+        /* 连续射击复用两段存储。扩容时保留已提交段，整帧成功后才释放。 */
+        uint32_t capacity=shots->capacity ? shots->capacity*2u : 8u;
+        if (SIZE_MAX/capacity<2*sizeof(*shots->items)) return RW_ALLOCATION;
+        rw_projectile *copy=malloc((size_t)capacity*2*sizeof(*copy));
+        if (!copy) return RW_ALLOCATION;
+        if (shots->count) memcpy(copy,shots->items+shots->offset,shots->count*sizeof(*copy));
+        if (shots->items!=w->current.shots.items) free(shots->items);
+        *shots=(rw_projectile_list){copy,shots->count,capacity,0};
+    }
+    uint32_t slot=entry->turret_offset+index;
+    rw_weapon_state *weapon=&entry->weapons[slot];
+    rw_turret_runtime *runtime=&entry->turret_runtime[slot];
+    const rw_turret_state *state=&entry->turrets[slot];
+    runtime->reload_timer=runtime->reload_delay+weapon->reload_extra;
+    if (!rw_finite_game_value(runtime->reload_timer)) return RW_INVALID;
+    rw_vec2 origin=turret_origin(&entry->unit.motion,state,runtime);
+    float x=origin.x+rw_cos_deg(state->motion.angle)*weapon->barrel_length;
+    float y=origin.y+rw_sin_deg(state->motion.angle)*weapon->barrel_length;
+    if (!rw_finite_game_value(x) || !rw_finite_game_value(y)) return RW_INVALID;
+    shots->items[shots->offset+shots->count++]=(rw_projectile){
+        .creation_order=++w->pending.last_created,
+        .state={.source_id=entry->unit.id,.target_id=entry->turret_targets[index],.turret_index=index,
+            .x=x,.y=y,.aim_x=runtime->aim_x,.aim_y=runtime->aim_y,.speed=weapon->projectile_speed,
+            .lifetime=weapon->projectile_lifetime,.damage=weapon->damage}};
+    /* 本发沿用瞄准时的偏移，下一发按主目标半径重取。 */
+    int32_t primary=find_slot(w,entry->targets.attack_target_id);
+    float range=w->pending.entries[primary].unit.radius*weapon->spread;
+    runtime->aim_x=shot_offset(w,entry,range,index+1u);
+    runtime->aim_y=shot_offset(w,entry,range,index+2u);
+    weapon->flags^=RW_WEAPON_ALTERNATE;
+    return valid_turret_runtime(runtime) ? RW_OK : RW_INVALID;
+}
+
 static int32_t track_turrets(rw_world *w, rw_world_entry *entry, float delta, int assign, int in_range) {
     rw_turret_runtime *runtime=entry->turret_runtime+entry->turret_offset;
     rw_turret_state *states=entry->turrets+entry->turret_offset;
@@ -3160,12 +3331,33 @@ static int32_t track_turrets(rw_world *w, rw_world_entry *entry, float delta, in
         }
         if (rw_abs(remaining)<r->aim_tolerance) r->flags|=RW_TURRET_ALIGNED;
     }
-    /* 关联槽在所有主槽完成瞄准之后才读取主槽的朝向。 */
+    /* 关联槽在所有主槽完成瞄准后才读取其朝向。任一槽就绪都会阻止全单位预热消退。 */
+    int hold=0;
+    rw_weapon_state *weapons=entry->weapons ? entry->weapons+entry->turret_offset : NULL;
     for (uint32_t i=0; i<entry->turret_state_count; ++i) {
         int32_t parent=runtime[i].linked_turret;
-        if (parent!=-1 && entry->turret_targets[i] && (runtime[parent].flags&RW_TURRET_ALIGNED))
-            states[i].motion.angle=states[parent].motion.angle;
+        uint32_t aim=parent==-1 ? i : (uint32_t)parent;
+        if (!entry->turret_targets[i] || !(runtime[aim].flags&RW_TURRET_ALIGNED)) continue;
+        if (parent!=-1) states[i].motion.angle=states[parent].motion.angle;
+        if (!weapons) continue;
+        rw_weapon_state *weapon=&weapons[i];
+        int ready=runtime[i].reload_timer==0.0f;
+        hold|=ready;
+        int continuous=(weapon->flags&RW_WEAPON_CONTINUOUS_WARMUP)!=0;
+        int enabled=ready && (weapon->flags&RW_WEAPON_ENABLED);
+        if (!continuous && !enabled) continue;
+        if (weapon->warmup<weapon->warmup_delay) {
+            weapon->warmup+=delta;
+            if (!rw_finite_game_value(weapon->warmup)) return RW_INVALID;
+            if (!continuous) continue;
+        } else weapon->warmup=continuous ? weapon->warmup_delay : 0.0f;
+        if (!enabled) continue;
+        int32_t result=fire_weapon(w,entry,i);
+        if (result!=RW_OK) return result;
     }
+    if (weapons && !hold) for (uint32_t i=0; i<entry->turret_state_count; ++i)
+        if (weapons[i].warmup!=0.0f)
+            weapons[i].warmup=rw_approach_zero(weapons[i].warmup,weapons[i].warmup_decay*delta);
     return RW_OK;
 }
 
@@ -3197,7 +3389,8 @@ static int32_t step_targets(rw_world *world, rw_world_entry *entry, float delta)
     }
     entry->target_timer=rw_approach_zero(entry->target_timer,delta);
     entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
-    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED)) return RW_OK;
+    if (!(profile->flags & RW_TARGET_ATTACK_ENABLED))
+        return entry->weapons ? track_turrets(world,entry,delta,0,0) : RW_OK;
     float interval=20.0f+fmodf(pos->x,5.0f)+fmodf(pos->y,5.0f);
     if ((!entry->targets.attack_target_id || out_of_range) && entry->target_timer==0.0f &&
         (profile->flags & RW_TARGET_SEARCH_ENABLED)) {
@@ -3550,12 +3743,71 @@ static int32_t step_death_fall(rw_world *w, uint32_t slot, float delta, uint64_t
         rw_valid_motion(motion) ? RW_OK : RW_INVALID;
 }
 
+static int32_t projectile_hit(rw_world *w, const rw_projectile_state *shot, uint32_t slot, uint64_t *last_group) {
+    rw_world_entry *target=&w->pending.entries[slot];
+    if (target->unit.flags&RW_UNIT_DEAD) return RW_OK;
+    if (!target->lifecycle_enabled) return RW_NOT_FOUND;
+    if (shot->damage<0.0f) return rw_health_repair(&target->health,-shot->damage,NULL);
+    int alive=target->health.health>0.0f;
+    rw_damage_result damage;
+    int32_t result=damage_pending(w,slot,shot->damage,NULL,shot->source_id,&damage,last_group);
+    if (result!=RW_OK) return result;
+    uint32_t source=(uint32_t)find_slot(w,shot->source_id);
+    rw_combat_stats *stats=&w->pending.entries[source].combat_stats;
+    /* 伤害统计使用弹头标称值，含护盾吸收和溢出。击杀事件在目标死亡回调后入队。 */
+    stats->damage_dealt+=shot->damage;
+    if (!isfinite(stats->damage_dealt)) return RW_INVALID;
+    if (!alive || (!target->health.dead && target->health.health>=0.0f)) return RW_OK;
+    stats->kills=add_java_int(stats->kills,1);
+    return emit_event_pending(w,source,RW_EVENT_KILLED_UNIT,shot->target_id);
+}
+
+static int32_t step_projectiles(rw_world *w, uint64_t before, float delta, uint64_t *last_group) {
+    rw_projectile_list *shots=&w->pending.shots;
+    rw_path_frame *frame=w->frame;
+    while (frame->next_shot<shots->count) {
+        rw_projectile *current=&shots->items[shots->offset+frame->next_shot];
+        if (before && current->creation_order>=before) break;
+        ++frame->next_shot;
+        rw_projectile_state *p=&current->state;
+        uint32_t slot=(uint32_t)find_slot(w,p->target_id);
+        const rw_world_entry *target=&w->pending.entries[slot];
+        int hit;
+        int32_t result=rw_projectile_move(p,&target->unit,target->height,target->health.shield,
+                                          target->footprint.kind==RW_FOOTPRINT_BUILDING,delta,&hit);
+        if (result!=RW_OK) return result;
+        if (hit) {
+            result=projectile_hit(w,p,slot,last_group);
+            if (result!=RW_OK) return result;
+        } else if (p->lifetime!=0.0f) {
+            shots->items[shots->offset+frame->kept_shots++]=*current;
+        }
+    }
+    return RW_OK;
+}
+
 static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *last_group) {
+    rw_projectile_list *shots=&world->pending.shots;
+    shots->offset=shots->capacity-shots->offset;
+    if (shots->count) memcpy(shots->items+shots->offset,shots->items+world->current.shots.offset,
+                             shots->count*sizeof(*shots->items));
     /* 用帧首全对象顺序，确保残骸清舱与后续活单位更新保持创建次序；移除不会截断遍历。 */
     for (int32_t slot=world->current.object_head; slot>=0; slot=world->current.entries[slot].object_next) {
         rw_world_entry *entry = &world->pending.entries[slot];
+        if (world->frame->next_shot<world->current.shots.count) {
+            int32_t result=step_projectiles(world,entry->creation_order,delta,last_group);
+            if (result!=RW_OK) return result;
+        }
         if (!entry->present) continue;
         rw_unit_state *u = &entry->unit;
+        if (entry->lifecycle_enabled && !entry->health.dead && entry->health.health_delta!=0.0f) {
+            float *age=&entry->combat_stats.health_delta_age;
+            float amount=entry->health.max_health * *age * 0.005f * delta;
+            entry->health.health_delta=rw_approach_zero(entry->health.health_delta,amount);
+            *age+=delta+0.2f * *age * delta;
+            if (entry->health.health_delta==0.0f) *age=0.0f;
+            if (!isfinite(*age) || !rw_valid_health(&entry->health)) return RW_INVALID;
+        }
         /* 基类先检查生命；前序载具清舱的后序货物可以同帧死亡并继续坠落。 */
         if (entry->lifecycle_enabled && !entry->health.dead &&
             health_death_requested(entry->death_policy,&entry->health)) {
@@ -3646,7 +3898,10 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
     }
-    return RW_OK;
+    /* 原版延迟加入的对象在帧末再遍历一遍，新弹也在发射帧移动和命中。 */
+    int32_t result=step_projectiles(world,0,delta,last_group);
+    shots->count=world->frame->kept_shots;
+    return result;
 }
 
 int32_t rw_world_step(rw_world *world, float delta) {
@@ -3684,6 +3939,8 @@ int32_t rw_world_step(rw_world *world, float delta) {
     }
     finish_entry_changes(world,result);
     if (result != RW_OK) {
+        if (world->pending.shots.items!=world->current.shots.items) free(world->pending.shots.items);
+        world->pending.shots=world->current.shots;
         discard_event_changes(world);
         memcpy(world->object_refresh_tick,frame.refresh_ticks,sizeof(frame.refresh_ticks));
         memcpy(world->clearance_changes,frame.clearance_changes,sizeof(frame.clearance_changes));
@@ -3849,6 +4106,11 @@ static void state_hash_route(rw_state_hasher *hash, const rw_unit_route *route) 
 
 static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry) {
     state_hash_unit(hash, &entry->unit);
+    state_hash_u64(hash,entry->creation_order);
+    state_hash_i32(hash,entry->combat_stats.random_counter);
+    state_hash_float(hash,entry->combat_stats.damage_dealt);
+    state_hash_i32(hash,entry->combat_stats.kills);
+    state_hash_float(hash,entry->combat_stats.health_delta_age);
     state_hash_u32(hash, entry->has_health);
     if (entry->has_health) state_hash_health(hash, &entry->health);
     state_hash_float(hash, entry->paid_build_progress);
@@ -3865,6 +4127,7 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash, entry->target_profile.attack_mode);
     state_hash_u32(hash, entry->turret_state_count);
     state_hash_u32(hash, entry->turret_runtime!=NULL);
+    state_hash_u32(hash, entry->weapons!=NULL);
     for (uint32_t i = 0; i < entry->turret_state_count; ++i) {
         const rw_turret_state *state=&entry->turrets[entry->turret_offset+i];
         const rw_turret_motion *motion=&state->motion;
@@ -3881,6 +4144,14 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
             state_hash_float(hash,r->recoil_distance); state_hash_float(hash,r->recoil_out);
             state_hash_float(hash,r->recoil_return); state_hash_i32(hash,r->linked_turret);
             state_hash_u32(hash,r->flags);
+        }
+        if (entry->weapons) {
+            const rw_weapon_state *weapon=&entry->weapons[entry->turret_offset+i];
+            state_hash_float(hash,weapon->warmup); state_hash_float(hash,weapon->warmup_delay);
+            state_hash_float(hash,weapon->warmup_decay); state_hash_float(hash,weapon->reload_extra);
+            state_hash_float(hash,weapon->barrel_length); state_hash_float(hash,weapon->spread);
+            state_hash_float(hash,weapon->projectile_speed); state_hash_float(hash,weapon->projectile_lifetime);
+            state_hash_float(hash,weapon->damage); state_hash_u32(hash,weapon->flags);
         }
     }
     state_hash_float(hash, entry->target_timer);
@@ -4039,6 +4310,21 @@ int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *
     state_hash_u32(&hash, world->ground_flags != NULL);
     if (world->ground_flags) state_hash_bytes(&hash, world->ground_flags, (size_t)tile_count);
     state_hash_job_list(&hash, world->waiting); state_hash_job_list(&hash, world->delivered);
+    state_hash_i32(&hash,world->random_seed);
+    state_hash_u64(&hash,world->current.last_created);
+    const rw_projectile_list *shots=&world->current.shots;
+    state_hash_u32(&hash,shots->count);
+    for (uint32_t i=0; i<shots->count; ++i) {
+        const rw_projectile *shot=&shots->items[shots->offset+i];
+        const rw_projectile_state *p=&shot->state;
+        state_hash_u64(&hash,shot->creation_order);
+        state_hash_u32(&hash,p->source_id); state_hash_u32(&hash,p->target_id);
+        state_hash_u32(&hash,p->turret_index);
+        state_hash_float(&hash,p->x); state_hash_float(&hash,p->y); state_hash_float(&hash,p->height);
+        state_hash_float(&hash,p->heading); state_hash_float(&hash,p->aim_x); state_hash_float(&hash,p->aim_y);
+        state_hash_float(&hash,p->speed); state_hash_float(&hash,p->lifetime);
+        state_hash_float(&hash,p->age); state_hash_float(&hash,p->damage);
+    }
     *hash_lo = (uint32_t)hash.value;
     *hash_hi = (uint32_t)(hash.value >> 32);
     return RW_OK;

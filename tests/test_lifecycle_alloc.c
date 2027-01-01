@@ -530,9 +530,97 @@ static void turret_frame_rollback(void) {
     puts("Turret tick: allocation rollback, double-buffer retry and steady tracking passed");
 }
 
+static void weapon_frame_rollback(void) {
+    rw_world *w=NULL;
+    rw_world_config config={3,16,16,20,20,0,0};
+    REQUIRE(RW_OK==rw_world_create(&config,&w));
+    rw_map_tile tiles[256]={0};
+    REQUIRE(RW_OK==rw_world_set_map_tiles(w,tiles,256));
+    rw_unit_state unit={.id=1,.mass=100,.radius=8,.motion={.x=110,.y=110,.y_scale=1},
+        .flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE|RW_UNIT_AUTO_TARGET};
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    REQUIRE(RW_OK==rw_world_add(w,&unit));
+    REQUIRE(RW_OK==rw_world_set_health(w,1,&health));
+    REQUIRE(RW_OK==rw_world_enable_lifecycle(w,1,0,1));
+    unit.id=2; unit.team=1; unit.motion.x=150;
+    REQUIRE(RW_OK==rw_world_add(w,&unit));
+    rw_unit_footprint building={.kind=RW_FOOTPRINT_BUILDING,.anchor_x=10,.anchor_y=10};
+    REQUIRE(RW_OK==rw_world_set_footprint(w,2,&building));
+    REQUIRE(RW_OK==rw_world_set_health(w,2,&health));
+    REQUIRE(RW_OK==rw_world_enable_lifecycle(w,2,RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK,1));
+    REQUIRE(RW_OK==rw_world_rebuild_occupancy(w));
+    REQUIRE(w->layers[RW_MOVE_LAND][7*16+5].building==-1);
+    REQUIRE(RW_OK==rw_world_set_targets(w,2,&(rw_target_state){1,1,1},(uint32_t[]){1}));
+    rw_event_listener kill={RW_EVENT_KILLED_UNIT,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_EVENT_SOURCE,1};
+    rw_event_listener message={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,5};
+    REQUIRE(RW_OK==rw_world_set_events(w,1,&(rw_event_state){1,0,1},&kill));
+    REQUIRE(RW_OK==rw_world_set_events(w,2,&(rw_event_state){2,0,1},&message));
+    enum { SALVO=9 };
+    rw_turret_state turrets[SALVO]={0};
+    rw_turret_runtime runtime[SALVO];
+    rw_weapon_state weapons[SALVO];
+    uint32_t refs[SALVO]={0};
+    for (unsigned i=0;i<SALVO;++i) {
+        runtime[i]=(rw_turret_runtime){.linked_turret=-1,.aim_tolerance=5};
+        weapons[i]=(rw_weapon_state){.projectile_speed=10,.projectile_lifetime=50,.damage=100,.flags=RW_WEAPON_ENABLED};
+    }
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED|RW_TARGET_SEARCH_ENABLED,.attack_range=100};
+    REQUIRE(RW_OK==rw_world_set_target_profile(w,1,&profile));
+    REQUIRE(RW_OK==rw_world_set_targets(w,1,&(rw_target_state){0,SALVO,SALVO},refs));
+    REQUIRE(RW_OK==rw_world_set_turrets(w,1,turrets,SALVO));
+    REQUIRE(RW_OK==rw_world_set_turret_runtime(w,1,runtime,SALVO));
+    REQUIRE(RW_OK==rw_world_set_weapons(w,1,weapons,SALVO));
+    uint64_t before=checked_hash(w);
+    size_t initial=live_allocations;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION==rw_world_set_weapons(w,1,weapons,SALVO));
+    fail_at=0;
+    REQUIRE(initial==live_allocations && before==checked_hash(w));
+    unsigned failures=0;
+    for (int frame=0;frame<2;++frame) {
+        if (frame) {
+            /* 观察者创建于首轮齐射之后。它更新前旧弹已经摧毁建筑。 */
+            unit.id=3; unit.team=0; unit.motion.x=210;
+            REQUIRE(RW_OK==rw_world_add(w,&unit));
+            REQUIRE(RW_OK==rw_world_set_targets(w,3,&(rw_target_state){2,0,0},NULL));
+            REQUIRE(RW_OK==rw_world_set_target_profile(w,3,&profile));
+        }
+        before=checked_hash(w);
+        initial=live_allocations;
+        for (size_t nth=1;;++nth) {
+            allocation_calls=0; fail_at=nth;
+            int32_t result=rw_world_step(w,frame ? 3.5f : 1.0f);
+            fail_at=0;
+            if (result==RW_OK) break;
+            REQUIRE(result==RW_ALLOCATION && allocation_calls==nth);
+            REQUIRE(initial==live_allocations && before==checked_hash(w));
+            REQUIRE(rw_world_projectile_count(w)==(frame ? (uint32_t)SALVO:0u));
+            ++failures;
+        }
+        REQUIRE(rw_world_projectile_count(w)==SALVO);
+        for (unsigned i=0;i<SALVO;++i) {
+            rw_projectile_state shot;
+            REQUIRE(RW_OK==rw_world_projectile_at(w,i,&shot));
+            REQUIRE(shot.turret_index==i && shot.age==(frame ? 3.5f:1.0f));
+        }
+    }
+    REQUIRE(failures>=12 && w->count==2 && w->current.entries[1].health.dead);
+    REQUIRE(!w->current.entries[2].targets.attack_target_id);
+    REQUIRE(w->layers[RW_MOVE_LAND][7*16+5].building==0);
+    REQUIRE(w->building_changes[RW_MOVE_LAND]==0 && w->clearance_changes[RW_MOVE_LAND]==1);
+    REQUIRE(w->current.entries[0].events.energy==1 && w->current.entries[1].events.energy==5);
+    REQUIRE(w->current.entries[0].combat_stats.kills==1 && w->current.entries[0].combat_stats.damage_dealt==100);
+    allocation_calls=0;
+    REQUIRE(RW_OK==rw_world_step(w,1) && !rw_world_projectile_count(w) && !allocation_calls);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    printf("Weapon rollback: %u failures, ordered volleys, lethal impact, occupancy and kill notification passed\n",failures);
+}
+
 int main(void) {
     frame_route_death();
     turret_frame_rollback();
+    weapon_frame_rollback();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

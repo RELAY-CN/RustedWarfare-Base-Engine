@@ -1,4 +1,4 @@
-"""基础受击/修复 C ABI；不在绑定中实现伤害计算。"""
+"""受击、炮塔调度、武器与在途投射物 C ABI。"""
 import ctypes as C
 from rw_world import load as load_world
 
@@ -62,6 +62,29 @@ TURRET_RETURN_TO_IDLE = 1
 TURRET_ALIGNED = 2
 
 
+class WeaponState(C.Structure):
+    """每个已调度炮塔对应一个直射武器槽。"""
+    _fields_ = [(name, C.c_float) for name in (
+        "warmup", "warmup_delay", "warmup_decay", "reload_extra", "barrel_length", "spread",
+        "projectile_speed", "projectile_lifetime", "damage")] + [("flags", C.c_uint32)]
+
+
+WEAPON_ENABLED = 1
+WEAPON_CONTINUOUS_WARMUP = 2
+WEAPON_ALTERNATE = 4
+
+
+class CombatStats(C.Structure):
+    _fields_ = [("random_counter", C.c_int32), ("damage_dealt", C.c_float), ("kills", C.c_int32),
+                ("health_delta_age", C.c_float)]
+
+
+class ProjectileState(C.Structure):
+    """按发射顺序枚举的已提交弹体。"""
+    _fields_ = [(name, C.c_uint32) for name in ("source_id", "target_id", "turret_index")] + [
+        (name, C.c_float) for name in ("x", "y", "height", "heading", "aim_x", "aim_y", "speed", "lifetime", "age", "damage")]
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
@@ -71,12 +94,15 @@ def load(path):
                          ("rw_target_profile_size", TargetProfile),
                          ("rw_turret_motion_size", TurretMotion),
                          ("rw_turret_state_size", TurretState),
-                         ("rw_turret_runtime_size", TurretRuntime)):
+                         ("rw_turret_runtime_size", TurretRuntime),
+                         ("rw_weapon_state_size", WeaponState),
+                         ("rw_combat_stats_size", CombatStats),
+                         ("rw_projectile_state_size", ProjectileState)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
         if size() != C.sizeof(layout):
-            raise RuntimeError(f"Incompatible health ABI: {name}")
+            raise RuntimeError(f"Incompatible combat ABI: {name}")
     lib.rw_health_damage.argtypes = [C.POINTER(HealthState), C.c_float, C.POINTER(DamageFactors),
                                      C.c_uint32, C.c_int32, C.POINTER(DamageResult)]
     lib.rw_health_damage.restype = C.c_int32
@@ -84,6 +110,8 @@ def load(path):
     lib.rw_health_repair.restype = C.c_int32
     lib.rw_turret_turn.argtypes = [C.POINTER(TurretMotion), C.c_float, C.c_float, C.POINTER(C.c_float)]
     lib.rw_turret_turn.restype = C.c_int32
+    lib.rw_world_projectile_count.argtypes = [C.c_void_p]
+    lib.rw_world_projectile_count.restype = C.c_uint32
     for name, parameters in {
         "set_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],
         "get_health": [C.c_void_p, C.c_uint32, C.POINTER(HealthState)],
@@ -102,6 +130,13 @@ def load(path):
         "get_turrets": [C.c_void_p, C.c_uint32, C.POINTER(TurretState), C.c_uint32, C.POINTER(C.c_uint32)],
         "set_turret_runtime": [C.c_void_p, C.c_uint32, C.POINTER(TurretRuntime), C.c_uint32],
         "get_turret_runtime": [C.c_void_p, C.c_uint32, C.POINTER(TurretRuntime), C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_weapons": [C.c_void_p, C.c_uint32, C.POINTER(WeaponState), C.c_uint32],
+        "get_weapons": [C.c_void_p, C.c_uint32, C.POINTER(WeaponState), C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_random_seed": [C.c_void_p, C.c_int32],
+        "get_random_seed": [C.c_void_p, C.POINTER(C.c_int32)],
+        "set_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
+        "get_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
+        "projectile_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileState)],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

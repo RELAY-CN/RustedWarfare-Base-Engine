@@ -11,7 +11,8 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_ALLOW_NEUTRAL,
                           INHERIT_TARGET_IF_EMPTY)
 from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TurretState, TurretMotion,
-                       TurretRuntime, TARGET_ATTACK_ENABLED,
+                       TurretRuntime, WeaponState, CombatStats, ProjectileState, WEAPON_ENABLED, WEAPON_ALTERNATE,
+                       TARGET_ATTACK_ENABLED,
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
 from rw_world import WorldConfig, UnitFlags as F, UnitState
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
@@ -275,6 +276,25 @@ try:
         assert lib.rw_world_get_turrets(target_world, 7, C.byref(turret), 1, C.byref(count)) == 0
         assert lib.rw_world_get_turret_runtime(target_world, 7, C.byref(runtime), 1, C.byref(count)) == 0
         assert (count.value, turret.motion.angle, runtime.lock_timer, runtime.reload_timer) == (1, 25, 70, 9)
+        seed = C.c_int32()
+        assert lib.rw_world_set_random_seed(target_world, -115) == 0
+        assert lib.rw_world_get_random_seed(target_world, C.byref(seed)) == 0 and seed.value == -115
+        stats = CombatStats(random_counter=7)
+        assert lib.rw_world_set_combat_stats(target_world, 7, C.byref(stats)) == 0
+        weapon = WeaponState(projectile_speed=5, projectile_lifetime=20, damage=25, flags=WEAPON_ENABLED)
+        assert lib.rw_world_set_weapons(target_world, 7, C.byref(weapon), 1) == 0
+        assert lib.rw_world_step(target_world, 9) == 0 and lib.rw_world_projectile_count(target_world) == 0
+        assert lib.rw_world_step(target_world, 1) == 0 and lib.rw_world_projectile_count(target_world) == 1
+        shot = ProjectileState()
+        assert lib.rw_world_projectile_at(target_world, 0, C.byref(shot)) == 0
+        assert (shot.source_id, shot.target_id, shot.age, shot.lifetime) == (7, 8, 1, 19)
+        assert lib.rw_world_get_weapons(target_world, 7, C.byref(weapon), 1, C.byref(count)) == 0
+        assert count.value == 1 and weapon.flags & WEAPON_ALTERNATE
+        assert lib.rw_world_set_weapons(target_world, 7, None, 0) == 0
+        assert lib.rw_world_step(target_world, 4) == 0 and lib.rw_world_projectile_count(target_world) == 0
+        assert lib.rw_world_get_health(target_world, 8, C.byref(target_health)) == 0 and target_health.health == 75
+        assert lib.rw_world_get_combat_stats(target_world, 7, C.byref(stats)) == 0
+        assert (stats.random_counter, stats.damage_dealt) == (7, 25)
         profile = TargetProfile()
         assert lib.rw_world_get_target_profile(target_world, 7, C.byref(profile)) == 0 and profile.attack_range == 100
         profile.attack_range = 10

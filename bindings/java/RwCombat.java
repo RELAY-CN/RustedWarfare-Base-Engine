@@ -3,7 +3,7 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.*;
 
-/** 基础生命值/护盾 C ABI；只检查缓冲布局，不在绑定中计算伤害。 */
+/** 生命、炮塔、武器与在途投射物 C ABI。 */
 public final class RwCombat implements AutoCloseable {
     public static final MemoryLayout HEALTH = MemoryLayout.structLayout(
         MemoryLayout.sequenceLayout(8, JAVA_FLOAT), JAVA_INT, JAVA_INT, JAVA_INT);
@@ -23,6 +23,15 @@ public final class RwCombat implements AutoCloseable {
     public static final MemoryLayout TURRET_RUNTIME = MemoryLayout.structLayout(
         MemoryLayout.sequenceLayout(11, JAVA_FLOAT), JAVA_INT, JAVA_INT);
     public static final int TURRET_RETURN_TO_IDLE=1, TURRET_ALIGNED=2;
+    /** 预热、预热阈值、消退、额外装填、炮管、散布、弹速、寿命、伤害、标志。 */
+    public static final MemoryLayout WEAPON_STATE = MemoryLayout.structLayout(
+        MemoryLayout.sequenceLayout(9,JAVA_FLOAT), JAVA_INT);
+    public static final int WEAPON_ENABLED=1, WEAPON_CONTINUOUS_WARMUP=2, WEAPON_ALTERNATE=4;
+    /** 散布计数、累计伤害、击杀数和生命变化量的衰减计时。 */
+    public static final MemoryLayout COMBAT_STATS = MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_INT,JAVA_FLOAT);
+    /** 发射者、目标、炮塔索引，后接位置、高度、方向、偏移、速度、寿命、弹龄与伤害。 */
+    public static final MemoryLayout PROJECTILE_STATE = MemoryLayout.structLayout(
+        JAVA_INT, JAVA_INT, JAVA_INT, MemoryLayout.sequenceLayout(10,JAVA_FLOAT));
     private final Arena arena = Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle damage, repair, turretTurn;
@@ -33,8 +42,10 @@ public final class RwCombat implements AutoCloseable {
 
     static void verifyLayout(SymbolLookup library) throws Throwable {
         String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size", "rw_target_profile_size",
-            "rw_turret_motion_size", "rw_turret_state_size", "rw_turret_runtime_size"};
-        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TARGET_PROFILE, TURRET_MOTION, TURRET_STATE, TURRET_RUNTIME};
+            "rw_turret_motion_size", "rw_turret_state_size", "rw_turret_runtime_size",
+            "rw_weapon_state_size", "rw_combat_stats_size", "rw_projectile_state_size"};
+        MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TARGET_PROFILE, TURRET_MOTION, TURRET_STATE,
+            TURRET_RUNTIME, WEAPON_STATE, COMBAT_STATS, PROJECTILE_STATE};
         for (int i=0; i<names.length; ++i) {
             var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");

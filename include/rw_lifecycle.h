@@ -247,7 +247,8 @@ enum rw_unit_event {
     RW_EVENT_LEFT_TRANSPORT = 5,
     RW_EVENT_TRANSPORTING_NEW_UNIT = 6,
     RW_EVENT_ENTERED_TRANSPORT = 7,
-    RW_EVENT_TEAM_CHANGED = 8 /* 无来源，货舱和挂载子单位先于父单位。 */
+    RW_EVENT_TEAM_CHANGED = 8, /* 无来源，货舱和挂载子单位先于父单位。 */
+    RW_EVENT_KILLED_UNIT = 9 /* 由发射者接收，来源是被击杀的单位。 */
 };
 enum rw_event_action_flags { RW_EVENT_ADD_ENERGY = 1u << 0 };
 enum rw_message_target { RW_MESSAGE_NONE = 0, RW_MESSAGE_SELF = 1, RW_MESSAGE_EVENT_SOURCE = 2 };

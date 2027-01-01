@@ -19,6 +19,11 @@ public final class ReferenceLifecycle {
     boolean includeTransforms;
     boolean includeTargetTimers;
     boolean includeTurrets;
+    boolean includeWeapons;
+    final IdentityHashMap<Object,int[]> weaponDefinitions=new IdentityHashMap<>();
+    record Shot(Object projectile,int slot) {}
+    final List<Shot> shots=new ArrayList<>();
+    final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
     boolean includeTeams;
@@ -33,11 +38,11 @@ public final class ReferenceLifecycle {
     int mapCells;
 
     ReferenceLifecycle(boolean apk,Path jar) throws Exception {
-        this(apk,jar,false);
+        this(apk,jar,"");
     }
 
     @SuppressWarnings("unchecked")
-    ReferenceLifecycle(boolean apk,Path jar,boolean turretTick) throws Exception {
+    ReferenceLifecycle(boolean apk,Path jar,String mode) throws Exception {
         world=new ReferenceWorld(apk,jar);
         ref=world.ref;
         objectBase=Class.forName(ref.prefix+"gameFramework."+(apk ? "ah":"w"));
@@ -57,11 +62,18 @@ public final class ReferenceLifecycle {
             (apk ? "aP":"bf")+"()Z","canSearch",
             (apk ? "b":"d")+"("+org.objectweb.asm.Type.getDescriptor(ref.unitBase)+")Z","targetable",
             (apk ? "l":"m")+"()F","targetRange"));
-        fixture=turretTick ? ReferenceUnits.fixture(loader,ordinary,"TurretUnit",Map.of(
+        Class<?> turret=mode.isEmpty() ? ordinary : ReferenceUnits.fixture(loader,ordinary,"TurretUnit",Map.of(
             "c(I)F","slotSpeed",(apk ? "r":"w")+"(I)F","slotAcceleration",(apk ? "t":"y")+"(I)F","slotDeceleration",
             (apk ? "s":"x")+"(I)F","slotTolerance",(apk ? "q":"v")+"(I)I","slotParent",
             "b(IF)Z","slotIdle", "b(I)F","slotReload", (apk ? "C":"H")+"(I)F","slotRecoil",
-            (apk ? "D":"I")+"(I)F","slotOut",(apk ? "E":"J")+"(I)F","slotReturn"),true) : ordinary;
+            (apk ? "D":"I")+"(I)F","slotOut",(apk ? "E":"J")+"(I)F","slotReturn"),true);
+        fixture=mode.equals("weapons") ? ReferenceUnits.fixture(loader,turret,"WeaponUnit",Map.of(
+            "e(I)F","slotWarmup", "f(I)F","slotDecay", "g(I)F","slotBarrel",
+            (apk ? "m":"r")+"(I)Z","slotEnabled", (apk ? "n":"s")+"(I)Z","slotContinuous",
+            (apk ? "o":"t")+"(I)F","slotExtra", (apk ? "G":"L")+"(I)F","slotSpread",
+            "a("+org.objectweb.asm.Type.getDescriptor(ref.unitBase)+"I)V","fire"),true) : turret;
+        combatFields=(apk ? "bE cX cW cF":"bC cV cU cD").split(" ");
+        projectileFields=((apk ? "eq er es":"eo ep eq")+" az K L t h J U").split(" ");
         Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
         ReferenceMath.verifySource(building,jar);
         Map<String,String> overrides=new LinkedHashMap<>(Map.of(
@@ -86,6 +98,8 @@ public final class ReferenceLifecycle {
         includeTargets=false; includeAttachments=false; mapCells=0;
         includeTransforms=false;
         includeTargetTimers=false; includeTurrets=false;
+        includeWeapons=false; shots.clear(); weaponDefinitions.clear();
+        ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
         includeTeams=false;
@@ -403,6 +417,7 @@ public final class ReferenceLifecycle {
         String name=switch(kind) { case 1 -> "destroyed"; case 2 -> "attachmentRemoved";
             case 3 -> "newMessage"; case 4 -> "transportUnloadedOrRemovedUnit"; case 5 -> "leftTransport";
             case 6 -> "transportingNewUnit"; case 7 -> "enteredTransport"; case 8 -> "teamChanged";
+            case 9 -> "killedAnyUnit";
             default -> throw new IllegalArgumentException("Unknown event"); };
         for (Object value:Class.forName(ref.prefix+"game.units.custom.af").getEnumConstants())
             if (((Enum<?>)value).name().equals(name)) return value;
@@ -478,15 +493,17 @@ public final class ReferenceLifecycle {
 
     void time(int ms) throws Exception { world.time=ms; world.set(ref.engine,"by",ms); }
 
+    void emptyViewport() throws Exception {
+        // 真实禁音和空视口让纯表现路径退出，保留受击、统计和移除入口。
+        for (String field:(ref.apk ? "bJ bN bO":"bM bQ bR").split(" "))
+            ReferenceUnits.set(ref.engine,field,ReferenceUnits.UNSAFE.allocateInstance(
+                ReferenceUnits.field(ref.engineBase,field).getType()));
+        ReferenceUnits.set(ref.engine,ref.apk ? "cM":"cP",Class.forName("android.graphics.RectF").getConstructor().newInstance());
+    }
+
     void layers(Scanner in) throws Exception {
         mapCells=in.nextInt();
-        if (ref.apk) {
-            // APK 的爆炸方法是 final；用真实禁音和空视口让纯表现路径退出。
-            for (String field:new String[]{"bJ","bN","bO"})
-                ReferenceUnits.set(ref.engine,field,ReferenceUnits.UNSAFE.allocateInstance(
-                    ReferenceUnits.field(ref.engineBase,field).getType()));
-            ReferenceUnits.set(ref.engine,"cM",Class.forName("android.graphics.RectF").getConstructor().newInstance());
-        }
+        if (ref.apk) emptyViewport();
         Object map=world.get(ref.engine,"bL");
         int width=((Number)ReferenceUnits.get(map,ref.apk ? "D":"C")).intValue();
         int height=((Number)ReferenceUnits.get(map,ref.apk ? "E":"D")).intValue();
@@ -550,6 +567,12 @@ public final class ReferenceLifecycle {
         for (Object u:new ArrayList<>(objects)) {
             if ((Boolean)ReferenceUnits.get(u,ref.apk ? "el":"ej")) continue;
             ref.unitBase.getMethod("a",float.class).invoke(u,delta);
+        }
+        // 本组单位都在首帧前创建。弹体按发射顺序更新，含本帧回调刚加入的弹体。
+        for (Iterator<Shot> it=shots.iterator();it.hasNext();) {
+            Object shot=it.next().projectile();
+            projectile.getMethod("a",float.class).invoke(shot,delta);
+            if ((Boolean)ReferenceUnits.get(shot,ref.apk ? "el":"ej")) it.remove();
         }
         world.index.getClass().getMethod("a").invoke(world.index);
         world.dispatch.invoke(null,delta);
@@ -640,6 +663,57 @@ public final class ReferenceLifecycle {
         includeTurrets=true;
     }
 
+    void weapons(Scanner in) throws Exception {
+        Object u=world.reference(in.nextInt());
+        int count=in.nextInt();
+        Object[] slots=(Object[])ReferenceUnits.get(u,ref.apk ? "cN":"cL");
+        if (count<=0 || count!=(int)ReferenceUnits.get(u,"activeTurrets") || slots==null || count>slots.length)
+            throw new IllegalArgumentException("Missing weapon slots");
+        int[] values=ReferenceUnits.read(in,count*10);
+        weaponDefinitions.put(u,values);
+        String[] names={"slotWarmup","slotDecay","slotExtra","slotBarrel","slotSpread"};
+        float[][] params=new float[names.length][count];
+        boolean[] enabled=new boolean[count], continuous=new boolean[count];
+        for (int i=0;i<count;++i) {
+            int start=i*10, flags=values[start+9];
+            ReferenceUnits.set(slots[i],"f",Float.intBitsToFloat(values[start]));
+            ReferenceUnits.set(slots[i],"m",(flags&4)!=0);
+            for (int j=0;j<names.length;++j) params[j][i]=Float.intBitsToFloat(values[start+j+1]);
+            enabled[i]=(flags&1)!=0;
+            continuous[i]=(flags&2)!=0;
+        }
+        for (int i=0;i<names.length;++i) ReferenceUnits.set(u,names[i],params[i]);
+        ReferenceUnits.set(u,"slotEnabled",enabled);
+        ReferenceUnits.set(u,"slotContinuous",continuous);
+        ReferenceUnits.set(u,"fire",(ReferenceUnits.Fire)this::fire);
+        if (weaponDefinitions.size()==1) {
+            emptyViewport();
+            Field stats=ReferenceUnits.field(ref.engineBase,ref.apk ? "bV":"bY");
+            Object manager=stats.getType().getConstructor().newInstance();
+            manager.getClass().getMethod("a").invoke(manager);
+            stats.set(ref.engine,manager);
+        }
+        includeWeapons=true;
+    }
+
+    void fire(Object source,Object target,int slot) throws Exception {
+        // 只替代抽象的类型发射回调。实际炮口、偏移、弹体更新和受击都由参考库执行。
+        Object muzzle=ref.orderable.getMethod(ref.apk ? "z":"E",int.class).invoke(source,slot);
+        Object aim=ref.orderable.getMethod(ref.apk ? "F":"K",int.class).invoke(source,slot);
+        Object shot=projectile.getConstructor(boolean.class).newInstance(true);
+        ReferenceUnits.set(shot,"j",source);
+        ReferenceUnits.set(shot,"l",target);
+        ReferenceUnits.set(shot,projectileFields[0],ReferenceUnits.get(muzzle,ref.apk ? "x":"a"));
+        ReferenceUnits.set(shot,projectileFields[1],ReferenceUnits.get(muzzle,ref.apk ? "y":"b"));
+        ReferenceUnits.set(shot,"K",ReferenceUnits.get(aim,ref.apk ? "x":"a"));
+        ReferenceUnits.set(shot,"L",ReferenceUnits.get(aim,ref.apk ? "y":"b"));
+        int[] values=weaponDefinitions.get(source);
+        ReferenceUnits.set(shot,"t",Float.intBitsToFloat(values[slot*10+6]));
+        ReferenceUnits.set(shot,"h",Float.intBitsToFloat(values[slot*10+7]));
+        ReferenceUnits.set(shot,"U",Float.intBitsToFloat(values[slot*10+8]));
+        shots.add(new Shot(shot,slot));
+    }
+
     void dump(PrintWriter out) throws Exception {
         if (includeTransforms || includeTeams) world.index.getClass().getMethod("a").invoke(world.index);
         ReferenceUnits.bits(out,world.time);
@@ -688,6 +762,27 @@ public final class ReferenceLifecycle {
             Object[] slots=(Object[])ReferenceUnits.get(u,ref.apk ? "cN":"cL");
             for (int i=0;i<count;++i) for (String field:new String[]{"a","b","c","d","e","g","h","i"})
                 ReferenceUnits.bits(out,ReferenceUnits.get(slots[i],field));
+        }
+        if (includeWeapons) {
+            ReferenceUnits.bits(out,ReferenceUnits.get(ref.engine,ref.apk ? "bG":"bJ"));
+            for (Object u:created) {
+                for (String field:combatFields) ReferenceUnits.bits(out,ReferenceUnits.get(u,field));
+                int count=weaponDefinitions.containsKey(u) ? (int)ReferenceUnits.get(u,"activeTurrets"):0;
+                ReferenceUnits.bits(out,count);
+                Object[] slots=(Object[])ReferenceUnits.get(u,ref.apk ? "cN":"cL");
+                for (int i=0;i<count;++i) {
+                    ReferenceUnits.bits(out,ReferenceUnits.get(slots[i],"f"));
+                    ReferenceUnits.bits(out,ReferenceUnits.get(slots[i],"m"));
+                }
+            }
+            ReferenceUnits.bits(out,shots.size());
+            for (Shot item:shots) {
+                Object shot=item.projectile();
+                ReferenceUnits.bits(out,world.id(ReferenceUnits.get(shot,"j")));
+                ReferenceUnits.bits(out,world.id(ReferenceUnits.get(shot,"l")));
+                ReferenceUnits.bits(out,item.slot());
+                for (String field:projectileFields) ReferenceUnits.bits(out,ReferenceUnits.get(shot,field));
+            }
         }
         if (includeAttachments) for (Object u:created) {
             Object slot=baseValue(u,ref.apk ? "cR":"cP");
@@ -968,6 +1063,20 @@ public final class ReferenceLifecycle {
                     }
                     case "targets" -> targets(in);
                     case "turretRuntime" -> turretRuntime(in);
+                    case "weapons" -> weapons(in);
+                    case "randomSeed" -> {
+                        ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",ReferenceUnits.read(in,1)[0]);
+                        includeWeapons=true;
+                    }
+                    case "combatStats" -> {
+                        Object unit=world.reference(in.nextInt());
+                        int[] stats=ReferenceUnits.read(in,combatFields.length);
+                        ReferenceUnits.set(unit,combatFields[0],stats[0]);
+                        ReferenceUnits.set(unit,combatFields[1],Float.intBitsToFloat(stats[1]));
+                        ReferenceUnits.set(unit,combatFields[2],stats[2]);
+                        ReferenceUnits.set(unit,combatFields[3],Float.intBitsToFloat(stats[3]));
+                        includeWeapons=true;
+                    }
                     case "layers" -> layers(in);
                     case "tiles" -> tiles(in);
                     case "fall" -> fall(in);
@@ -1007,7 +1116,7 @@ public final class ReferenceLifecycle {
     }
 
     public static void main(String[] args) throws Exception {
-        new ReferenceLifecycle(args[3].equals("apk"),Path.of(args[2]),args.length>4 && args[4].equals("turrets"))
+        new ReferenceLifecycle(args[3].equals("apk"),Path.of(args[2]),args.length>4 ? args[4]:"")
             .run(Path.of(args[0]),Path.of(args[1]));
     }
 }

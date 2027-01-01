@@ -1,6 +1,6 @@
 # 基础生命值、护盾与死亡生命周期
 
-`rw_combat.h` 提供基础受击、修复、普通单位索敌及世界持有的生命值、攻击目标与炮塔引用。`rw_lifecycle.h` 在世界中接入基础死亡、残骸、编队清理、挂载与货舱补槽和有限延迟事件动作。Rust、Java、Python 绑定直接调用同一 C ABI。
+`rw_combat.h` 提供受击、修复、普通单位索敌、炮塔调度、直射武器与投射物状态。`rw_lifecycle.h` 在世界中接入基础死亡、残骸、编队清理、挂载与货舱补槽和有限延迟事件动作。Rust、Java、Python 绑定直接调用同一 C ABI。
 
 ## 状态与 ABI
 
@@ -104,6 +104,24 @@
 | `flags` | `RW_TURRET_RETURN_TO_IDLE` 允许空闲回正，`RW_TURRET_ALIGNED` 记录本槽瞄准结果 |
 
 活跃、存活且未运输的可接单单位在目标阶段前处理回正。非零锁定先趋零，归零当帧跳过回正。角差非零且小于半度时清角速度并锁定 20。单位启用攻击且目标阶段有效时，`T` 到期将主目标分给普通炮塔。目标在射程内或按挂载规则继承时，各独立槽按局部挂点和后坐偏移计算瞄准起点。正锁定至少延长到 70，负锁定阻止追踪。剩余角差绝对值严格小于容差才算瞄准。关联槽在主槽瞄准后跟随其角度。装填计时在追踪之后、单位位移之前趋零。
+
+## 直射武器与投射物
+
+启用炮塔调度后，调用 `rw_world_set_weapons(world,id,weapons,count)`，逐槽提供 `rw_weapon_state`。数量须与实际炮塔数相等。`rw_world_get_weapons` 在容量不足时返回 `RW_CAPACITY` 并写出所需数量。传零数量卸除武器后可关闭炮塔调度，已经发射的弹体仍独立推进。活目标命中前须装入生命值并启用生命周期，否则命中帧返回 `RW_NOT_FOUND`，可补齐配置后重试该帧。
+
+| 布局 | 字节 | 字段与单位 |
+| --- | ---: | --- |
+| `rw_weapon_state` | 40 | `warmup` 当前预热，`warmup_delay` 阈值，`warmup_decay` 每步消退量，`reload_extra` 额外装填时间，`barrel_length` 炮管长，`spread` 主目标半径倍数，`projectile_speed` 弹速，`projectile_lifetime` 寿命，`damage` 标称伤害，`flags` 标志 |
+| `rw_combat_stats` | 16 | `random_counter` 单位随机计数，`damage_dealt` 累计伤害，`kills` 击杀数，`health_delta_age` 生命变化量衰减计时 |
+| `rw_projectile_state` | 52 | 发射者和目标 ID、零起始炮塔索引、世界坐标 `x/y`、高度、航向、瞄准偏移 `aim_x/y`、速度、剩余寿命、弹龄、伤害 |
+
+武器字段遵循炮塔的浮点支持域。预热、阈值、消退量、散布、弹速和寿命非负。单位级的 `rw_world_set_combat_stats` / `rw_world_get_combat_stats` 读写统计，世界级的 `rw_world_set_random_seed` / `rw_world_get_random_seed` 读写有符号 32 位种子。默认值均为零。宿主可用 `rw_world_projectile_count` 和从零开始的 `rw_world_projectile_at` 按发射顺序读取当前在途弹体。
+
+1. 先处理所有炮塔的瞄准，再按槽序检查目标和主槽朝向。任一有目标、已瞄准且装填完毕的槽都会保持全单位预热。其余帧逐槽按消退率趋零。
+2. `RW_WEAPON_ENABLED` 允许发射。普通槽在预热不足时累加 `delta`，下次更新再判定，发射时清零。`RW_WEAPON_CONTINUOUS_WARMUP` 允许装填期间预热，发射时保留预热值。发射先写入 `reload_delay + reload_extra`，再按此时的后坐位置和炮管长取炮口。
+3. 普通地面直射弹从零高度起飞，沿用本次瞄准偏移。对局种子、发射者 ID、坐标、单位随机计数、当前 tick 和槽索引决定下一发偏移。普通地面发射工厂保留单位随机计数。每次发射翻转 `RW_WEAPON_ALTERNATE`，当帧即扣装填计时。
+4. 弹体在发射帧推进一次。命中使用移动前的水平距离平方，步长严格超过目标距离时收步并将判定距离置零。默认半径 6，建筑取 `max(6, radius * 0.8)`，护盾大于 `10 + damage` 时改取 `radius * 1.1`。更新后的高度差绝对值须小于 3。到期帧先判断命中。
+5. 命中死亡目标只移除弹体。负伤害分派为修复，普通非负伤害复用世界受击、死亡清理和建筑占位刷新。来源累计标称伤害，击杀时递增计数并派发 `RW_EVENT_KILLED_UNIT`（9），事件源为被击杀的单位。启用生命周期的存活对象在基础更新中按最大生命值和 `health_delta_age` 衰减 `health_delta`。
 
 ## 世界基础生命周期
 

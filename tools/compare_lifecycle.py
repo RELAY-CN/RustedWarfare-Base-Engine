@@ -15,7 +15,8 @@ from rw_combat import (DamageResult, HealthState, TargetProfile, TargetState, TA
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED, TARGET_UNTARGETABLE, TARGET_TEAM_MASK,
                        ATTACK_ONLY_IN_RANGE, ATTACK_OUT_OF_RANGE, ATTACK_RETURN_FIRE, ATTACK_HOLD_FIRE,
                        ATTACK_GUARD_AREA, ATTACK_AGGRESSIVE, TurretMotion, TurretState, TurretRuntime,
-                       TURRET_RETURN_TO_IDLE, TURRET_ALIGNED)
+                       TURRET_RETURN_TO_IDLE, TURRET_ALIGNED, WeaponState, CombatStats, ProjectileState,
+                       WEAPON_ENABLED, WEAPON_CONTINUOUS_WARMUP, WEAPON_ALTERNATE)
 from rw_engine import Vec2, Motion
 from rw_lifecycle import AttachmentState, AttachmentSlot, AttachmentTransform, DeathFallState, EventListener, EventState, QueuedEvent, ObjectState, TeamUnitCounts, UnloadRules, UnloadState, load
 from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_NEUTRAL, TRANSPORT_COUNT_UNITS,
@@ -233,6 +234,72 @@ def turret_step_cases(seed, scenes):
         for delta in (0, .5, 1, 2, 4, 8, 16):
             lines += [f"step {bits(delta):08x}", "dump"]
         lines += ["pose 2 " + hexwords([bits(900), bits(900), 0, 0, 0]), f"step {bits(1):08x}", "dump"]
+    return lines
+
+
+def weapon_step_cases(seed, scenes):
+    """经实际单位开火回调创建普通弹体，逐帧比较预热、散布、移动与命中。"""
+    rng = random.Random(seed)
+    lines = []
+    cases = ("direct", "warmup", "continuous", "linked", "disabled", "shield", "repair", "expire",
+             "height", "lethal", "moving", "decay", "locked", "salvo", "zero", "extra")
+    for scene in range(scenes):
+        case = cases[scene % len(cases)]
+        count = 2 if case in ("linked", "salvo", "continuous", "decay") else 1
+        tick = rng.choice((0, 1203, -7, 2147483645))
+        lines.append("new " + hexwords(words(WorldConfig(2, 64, 64, 20, 20, 123, tick))))
+        lines.append(f"randomSeed {rng.getrandbits(32):08x}")
+        x, y = rng.uniform(100, 200), rng.uniform(200, 300)
+        distance = 20 if case == "lethal" else rng.uniform(65, 108)
+        for identity in (1, 2):
+            shooter = identity == 1
+            flags = UnitFlags.ORDERABLE | UnitFlags.MOBILE | UnitFlags.ACTIVE
+            profile = TargetProfile(target_classes=1)
+            if shooter:
+                flags |= UnitFlags.AUTO_TARGET
+                profile.flags = TARGET_ATTACK_ENABLED | TARGET_RANGE_LIMITED | TARGET_SEARCH_ENABLED
+                profile.attack_classes, profile.attack_range = 3, 160
+            unit = UnitState(id=identity, team=identity - 1, radius=rng.uniform(8, 18), mass=100, flags=flags,
+                             motion=Motion(x=x if shooter else x + distance, y=y, y_scale=1))
+            health = HealthState(health=600, max_health=600, build_progress=1, last_damage_ms=-9999)
+            if not shooter:
+                if case == "shield": health.shield = health.max_shield = 80
+                if case == "repair": health.health = 440
+                if case == "lethal": health.health = 25
+            lines.append("add " + hexwords(words(unit) + words(health)) + " 1 1")
+            lines.append(f"targetProfile {identity} " + hexwords(words(profile)))
+        if case == "height":
+            lines.append("pose 2 " + hexwords([bits(x + distance), bits(y), bits(23), 0, 0]))
+        stats = CombatStats(random_counter=rng.getrandbits(32), damage_dealt=2.5, kills=1)
+        lines += ["combatStats 1 " + hexwords(words(stats)), f"targets 1 0 {count} {count}" + " 0" * count]
+        states, runtime, weapons = [], [], []
+        for i in range(count):
+            motion = TurretMotion(angle=20 if case == "locked" else 0, turn_speed=4, turn_acceleration=-1)
+            states += words(TurretState(motion=motion))
+            slot = TurretRuntime(lock_timer=-2 if case == "locked" else 0, aim_tolerance=5,
+                                 reload_delay=3 if case == "salvo" else 9, recoil_distance=-2, recoil_out=4,
+                                 recoil_return=12, linked_turret=0 if i and case == "linked" else -1,
+                                 flags=TURRET_RETURN_TO_IDLE)
+            if case == "continuous" and not i: slot.reload_timer = 3
+            if case == "direct": slot.aim_x, slot.aim_y = -1.5, 2.75
+            runtime += words(slot)
+            weapon = WeaponState(warmup_delay=3 if case in ("warmup", "continuous", "decay") else 0,
+                                 warmup_decay=.25 if i else .5, reload_extra=2.5 if case == "extra" else 0,
+                                 barrel_length=12 + 3*i, spread=.6, projectile_speed=0 if case == "zero" else 5 + i,
+                                 projectile_lifetime=3 if case == "expire" else 60,
+                                 damage=-25 if case == "repair" else 40, flags=WEAPON_ENABLED)
+            if case == "disabled": weapon.flags = 0
+            if case == "continuous": weapon.flags |= WEAPON_CONTINUOUS_WARMUP
+            if i: weapon.flags |= WEAPON_ALTERNATE
+            weapons += words(weapon)
+        lines += [f"turretRuntime 1 {count} " + hexwords(states + runtime),
+                  f"weapons 1 {count} " + hexwords(weapons), "dump"]
+        for frame, delta in enumerate((0, .5, 1, 2, 1.5, 3, 2, 1, 4, 1, 2, 3, 4, 1, 5, 7)):
+            if case == "moving" and frame in (5, 10):
+                lines.append("pose 2 " + hexwords([bits(x + distance), bits(y + 2*frame), 0, 0, 0]))
+            if case == "decay" and frame == 3:
+                lines.append("pose 2 " + hexwords([bits(1100), bits(y), 0, 0, 0]))
+            lines += [f"step {bits(delta):08x}", "dump"]
     return lines
 
 
@@ -725,7 +792,7 @@ def death_fall_cases(seed, scenes):
 def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False,
              include_events=False, include_transforms=False, include_target_timers=False,
              include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False,
-             include_unload=False, include_turrets=False):
+             include_unload=False, include_turrets=False, include_weapons=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -782,6 +849,32 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
                 values += [bits(state.motion.angle), bits(tick.previous_angle), bits(state.motion.angular_velocity),
                            bits(tick.lock_timer), bits(tick.reload_timer), int(bool(tick.flags & TURRET_ALIGNED)),
                            bits(tick.aim_x), bits(tick.aim_y)]
+    if include_weapons:
+        seed = C.c_int32()
+        if lib.rw_world_get_random_seed(world, C.byref(seed)):
+            raise RuntimeError("Cannot read random seed")
+        values.append(seed.value)
+        for identity in created:
+            stats, count = CombatStats(), C.c_uint32()
+            if lib.rw_world_get_combat_stats(world, identity, C.byref(stats)):
+                raise RuntimeError("Cannot read combat stats")
+            if lib.rw_world_get_weapons(world, identity, None, 0, C.byref(count)) not in (0, -3):
+                raise RuntimeError("Cannot read weapon count")
+            values += words(stats) + [count.value]
+            if not count.value:
+                continue
+            weapons = (WeaponState * count.value)()
+            if lib.rw_world_get_weapons(world, identity, weapons, len(weapons), C.byref(count)):
+                raise RuntimeError("Cannot read weapons")
+            for weapon in weapons:
+                values += [bits(weapon.warmup), int(bool(weapon.flags & WEAPON_ALTERNATE))]
+        count = lib.rw_world_projectile_count(world)
+        values.append(count)
+        for ordinal in range(count):
+            shot = ProjectileState()
+            if lib.rw_world_projectile_at(world, ordinal, C.byref(shot)):
+                raise RuntimeError("Cannot read projectile")
+            values += words(shot)
     if include_attachments:
         for identity in created:
             state = AttachmentState()
@@ -874,6 +967,7 @@ def run_c(library, lines):
 
 # 固定参数必须精确匹配，防止 ctypes 忽略多余参数或把单位 ID 同时当作时间。
 _ARG_COUNTS = {
+    "randomSeed": 1, "combatStats": 1 + C.sizeof(CombatStats) // 4,
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
     "targetEligible": 2, "targetProfile": 1 + C.sizeof(TargetProfile) // 4,
     "paidBuild": 2, "buildProgress": 2, "transport": 2, "clearCargo": 2,
@@ -886,6 +980,7 @@ _ARG_COUNTS = {
 }
 # 变长参数的头部以数量结尾，随后逐项读取。tiles 按字节，其余结构按 32 位字。
 _ARRAY_ARGS = {
+    "weapons": (2, C.sizeof(WeaponState) // 4),
     "turretRuntime": (2, (C.sizeof(TurretState) + C.sizeof(TurretRuntime)) // 4),
     "tiles": (1, C.sizeof(MapTile)), "layers": (1, 8),
     "transforms": (2, C.sizeof(AttachmentTransform) // 4), "events": (4, C.sizeof(EventListener) // 4),
@@ -939,6 +1034,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
     include_transforms = False
     include_target_timers = False
     include_turrets = False
+    include_weapons = False
     include_transport = False
     include_cargo = False
     include_fall = False
@@ -964,6 +1060,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_transforms = False
                 include_target_timers = False
                 include_turrets = False
+                include_weapons = False
                 include_transport = False
                 include_cargo = False
                 include_fall = False
@@ -1166,6 +1263,22 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 state = TargetState(attack, active, stored)
                 status = lib.rw_world_set_targets(world, identity, C.byref(state), (C.c_uint32 * stored)(*ids))
                 include_targets = True
+            elif op in ("randomSeed", "combatStats", "weapons"):
+                try:
+                    if op == "randomSeed":
+                        seed = decode(tokens, C.c_int32)
+                        status = lib.rw_world_set_random_seed(world, seed)
+                    elif op == "combatStats":
+                        identity, = uint32_args(tokens[:1], index + 1)
+                        stats = decode(tokens[1:], CombatStats)
+                        status = lib.rw_world_set_combat_stats(world, identity, C.byref(stats))
+                    else:
+                        identity, count = uint32_args(tokens[:2], index + 1)
+                        weapons = decode(tokens[2:], WeaponState * count)
+                        status = lib.rw_world_set_weapons(world, identity, weapons, count)
+                except (ValueError, struct.error) as error:
+                    raise ValueError(f"Invalid {op} at input {index + 1}") from error
+                include_weapons = True
             elif op == "turretRuntime":
                 identity, count = uint32_args(tokens[:2], index + 1)
                 split = 2 + count * (C.sizeof(TurretState) // 4)
@@ -1205,7 +1318,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                     expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build, include_teams,
-                                             include_unload, include_turrets))
+                                             include_unload, include_turrets, include_weapons))
                     if cargo_results:
                         expected[-1] += " " + hexwords(cargo_results)
                         cargo_results.clear()
@@ -1256,6 +1369,8 @@ def run(args, output, report):
         lines = target_auto_search_cases(args.seed, args.scenes)
     elif args.turret_step:
         lines = turret_step_cases(args.seed, args.scenes)
+    elif args.weapon_step:
+        lines = weapon_step_cases(args.seed, args.scenes)
     elif args.target_validity_step:
         lines = target_validity_step_cases()
     elif args.attachment_targets or args.attachment_transport:
@@ -1281,7 +1396,7 @@ def run(args, output, report):
         actual = output / f"{name}.out"
         subprocess.run(["java", *(["-Xint"] if args.java_mode == "interpreted" else []), "-cp", os.pathsep.join(entries),
                         "ReferenceLifecycle", str(source), str(actual), str(jar), name,
-                        *(["turrets"] if args.turret_step else [])], check=True)
+                        *(["weapons"] if args.weapon_step else ["turrets"] if args.turret_step else [])], check=True)
         result = compare(actual, expected, groups, lines, origins)
         report["references"][name] = {"sha256": sha(jar), **result,
                                       "compared_state_words": sum(len(s.split()) for s in expected)}
@@ -1314,6 +1429,7 @@ def main():
     parser.add_argument("--target-validity-step", action="store_true", help="Compare cached primary-target checks during real unit updates")
     parser.add_argument("--target-auto-search-step", action="store_true", help="Compare automatic target search and range-based reselection during real unit updates")
     parser.add_argument("--turret-step", action="store_true", help="Compare turret assignment, idle turn, aim, recoil and timers")
+    parser.add_argument("--weapon-step", action="store_true", help="Compare real weapon triggers, spread, projectile motion and impacts")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1327,7 +1443,7 @@ def main():
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
             args.cargo_unload, args.target_timer_step, args.target_validity_step, args.target_auto_search_step,
-            args.turret_step)) > 1:
+            args.turret_step, args.weapon_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1344,6 +1460,7 @@ def main():
               "target_validity_step": args.target_validity_step,
               "target_auto_search_step": args.target_auto_search_step,
               "turret_step": args.turret_step,
+              "weapon_step": args.weapon_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

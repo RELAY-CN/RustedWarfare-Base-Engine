@@ -22,6 +22,11 @@ public final class ReferenceUnits implements Opcodes {
         Class<?> define(String name, byte[] bytes) { return defineClass(name, bytes, 0, bytes.length); }
     }
 
+    /** 只实现具体单位类型必须提供的发射回调，何时调用由原版普通单位决定。 */
+    public interface Fire {
+        void fire(Object source, Object target, int slot) throws Exception;
+    }
+
     static final Map<String, Field> FIELDS = new HashMap<>();
     static Field field(Class<?> type, String name) throws Exception {
         String key = type.getName() + "#" + name;
@@ -62,7 +67,17 @@ public final class ReferenceUnits implements Opcodes {
             var mv = writer.visitMethod(ACC_PUBLIC, m.getName(), descriptor, null, null);
             mv.visitCode();
             var type = org.objectweb.asm.Type.getReturnType(descriptor);
-            if (member != null && !member.equals("noop")) {
+            if ("fire".equals(member)) {
+                String callback = org.objectweb.asm.Type.getInternalName(Fire.class);
+                String fieldType = org.objectweb.asm.Type.getDescriptor(Fire.class);
+                writer.visitField(ACC_PUBLIC, member, fieldType, null, null).visitEnd();
+                mv.visitVarInsn(ALOAD, 0);
+                mv.visitFieldInsn(GETFIELD, self, member, fieldType);
+                mv.visitVarInsn(ALOAD, 0);
+                mv.visitVarInsn(ALOAD, 1);
+                mv.visitVarInsn(ILOAD, 2);
+                mv.visitMethodInsn(INVOKEINTERFACE, callback, "fire", "(Ljava/lang/Object;Ljava/lang/Object;I)V", true);
+            } else if (member != null && !member.equals("noop")) {
                 String fieldType = (indexed ? "[" : "") + type.getDescriptor();
                 if (members.add(member)) writer.visitField(ACC_PUBLIC, member, fieldType, null, null).visitEnd();
                 mv.visitVarInsn(ALOAD, 0);

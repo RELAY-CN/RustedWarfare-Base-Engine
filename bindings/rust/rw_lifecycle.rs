@@ -19,6 +19,7 @@ pub const LEFT_TRANSPORT: u32 = 5;
 pub const TRANSPORTING_NEW_UNIT: u32 = 6;
 pub const ENTERED_TRANSPORT: u32 = 7;
 pub const TEAM_CHANGED: u32 = 8;
+pub const KILLED_UNIT: u32 = 9;
 pub const TRANSPORT_COUNT_UNITS: u32 = 1;
 pub const TRANSPORT_UNLOADING: u32 = 2;
 pub const TRANSPORT_ALLOW_NEUTRAL: u32 = 4;

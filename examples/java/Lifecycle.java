@@ -324,6 +324,40 @@ public final class Lifecycle {
                     if (RwWorld.word(turretCount,0)!=1 || turret.get(JAVA_FLOAT,0)!=25 ||
                         runtime.get(JAVA_FLOAT,4)!=70 || runtime.get(JAVA_FLOAT,8)!=9)
                         throw new AssertionError("Turret timing or turn mismatch");
+                    var seed=arena.allocate(JAVA_INT);
+                    targetWorld.setRandomSeed(-115);
+                    targetWorld.getRandomSeed(seed);
+                    if (RwWorld.word(seed,0)!=-115) throw new AssertionError("Random seed mismatch");
+                    var stats=arena.allocate(RwCombat.COMBAT_STATS);
+                    RwWorld.putInt(stats,0,7);
+                    targetWorld.setCombatStats(7,stats.asReadOnly());
+                    var weapon=arena.allocate(RwCombat.WEAPON_STATE);
+                    RwWorld.putFloat(weapon,6,5);
+                    RwWorld.putFloat(weapon,7,20);
+                    RwWorld.putFloat(weapon,8,25);
+                    RwWorld.putInt(weapon,9,RwCombat.WEAPON_ENABLED);
+                    targetWorld.setWeapons(7,weapon.asReadOnly());
+                    try {
+                        targetWorld.setWeapons(7,weapon.asSlice(0,1));
+                        throw new AssertionError("Partial weapon accepted");
+                    } catch (IllegalArgumentException expected) {
+                        // 短缓冲区不得被截成零槽卸载。
+                    }
+                    targetWorld.step(9);
+                    if (targetWorld.projectileCount()!=0) throw new AssertionError("Shot during reload");
+                    targetWorld.step(1);
+                    var shot=arena.allocate(RwCombat.PROJECTILE_STATE);
+                    targetWorld.projectileAt(0,shot);
+                    targetWorld.getWeapons(7,weapon,turretCount);
+                    if (targetWorld.projectileCount()!=1 || RwWorld.word(shot,0)!=7 || RwWorld.word(shot,1)!=8 ||
+                        shot.get(JAVA_FLOAT,44)!=1 || shot.get(JAVA_FLOAT,40)!=19 || RwWorld.word(turretCount,0)!=1 ||
+                        (RwWorld.word(weapon,9)&RwCombat.WEAPON_ALTERNATE)==0) throw new AssertionError("Shot mismatch");
+                    targetWorld.setWeapons(7,MemorySegment.NULL);
+                    targetWorld.step(4);
+                    targetWorld.getHealth(8,targetHealth);
+                    targetWorld.getCombatStats(7,stats);
+                    if (targetWorld.projectileCount()!=0 || targetHealth.get(JAVA_FLOAT,0)!=75 ||
+                        RwWorld.word(stats,0)!=7 || stats.get(JAVA_FLOAT,4)!=25) throw new AssertionError("Damage mismatch");
                     profile.fill((byte)0);
                     targetWorld.getTargetProfile(7,profile);
                     if (profile.get(JAVA_FLOAT,16)!=100) throw new AssertionError("Target profile round trip failed");
