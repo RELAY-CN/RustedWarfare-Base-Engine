@@ -57,15 +57,29 @@ public final class World {
                 RwWorld.putFloat(mine,RwWorld.MASS,3000);
                 RwWorld.putFloat(mine,RwWorld.Y_SCALE,1);
                 world.add(mine);
+                var health = arena.allocate(RwCombat.HEALTH);
+                RwWorld.putFloat(health, 0, 900);
+                RwWorld.putFloat(health, 1, 1000);
+                RwWorld.putFloat(health, 7, 1);
+                world.setHealth(3, health);
                 var economy=arena.allocate(RwWorld.TEAM_ECONOMY);
-                economy.set(JAVA_DOUBLE,0,1000.125);
+                economy.set(JAVA_DOUBLE,0,3500.125);
                 var income=arena.allocate(RwWorld.INCOME_STATE);
                 RwWorld.putInt(income,0,RwWorld.INCOME_EXTRACTOR);
                 RwWorld.putInt(income,1,2);
                 world.setTeamEconomy(0,economy.asReadOnly());
                 world.setIncomeMultiplier(1.5f);
                 world.setIncome(3,income);
+                var accepted = arena.allocate(JAVA_INT);
+                var upgrade = arena.allocate(RwWorld.UPGRADE_STATE);
+                world.tryUpgrade(3, 3, false, accepted);
                 for (int i=0;i<120;++i) world.step(1f);
+                world.getUpgrade(3, upgrade);
+                float progress = upgrade.get(JAVA_FLOAT, 4);
+                if (accepted.get(JAVA_INT, 0) != 1 || RwWorld.word(upgrade, 0) != 3 ||
+                    !(progress > 0 && progress < 1) || progress != upgrade.get(JAVA_FLOAT, 8)) {
+                    throw new AssertionError("Upgrade did not start");
+                }
                 var paid=arena.allocate(JAVA_INT);
                 var multiplier=arena.allocate(JAVA_FLOAT);
                 world.addCredits(0,1);
@@ -76,6 +90,11 @@ public final class World {
                 if (paid.get(JAVA_INT,0)!=1 || economy.get(JAVA_DOUBLE,0)!=1053.875 || RwWorld.word(economy,4)!=120 ||
                     multiplier.get(JAVA_FLOAT,0)!=1.5f || income.get(JAVA_FLOAT,8)!=0)
                     throw new AssertionError("Income or payment mismatch");
+                world.tryUpgrade(3, 3, true, accepted);
+                world.getTeamEconomy(0, economy);
+                if (accepted.get(JAVA_INT, 0) != 1 || economy.get(JAVA_DOUBLE, 0) != 3553.875) {
+                    throw new AssertionError("Upgrade refund mismatch");
+                }
                 var time=arena.allocate(JAVA_INT); var tick=arena.allocate(JAVA_INT);
                 world.clock(time,tick);
                 System.out.printf("%08x %08x",time.get(JAVA_INT,0),tick.get(JAVA_INT,0));

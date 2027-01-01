@@ -37,6 +37,11 @@ class IncomeState(C.Structure):
     _fields_ = [("kind", C.c_uint32), ("level", C.c_uint32), ("timer", C.c_float)]
 
 
+class UpgradeState(C.Structure):
+    """目标等级、工厂进度和队首进度，目标等级为零表示空队列。"""
+    _fields_ = [("target_level", C.c_uint32), ("progress", C.c_float), ("item_progress", C.c_float)]
+
+
 INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
 
 
@@ -60,6 +65,7 @@ def load(path):
     lib = load_engine(path)
     for name, state in [("rw_unit_state_size", UnitState),
                         ("rw_team_economy_size", TeamEconomy), ("rw_income_state_size", IncomeState),
+                        ("rw_upgrade_state_size", UpgradeState),
                         ("rw_collision_state_size", CollisionState)]:
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -80,6 +86,8 @@ def load(path):
         "get_income_multiplier": [C.c_void_p, C.POINTER(C.c_float)],
         "set_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
         "get_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
+        "try_upgrade": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "get_upgrade": [C.c_void_p, C.c_uint32, C.POINTER(UpgradeState)],
         "add_credits": [C.c_void_p, C.c_int32, C.c_float],
         "try_spend_credits": [C.c_void_p, C.c_int32, C.c_double, C.POINTER(C.c_uint32)],
         "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],

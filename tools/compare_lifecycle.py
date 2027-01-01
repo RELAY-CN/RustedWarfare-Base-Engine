@@ -26,7 +26,7 @@ from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_N
                           TRANSPORT_ADOPT_TEAM, TRANSPORT_NEUTRAL_WHEN_EMPTY, TRANSPORT_KEEP_CARGO_TEAM)
 from rw_terrain import (Footprint, TileRect, TileCost, MapTile, MoveOrder, TerrainState, MOVE_AIR,
                         MOVE_LAND, MOVE_WATER, load as load_terrain)
-from rw_world import (CollisionState, UnitFlags, UnitState, WorldConfig, TeamEconomy, IncomeState,
+from rw_world import (CollisionState, UnitFlags, UnitState, WorldConfig, TeamEconomy, IncomeState, UpgradeState,
                       INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER)
 
 
@@ -382,6 +382,45 @@ def economy_step_cases(seed, scenes):
                 lines.append(f"spend {i % 2} " + hexwords(words(C.c_double(payments[i]))))
             if i == 7: lines.append(f"incomeMultiplier {bits(1.375):08x}")
             if i == 8: lines.append("income 1 " + hexwords(words(IncomeState(INCOME_EXTRACTOR, 3, 6.75))))
+            lines += [f"step {bits(delta):08x}", "dump"]
+    return lines
+
+
+def upgrade_step_cases(seed, scenes):
+    """用四种真实升级动作覆盖扣款、取消、换单、暂停、跨等级和同帧收入。"""
+    rng = random.Random(seed)
+    lines = []
+    tiers = ((INCOME_EXTRACTOR, 1, 800), (INCOME_EXTRACTOR, 2, 1000),
+             (INCOME_FABRICATOR, 1, 800), (INCOME_FABRICATOR, 2, 1300))
+    for scene in range(scenes):
+        lines.append("new " + hexwords(words(WorldConfig(4, 64, 64, 20, 20, 100, scene))))
+        for identity, (kind, level, maximum) in enumerate(tiers, 1):
+            unit = UnitState(id=identity, team=(identity - 1) % 2, radius=12, mass=3000,
+                             flags=UnitFlags.ORDERABLE | UnitFlags.ACTIVE,
+                             motion=Motion(x=identity * 100, y=120, y_scale=1))
+            if scene % 8 == 5 and identity == 2:
+                unit.flags |= UnitFlags.TRANSPORTED
+            progress = .5 if scene % 8 == 6 and identity == 3 else 1
+            health = HealthState(health=maximum - rng.uniform(0, 400), max_health=maximum,
+                                 build_progress=progress, last_damage_ms=-9999)
+            income = IncomeState(kind, level, rng.uniform(-1, 10))
+            lines.append("producer " + hexwords(words(unit) + words(health) + words(income)))
+        for team, exact in enumerate((4200, 7500)):
+            start = (25000.125, exact, exact - .125, 0, 999999998.875, 30000)[scene % 6]
+            account = TeamEconomy(start, rng.uniform(-500, 500), 995, (0, -2, 2, 3)[(scene + team) % 4])
+            lines.append(f"teamEconomy {team} " + hexwords(words(account)))
+        lines += [f"incomeMultiplier {bits((1, 1.25, 0, 2.5)[scene % 4]):08x}", "dump"]
+        lines += ["upgrade 1 2 0", "upgrade 2 3 0", "upgrade 3 2 0", "upgrade 4 3 0", "dump",
+                  "upgrade 1 2 0", "upgrade 3 3 0", "upgrade 4 2 1", "dump"]
+        for i, delta in enumerate((0, .25, 6.75, 1, 0, 1658, 1, 1, 1666, .5, 1, 1666, 1, 1667, 1667)):
+            if i == 3:
+                lines += ["upgrade 1 2 1", "upgrade 1 2 1", "upgrade 4 3 1", "dump", "upgrade 1 2 0", "dump"]
+            if i == 4:
+                lines += ["upgrade 4 3 0", "dump"]
+            if i == 8:
+                lines += ["upgrade 1 3 0", "dump"]
+            if i == 11:
+                lines += ["upgrade 3 3 0", "upgrade 2 3 0", "dump"]
             lines += [f"step {bits(delta):08x}", "dump"]
     return lines
 
@@ -875,7 +914,8 @@ def death_fall_cases(seed, scenes):
 def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, include_attachments=False,
              include_events=False, include_transforms=False, include_target_timers=False,
              include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False,
-             include_unload=False, include_turrets=False, include_weapons=False, include_flight=False, accounts=()):
+             include_unload=False, include_turrets=False, include_weapons=False, include_flight=False, accounts=(),
+             include_upgrades=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -1059,6 +1099,12 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_income(world, identity, C.byref(income)):
                 raise RuntimeError("Cannot read income state")
             values += words(income)
+    if include_upgrades:
+        for identity in created:
+            order = UpgradeState()
+            if lib.rw_world_get_upgrade(world, identity, C.byref(order)):
+                raise RuntimeError("Cannot read upgrade state")
+            values += words(order)
     return hexwords([value & 0xffffffff for value in values])
 
 
@@ -1072,7 +1118,7 @@ def run_c(library, lines):
 _ARG_COUNTS = {
     "teamEconomy": 1 + C.sizeof(TeamEconomy) // 4, "incomeMultiplier": 1, "credit": 2, "spend": 3,
     "producer": (C.sizeof(UnitState) + C.sizeof(HealthState) + C.sizeof(IncomeState)) // 4,
-    "income": 1 + C.sizeof(IncomeState) // 4,
+    "income": 1 + C.sizeof(IncomeState) // 4, "upgrade": 3,
     "randomSeed": 1, "combatStats": 1 + C.sizeof(CombatStats) // 4,
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
     "targetEligible": 2, "targetProfile": 1 + C.sizeof(TargetProfile) // 4,
@@ -1135,6 +1181,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
     world = C.c_void_p()
     expected, origins, created, teams = [], [], [], set()
     accounts = set()
+    include_upgrades = False
     command_results = []
     include_targets = False
     include_attachments = False
@@ -1171,6 +1218,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 status = lib.rw_world_create(C.byref(config), C.byref(world))
                 created, teams = [], set()
                 accounts.clear()
+                include_upgrades = False
                 command_results.clear()
                 include_targets = False
                 include_attachments = False
@@ -1187,6 +1235,12 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_teams = False
                 include_unload = False
                 map_cells, pending_lifecycle = 0, {}
+            elif op == "upgrade":
+                identity, level, cancel = uint32_args(tokens, index + 1)
+                accepted = C.c_uint32()
+                status = lib.rw_world_try_upgrade(world, identity, level, cancel, C.byref(accepted))
+                command_results.append(accepted.value)
+                include_upgrades = True
             elif op in ("teamEconomy", "incomeMultiplier", "credit", "spend", "income"):
                 try:
                     if op == "incomeMultiplier":
@@ -1463,7 +1517,8 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                     expected.append(snapshot(lib, world, created, teams, include_targets, terrain, map_cells,
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build, include_teams,
-                                             include_unload, include_turrets, include_weapons, include_flight, accounts))
+                                             include_unload, include_turrets, include_weapons, include_flight, accounts,
+                                             include_upgrades))
                     if command_results:
                         expected[-1] += " " + hexwords(command_results)
                         command_results.clear()
@@ -1516,6 +1571,8 @@ def run(args, output, report):
         lines = turret_step_cases(args.seed, args.scenes)
     elif args.economy_step:
         lines = economy_step_cases(args.seed, args.scenes)
+    elif args.upgrade_step:
+        lines = upgrade_step_cases(args.seed, args.scenes)
     elif args.weapon_step or args.flight_step:
         lines = weapon_step_cases(args.seed, args.scenes, args.flight_step)
     elif args.target_validity_step:
@@ -1579,6 +1636,7 @@ def main():
     parser.add_argument("--weapon-step", action="store_true", help="Compare real weapon triggers, spread, projectile motion and impacts")
     parser.add_argument("--flight-step", action="store_true", help="Compare acceleration, ballistic flight, retargeting and impacts")
     parser.add_argument("--economy-step", action="store_true", help="Compare resource building income, team balances and payments")
+    parser.add_argument("--upgrade-step", action="store_true", help="Compare resource building orders, refunds and upgrades")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1592,7 +1650,7 @@ def main():
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
             args.cargo_unload, args.target_timer_step, args.target_validity_step, args.target_auto_search_step,
-            args.turret_step, args.weapon_step, args.flight_step, args.economy_step)) > 1:
+            args.turret_step, args.weapon_step, args.flight_step, args.economy_step, args.upgrade_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1612,6 +1670,7 @@ def main():
               "weapon_step": args.weapon_step,
               "flight_step": args.flight_step,
               "economy_step": args.economy_step,
+              "upgrade_step": args.upgrade_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

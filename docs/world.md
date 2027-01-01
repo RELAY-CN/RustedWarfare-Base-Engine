@@ -41,9 +41,26 @@
 
 `rw_world_add_credits` 直接加上有符号 float 并应用同一上限。`rw_world_try_spend_credits` 根据实际余额支付非负 double 费用。余额不足时返回 `RW_OK`、`paid=0`，零费用总能支付。预计资金独立于实际支付。
 
+### 资源建筑升级
+
+为建筑装入生命值、收入类型和队伍账户后，调用 `rw_world_try_upgrade(world, id, target_level, cancel, &accepted)`。`cancel=0` 购买下一等级，`cancel=1` 取消所指定等级的订单。目标取 2 或 3。操作成功时 `accepted=1`。重复购买、余额不足、等级不符或取消不存在的订单时返回 `RW_OK` 和 `accepted=0`。有订单时 `rw_world_set_income` 只能修改收入计时。
+
+| 建筑 | 目标等级 | 费用 | 每单位时间进度 | 当前和最大生命各增加 |
+| --- | ---: | ---: | ---: | ---: |
+| 矿机 | 2 | 1,200 | 0.0006 | 200 |
+| 矿机 | 3 | 2,500 | 0.0003 | 1,000 |
+| 资源制造仪 | 2 | 3,000 | 0.0003 | 500 |
+| 资源制造仪 | 3 | 5,000 | 0.0002 | 1,300 |
+
+`rw_world_get_upgrade` 读取 12 字节 `rw_upgrade_state`。`target_level=0` 表示空队列。新订单的 `item_progress` 为 -1，第一次有效更新从零开始，按 `rate * delta` 推进工厂 `progress` 并同步到订单。建造中和运输中暂停。进度达到 1 时先完工并清空队列，再结算当帧收入。
+
+购买时一次扣款。主动取消、死亡或移除时，当前队伍收到全额退款，直接按 binary64 加回原价。取消后工厂进度在下一次有效更新清零，即时重新下单也从零开始。换队后缺少退款账户时返回 `RW_NOT_FOUND` 并保留订单。整帧中发生的退款、完工和收入均参与回滚。
+
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 11，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 12，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 12 在每个对象的收入计时后写入升级目标等级、工厂进度、订单进度。生命周期命令 `upgrade` 依次接收十进制单位 ID、目标等级和取消标志。下一次 `dump` 输出各单位的升级状态和按命令顺序保存的操作结果。
 
 版本 11 在对象的战斗统计之后写入收入类型、等级和计时。世界末尾写入收入倍率与账户数量，按队号从小到大写入队号和账户字段。`producer` 依次装入单位、生命和收入状态，`income` 更新指定单位的收入设置。`teamEconomy` 接收十进制队号和六个十六进制字，`incomeMultiplier` 设置倍率，`credit` 和 `spend` 调整与支付资金。双精度数值均低 32 位在前。
 

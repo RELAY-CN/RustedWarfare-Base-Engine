@@ -105,6 +105,83 @@ static void economy_contract(void) {
     rw_world_destroy(world);
 }
 
+static void upgrade_contract(void) {
+    CHECK(rw_upgrade_state_size()==sizeof(rw_upgrade_state));
+    rw_world_config cfg={2,64,64,20,20,0,0};
+    rw_world *world=NULL;
+    CHECK(RW_OK==rw_world_create(&cfg,&world));
+    rw_unit_state mine=unit(1,100), factory=unit(2,200);
+    mine.flags=factory.flags=RW_UNIT_ACTIVE|RW_UNIT_ORDERABLE;
+    factory.team=1;
+    rw_health_state health={.health=640,.max_health=800,.build_progress=1};
+    rw_team_economy team={.credits=1199.875,.pending_credits=10000};
+    rw_income_state income={RW_INCOME_EXTRACTOR,1,0};
+    rw_upgrade_state order;
+    uint32_t accepted=9;
+    CHECK(RW_OK==rw_world_add(world,&mine) && RW_OK==rw_world_add(world,&factory));
+    CHECK(RW_OK==rw_world_set_income(world,1,&income));
+    CHECK(RW_OK==rw_world_set_income(world,2,&(rw_income_state){RW_INCOME_FABRICATOR,2,0}));
+    CHECK(RW_OK==rw_world_set_team_economy(world,0,&team));
+    CHECK(RW_NOT_FOUND==rw_world_try_upgrade(world,1,2,0,&accepted) && accepted==9);
+    CHECK(RW_OK==rw_world_set_health(world,1,&health) && RW_OK==rw_world_set_health(world,2,&health));
+    CHECK(RW_OK==rw_world_enable_lifecycle(world,1,RW_DEATH_KEEP_WRECK,0));
+    uint64_t before=world_hash(world);
+    CHECK(RW_INVALID==rw_world_try_upgrade(world,1,1,0,&accepted));
+    CHECK(RW_INVALID==rw_world_try_upgrade(world,1,2,2,&accepted));
+    CHECK(RW_NOT_FOUND==rw_world_try_upgrade(world,2,3,0,&accepted) && accepted==9);
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,3,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,2,0,&accepted) && !accepted);
+    CHECK(before==world_hash(world));
+    CHECK(RW_OK==rw_world_add_credits(world,0,.125f));
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,2,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_upgrade(world,1,&order));
+    CHECK(order.target_level==2 && order.progress==0 && order.item_progress==-1);
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==0);
+    before=world_hash(world);
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,2,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,3,1,&accepted) && !accepted);
+    CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){RW_INCOME_EXTRACTOR,2,0}));
+    CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){0}));
+    CHECK(before==world_hash(world));
+    CHECK(RW_OK==rw_world_step(world,5));
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,2,1,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_upgrade(world,1,&order));
+    CHECK(!order.target_level && order.progress==.0006f*5 && order.item_progress==0);
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==1200);
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,2,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(world,0));
+    CHECK(RW_OK==rw_world_get_upgrade(world,1,&order) && order.progress==0 && order.item_progress==0);
+    /* 后一座建筑缺账户，先前完成的升级、生命、收入和出队全部回滚。 */
+    before=world_hash(world);
+    CHECK(RW_NOT_FOUND==rw_world_step(world,1667) && before==world_hash(world));
+    CHECK(RW_OK==rw_world_set_team_economy(world,1,&(rw_team_economy){.credits=5000.125}));
+    CHECK(RW_OK==rw_world_step(world,1667));
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==3);
+    CHECK(RW_OK==rw_world_get_income(world,1,&income) && income.level==2 && income.timer==1662);
+    CHECK(RW_OK==rw_world_get_health(world,1,&health) && health.max_health==1000 && health.health==840);
+    CHECK(RW_OK==rw_world_get_upgrade(world,1,&order) && !order.target_level && order.progress==0);
+    CHECK(RW_OK==rw_world_try_upgrade(world,2,3,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_team_economy(world,1,&team) && team.credits==1.875);
+    /* 换队后退款给当时的所有者。缺少接收账户时保留对象和已付订单供重试。 */
+    factory.team=2;
+    CHECK(RW_OK==rw_world_set(world,&factory));
+    before=world_hash(world);
+    CHECK(RW_NOT_FOUND==rw_world_remove(world,2) && before==world_hash(world));
+    CHECK(RW_OK==rw_world_set_team_economy(world,2,&(rw_team_economy){.credits=.125}));
+    CHECK(RW_OK==rw_world_remove(world,2));
+    CHECK(RW_OK==rw_world_get_team_economy(world,1,&team) && team.credits==1.875);
+    CHECK(RW_OK==rw_world_get_team_economy(world,2,&team) && team.credits==5000.125);
+    CHECK(RW_OK==rw_world_add_credits(world,0,2500));
+    CHECK(RW_OK==rw_world_try_upgrade(world,1,3,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_add_credits(world,0,1e9f));
+    CHECK(RW_OK==rw_world_kill(world,1));
+    CHECK(RW_OK==rw_world_get_upgrade(world,1,&order) && !order.target_level);
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==1000002499.0);
+    CHECK(RW_OK==rw_world_remove_object(world,1));
+    CHECK(RW_OK==rw_world_get_team_economy(world,0,&team) && team.credits==1000002499.0);
+    rw_world_destroy(world);
+}
+
 static void state_hash_contract(void) {
     rw_world_config cfg={4,8,8,20,20,7,9};
     rw_world *a=NULL,*b=NULL;
@@ -112,7 +189,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4328 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0xa3f045eac411e049) == empty_hash);
+    CHECK(UINT64_C(0x2ccd49bd2c921daa) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -313,6 +390,7 @@ static void state_hash_contract(void) {
 int main(void) {
     state_hash_contract();
     economy_contract();
+    upgrade_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;

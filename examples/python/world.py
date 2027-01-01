@@ -5,8 +5,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
-from rw_combat import TurretMotion, TurretState, load as load_combat
-from rw_world import CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState, INCOME_EXTRACTOR
+from rw_combat import HealthState, TurretMotion, TurretState, load as load_combat
+from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
+                      UpgradeState, INCOME_EXTRACTOR)
 from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
@@ -39,11 +40,18 @@ try:
         raise RuntimeError("Turret state clear failed")
     mine = UnitState(id=3, radius=10, mass=3000, flags=F.ORDERABLE | F.ACTIVE, motion=Motion(x=1900, y_scale=1))
     checked(lib.rw_world_add(world, C.byref(mine)))
-    economy, income = TeamEconomy(1000.125), IncomeState(INCOME_EXTRACTOR, 2)
+    health = HealthState(health=900, max_health=1000, build_progress=1)
+    checked(combat.rw_world_set_health(world, 3, C.byref(health)))
+    economy, income = TeamEconomy(3500.125), IncomeState(INCOME_EXTRACTOR, 2)
     checked(lib.rw_world_set_team_economy(world, 0, C.byref(economy)))
     checked(lib.rw_world_set_income_multiplier(world, 1.5))
     checked(lib.rw_world_set_income(world, 3, C.byref(income)))
+    accepted, upgrade = C.c_uint32(), UpgradeState()
+    checked(lib.rw_world_try_upgrade(world, 3, 3, 0, C.byref(accepted)))
     for _ in range(120): checked(lib.rw_world_step(world, 1))
+    checked(lib.rw_world_get_upgrade(world, 3, C.byref(upgrade)))
+    if (accepted.value, upgrade.target_level) != (1, 3) or not 0 < upgrade.progress == upgrade.item_progress < 1:
+        raise RuntimeError("Upgrade did not start")
     paid, multiplier = C.c_uint32(), C.c_float()
     checked(lib.rw_world_add_credits(world, 0, 1))
     checked(lib.rw_world_try_spend_credits(world, 0, 1.25, C.byref(paid)))
@@ -52,6 +60,10 @@ try:
     checked(lib.rw_world_get_income(world, 3, C.byref(income)))
     if (paid.value, economy.credits, economy.pending_ticks, multiplier.value, income.timer) != (1, 1053.875, 120, 1.5, 0):
         raise RuntimeError("Income or payment mismatch")
+    checked(lib.rw_world_try_upgrade(world, 3, 3, 1, C.byref(accepted)))
+    checked(lib.rw_world_get_team_economy(world, 0, C.byref(economy)))
+    if (accepted.value, economy.credits) != (1, 3553.875):
+        raise RuntimeError("Upgrade refund mismatch")
     time, tick = C.c_int32(), C.c_int32()
     checked(lib.rw_world_clock(world, C.byref(time), C.byref(tick)))
     output = [time.value, tick.value]

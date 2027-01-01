@@ -28,6 +28,7 @@ public final class ReferenceLifecycle {
     final Set<Integer> accounts=new TreeSet<>();
     final IdentityHashMap<Object,Integer> producers=new IdentityHashMap<>();
     final String[] incomeTimers={null,"a","h","e"};
+    boolean includeUpgrades;
     final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
@@ -106,6 +107,7 @@ public final class ReferenceLifecycle {
         includeWeapons=false; shots.clear(); weaponDefinitions.clear();
         ammoDefinitions.clear(); targetClasses.clear();
         accounts.clear(); producers.clear();
+        includeUpgrades=false;
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -271,6 +273,52 @@ public final class ReferenceLifecycle {
         if (kind!=values[0]) throw new IllegalArgumentException("Building kind changed");
         if (kind!=3) ReferenceUnits.set(unit,kind==1 ? "b":"r",values[1]);
         ReferenceUnits.set(unit,incomeTimers[kind],Float.intBitsToFloat(values[2]));
+    }
+
+    Field upgradeAction(Object unit, int level) throws Exception {
+        String name = switch (producers.get(unit)) {
+            case 1 -> level == 2 ? "t" : "u";
+            case 2 -> level == 2 ? "k" : "l";
+            default -> throw new IllegalArgumentException("No upgrade action");
+        };
+        return ReferenceUnits.field(unit.getClass(), name);
+    }
+
+    void upgrade(Object unit, int level, boolean cancel) throws Exception {
+        includeUpgrades = true;
+        Field action = upgradeAction(unit, level);
+        Object queue = ReferenceUnits.get(unit, "z");
+        // 工厂的下单入口返回实际入队或取消的订单，失败返回 null。
+        Method submit = queue.getClass().getMethod("a", action.getType(), boolean.class,
+            Class.forName("android.graphics.PointF"), ref.unitBase);
+        Object result = submit.invoke(queue, action.get(null), cancel, null, null);
+        commandResults.add(result == null ? 0 : 1);
+    }
+
+    void dumpUpgrade(PrintWriter out, Object unit) throws Exception {
+        Object queue = producers.containsKey(unit) ? ReferenceUnits.get(unit, "z") : null;
+        List<?> items = queue == null ? List.of() : (List<?>)ReferenceUnits.get(queue, "c");
+        if (items.size() > 1) {
+            throw new IllegalStateException("Unexpected resource building queue length");
+        }
+        Object item = items.isEmpty() ? null : items.get(0);
+        int target = 0;
+        if (item != null) {
+            Object key = ReferenceUnits.get(item, "j");
+            for (int level = 2; level <= 3; level++) {
+                Field action = upgradeAction(unit, level);
+                Field index = ReferenceUnits.field(action.getType(), ref.apk ? "j" : "a");
+                if (key.equals(index.get(action.get(null)))) {
+                    target = level;
+                }
+            }
+            if (target == 0) {
+                throw new IllegalStateException("Unknown upgrade action");
+            }
+        }
+        ReferenceUnits.bits(out, target);
+        ReferenceUnits.bits(out, queue == null ? 0f : ReferenceUnits.get(queue, "e"));
+        ReferenceUnits.bits(out, item == null ? 0f : ReferenceUnits.get(item, "m"));
     }
 
     static double binary64(int[] words,int index) {
@@ -1019,6 +1067,11 @@ public final class ReferenceLifecycle {
                 ReferenceUnits.bits(out,kind==0 ? 0f:ReferenceUnits.get(u,incomeTimers[kind]));
             }
         }
+        if (includeUpgrades) {
+            for (Object unit : created) {
+                dumpUpgrade(out, unit);
+            }
+        }
         for (int result:commandResults) ReferenceUnits.bits(out,result);
         commandResults.clear();
         out.println();
@@ -1034,6 +1087,7 @@ public final class ReferenceLifecycle {
                             in.nextInt(),in.nextInt(),op.equals("custom"),null);
                     case "producer" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),0,0,false,ReferenceUnits.read(in,3));
                     case "income" -> income(world.reference(in.nextInt()),ReferenceUnits.read(in,3));
+                    case "upgrade" -> upgrade(world.reference(in.nextInt()), in.nextInt(), in.nextInt() != 0);
                     case "teamEconomy" -> teamEconomy(in);
                     case "incomeMultiplier" -> incomeMultiplier(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                     case "credit" -> teamBase.getMethod(ref.apk ? "c":"d",float.class)

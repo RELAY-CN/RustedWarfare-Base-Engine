@@ -13,6 +13,8 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout TEAM_ECONOMY=MemoryLayout.structLayout(JAVA_DOUBLE,JAVA_DOUBLE,JAVA_INT,JAVA_INT);
     /** 资源建筑类型、等级、收入计时。 */
     public static final MemoryLayout INCOME_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_INT,JAVA_FLOAT);
+    /** 目标等级、工厂进度、队首进度。 */
+    public static final MemoryLayout UPGRADE_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT);
     public static final int INCOME_NONE=0, INCOME_EXTRACTOR=1, INCOME_FABRICATOR=2, INCOME_COMMAND_CENTER=3;
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
@@ -75,6 +77,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,stateHashVersion,stateHash,destroy;
     private final MethodHandle setTeamEconomy,getTeamEconomy,setIncomeMultiplier,getIncomeMultiplier;
     private final MethodHandle setIncome,getIncome,addCredits,trySpendCredits;
+    private final MethodHandle tryUpgrade,getUpgrade;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle setTerrainState,getTerrainState;
@@ -122,6 +125,7 @@ public final class RwWorld implements AutoCloseable {
             if ((int)bind("rw_unit_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UNIT.byteSize() ||
                 (int)bind("rw_team_economy_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_ECONOMY.byteSize() ||
                 (int)bind("rw_income_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=INCOME_STATE.byteSize() ||
+                (int)bind("rw_upgrade_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UPGRADE_STATE.byteSize() ||
                 (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
                 throw new IllegalStateException("Incompatible world ABI");
             add=bind("rw_world_add",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
@@ -139,6 +143,9 @@ public final class RwWorld implements AutoCloseable {
             getIncomeMultiplier=bind("rw_world_get_income_multiplier",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
             setIncome=bind("rw_world_set_income",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             getIncome=bind("rw_world_get_income",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            tryUpgrade=bind("rw_world_try_upgrade",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS));
+            getUpgrade=bind("rw_world_get_upgrade",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             addCredits=bind("rw_world_add_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             trySpendCredits=bind("rw_world_try_spend_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_DOUBLE,ADDRESS));
             stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
@@ -793,6 +800,15 @@ public final class RwWorld implements AutoCloseable {
     /** 读取建筑收入计时与类型。 */
     public void getIncome(int id,MemorySegment income) throws Throwable {
         check((int)getIncome.invokeExact(handle(),id,RwCombat.sized(income,INCOME_STATE,true)));
+    }
+    /** 购买或取消指定升级，accepted 返回 1 表示订单变更成功。 */
+    public void tryUpgrade(int id, int targetLevel, boolean cancel, MemorySegment accepted) throws Throwable {
+        int flag = cancel ? 1 : 0;
+        check((int)tryUpgrade.invokeExact(handle(), id, targetLevel, flag, RwCombat.sized(accepted, JAVA_INT, true)));
+    }
+    /** 读取指定建筑的 {@link #UPGRADE_STATE}。 */
+    public void getUpgrade(int id, MemorySegment state) throws Throwable {
+        check((int)getUpgrade.invokeExact(handle(), id, RwCombat.sized(state, UPGRADE_STATE, true)));
     }
     /** 直接调整余额，增量跳过收入倍率。 */
     public void addCredits(int team,float amount) throws Throwable {

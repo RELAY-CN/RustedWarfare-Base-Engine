@@ -23,6 +23,7 @@ typedef struct rw_world_entry {
     uint64_t creation_order;
     rw_health_state health;
     rw_income_state income;
+    rw_upgrade_state upgrade;
     float paid_build_progress;
     rw_target_state targets;
     rw_target_profile target_profile;
@@ -235,6 +236,7 @@ static void compact_active_order(rw_world *w) {
 _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
 _Static_assert(sizeof(rw_team_economy)==24 && sizeof(rw_income_state)==12,"economy ABI layout");
+_Static_assert(sizeof(rw_upgrade_state)==12,"upgrade ABI layout");
 _Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
 _Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
 _Static_assert(sizeof(rw_attachment_state) == 28, "attachment ABI layout");
@@ -245,6 +247,7 @@ uint32_t rw_unit_state_size(void) { return (uint32_t)sizeof(rw_unit_state); }
 uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_state); }
 uint32_t rw_team_economy_size(void) { return (uint32_t)sizeof(rw_team_economy); }
 uint32_t rw_income_state_size(void) { return (uint32_t)sizeof(rw_income_state); }
+uint32_t rw_upgrade_state_size(void) { return (uint32_t)sizeof(rw_upgrade_state); }
 uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
@@ -605,6 +608,10 @@ int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *inc
         if (income->level || income->timer!=0.0f) return RW_INVALID;
     } else if (!(entry->unit.flags&RW_UNIT_ORDERABLE) || !income->level || income->level>3 ||
                (income->kind==RW_INCOME_COMMAND_CENTER && income->level!=1)) return RW_INVALID;
+    if (entry->income.kind!=income->kind || entry->income.level!=income->level) {
+        if (entry->upgrade.target_level) return RW_INVALID;
+        entry->upgrade=(rw_upgrade_state){0};
+    }
     entry->income=*income;
     return RW_OK;
 }
@@ -643,6 +650,59 @@ int32_t rw_world_try_spend_credits(rw_world *w, int32_t team, double amount, uin
     return RW_OK;
 }
 
+/* 每种资源建筑只允许购买当前等级的下一档，排队期间类型和等级固定。 */
+static const struct { double cost; float rate, health; } upgrades[][2]={
+    [RW_INCOME_EXTRACTOR]={{1200,.0006f,200},{2500,.0003f,1000}},
+    [RW_INCOME_FABRICATOR]={{3000,.0003f,500},{5000,.0002f,1300}}
+};
+
+static int32_t refund_upgrade(rw_world *w, rw_world_bank *bank, rw_world_entry *entry) {
+    int32_t slot=account_slot(w,entry->unit.team);
+    if (slot<0) return slot;
+    if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
+    /* 原版退费直接加回造价，绕过收入倍率和余额上限，工厂进度保留至下个有效帧。 */
+    bank->accounts[slot].credits+=upgrades[entry->income.kind][entry->income.level-1].cost;
+    entry->upgrade.target_level=0;
+    entry->upgrade.item_progress=0;
+    return RW_OK;
+}
+
+int32_t rw_world_try_upgrade(rw_world *w, uint32_t id, uint32_t target_level,
+                             uint32_t cancel, uint32_t *accepted) {
+    if (!w || w->callback_depth || !accepted || target_level<2 || target_level>3 || cancel>1) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *entry=&w->current.entries[slot];
+    if (!entry->listed || !entry->has_health || entry->health.dead) return RW_NOT_FOUND;
+    rw_income_state *income=&entry->income;
+    if ((income->kind!=RW_INCOME_EXTRACTOR && income->kind!=RW_INCOME_FABRICATOR) ||
+        target_level!=income->level+1 || entry->upgrade.target_level!=(cancel ? target_level : 0u)) {
+        *accepted=0;
+        return RW_OK;
+    }
+    if (cancel) {
+        int32_t result=refund_upgrade(w,&w->current,entry);
+        if (result!=RW_OK) return result;
+        *accepted=1;
+    } else {
+        double cost=upgrades[income->kind][income->level-1].cost;
+        int32_t result=rw_world_try_spend_credits(w,entry->unit.team,cost,accepted);
+        if (result!=RW_OK || !*accepted) return result;
+        entry->upgrade.target_level=target_level;
+        entry->upgrade.item_progress=-1;
+    }
+    if (entry->lifecycle_enabled) entry->team_registered=1;
+    return RW_OK;
+}
+
+int32_t rw_world_get_upgrade(const rw_world *w, uint32_t id, rw_upgrade_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *state=w->current.entries[slot].upgrade;
+    return RW_OK;
+}
+
 static int32_t step_income(rw_world *w, rw_world_entry *entry, float delta) {
     static const float rates[][3]={
         [RW_INCOME_EXTRACTOR]={8,12,18},
@@ -650,6 +710,22 @@ static int32_t step_income(rw_world *w, rw_world_entry *entry, float delta) {
         [RW_INCOME_COMMAND_CENTER]={18}
     };
     rw_income_state *income=&entry->income;
+    rw_upgrade_state *order=&entry->upgrade;
+    /* 工厂先推进队首，完工帧按新等级入账。取消后立即重下单从零开始。 */
+    if (order->target_level) {
+        uint32_t tier=income->level-1;
+        if (order->item_progress<0) order->progress=0;
+        order->progress+=upgrades[income->kind][tier].rate*delta;
+        order->item_progress=order->progress;
+        if (order->progress>=1) {
+            float bonus=upgrades[income->kind][tier].health;
+            entry->health.health+=bonus;
+            entry->health.max_health+=bonus;
+            if (!rw_valid_health(&entry->health)) return RW_INVALID;
+            income->level=order->target_level;
+            *order=(rw_upgrade_state){0};
+        }
+    } else order->progress=0;
     income->timer+=delta;
     /* 原版每次更新最多结算一个周期，超过的时间留给后续帧。 */
     const float period=10.0f;
@@ -683,7 +759,7 @@ int32_t rw_world_set_health(rw_world *w, uint32_t id, const rw_health_state *sta
     if (state->last_attacker_id && find_slot(w,state->last_attacker_id) < 0) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     rw_world_entry *e = &w->current.entries[slot];
-    if (e->lifecycle_enabled && state->dead != e->health.dead) return RW_INVALID;
+    if ((e->lifecycle_enabled || e->upgrade.target_level) && state->dead != e->health.dead) return RW_INVALID;
     e->health = *state;
     e->has_health = 1;
     e->unit.flags &= ~(uint32_t)RW_UNIT_DEAD;
@@ -2719,6 +2795,10 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
         /* 子槽倒序清理完后，父对象才解除自己的挂载。ci() 绕过类型死亡回调。 */
         int32_t result = detach_pending(w,slot);
         if (result != RW_OK) return result;
+        if (e->upgrade.target_level) {
+            result=refund_upgrade(w,&w->pending,e);
+            if (result!=RW_OK) return result;
+        }
         if (slot != root || operation == KILL_OBJECT || operation == FORCE_REMOVE_OBJECT) {
             if (operation == REMOVE_ACTIVE_OBJECT && rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
             result = kill_one_pending(w,slot,last_group,slot != root || operation == FORCE_REMOVE_OBJECT);
@@ -4357,6 +4437,9 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash,entry->income.kind);
     state_hash_u32(hash,entry->income.level);
     state_hash_float(hash,entry->income.timer);
+    state_hash_u32(hash,entry->upgrade.target_level);
+    state_hash_float(hash,entry->upgrade.progress);
+    state_hash_float(hash,entry->upgrade.item_progress);
     state_hash_u32(hash, entry->has_health);
     if (entry->has_health) state_hash_health(hash, &entry->health);
     state_hash_float(hash, entry->paid_build_progress);

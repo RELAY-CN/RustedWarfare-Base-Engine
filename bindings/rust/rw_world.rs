@@ -47,6 +47,11 @@ pub const INCOME_COMMAND_CENTER: u32 = 3;
 #[derive(Default, Clone, Copy)]
 pub struct IncomeState { pub kind: u32, pub level: u32, pub timer: f32 }
 
+/// 目标等级为零时队列为空，取消后工厂进度在下一次有效更新归零。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct UpgradeState { pub target_level: u32, pub progress: f32, pub item_progress: f32 }
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct Vec2 { pub x: f32, pub y: f32 }
@@ -137,12 +142,15 @@ unsafe extern "C" {
     pub fn rw_collision_state_size() -> u32;
     pub fn rw_team_economy_size() -> u32;
     pub fn rw_income_state_size() -> u32;
+    pub fn rw_upgrade_state_size() -> u32;
     pub fn rw_world_set_team_economy(world: *mut c_void, team: i32, state: *const TeamEconomy) -> i32;
     pub fn rw_world_get_team_economy(world: *const c_void, team: i32, state: *mut TeamEconomy) -> i32;
     pub fn rw_world_set_income_multiplier(world: *mut c_void, multiplier: f32) -> i32;
     pub fn rw_world_get_income_multiplier(world: *const c_void, multiplier: *mut f32) -> i32;
     pub fn rw_world_set_income(world: *mut c_void, id: u32, income: *const IncomeState) -> i32;
     pub fn rw_world_get_income(world: *const c_void, id: u32, income: *mut IncomeState) -> i32;
+    pub fn rw_world_try_upgrade(world: *mut c_void, id: u32, target_level: u32, cancel: u32, accepted: *mut u32) -> i32;
+    pub fn rw_world_get_upgrade(world: *const c_void, id: u32, state: *mut UpgradeState) -> i32;
     pub fn rw_world_add_credits(world: *mut c_void, team: i32, amount: f32) -> i32;
     pub fn rw_world_try_spend_credits(world: *mut c_void, team: i32, amount: f64, paid: *mut u32) -> i32;
     pub fn rw_world_create(config: *const WorldConfig, world: *mut *mut c_void) -> i32;

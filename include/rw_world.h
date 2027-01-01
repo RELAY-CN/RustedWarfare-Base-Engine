@@ -63,8 +63,16 @@ typedef struct rw_income_state {
     float timer;
 } rw_income_state;
 
+/** 矿机和资源制造仪的单项升级队列。target_level 为 0 表示空队列。
+ * progress 是工厂进度，取消后在下一次有效更新归零。新订单的 item_progress 为 -1。 */
+typedef struct rw_upgrade_state {
+    uint32_t target_level;
+    float progress, item_progress;
+} rw_upgrade_state;
+
 RW_API uint32_t rw_team_economy_size(void);
 RW_API uint32_t rw_income_state_size(void);
+RW_API uint32_t rw_upgrade_state_size(void);
 /** 装入指定队伍的账户，支持原版 -2、-1 和普通槽 0..99。 */
 RW_API int32_t rw_world_set_team_economy(rw_world *world, int32_t team, const rw_team_economy *economy);
 /** 读取已提交的账户，尚未装入时返回 RW_NOT_FOUND。 */
@@ -72,9 +80,15 @@ RW_API int32_t rw_world_get_team_economy(const rw_world *world, int32_t team, rw
 /** 设置对局实际生效的非负收入倍率，初始为 1。 */
 RW_API int32_t rw_world_set_income_multiplier(rw_world *world, float multiplier);
 RW_API int32_t rw_world_get_income_multiplier(const rw_world *world, float *multiplier);
-/** 装入资源建筑类型和收入计时，全零关闭。结算前须装入对应账户。 */
+/** 装入资源建筑类型和收入计时，全零关闭。有升级订单时只允许更改计时。 */
 RW_API int32_t rw_world_set_income(rw_world *world, uint32_t id, const rw_income_state *income);
 RW_API int32_t rw_world_get_income(const rw_world *world, uint32_t id, rw_income_state *income);
+/** 对已装入生命值的资源建筑购买或取消目标等级 2 或 3 的订单。cancel 取 0 或 1。
+ * 按当前队伍实际余额扣款或全额退款。等级不符、订单重复或余额不足返回 RW_OK 和 accepted=0。 */
+RW_API int32_t rw_world_try_upgrade(rw_world *world, uint32_t id, uint32_t target_level,
+                                    uint32_t cancel, uint32_t *accepted);
+/** 读取保留对象的升级状态。 */
+RW_API int32_t rw_world_get_upgrade(const rw_world *world, uint32_t id, rw_upgrade_state *state);
 /** 直接结算有符号资金增量，跳过 AI 和收入倍率，应用原版余额上限。 */
 RW_API int32_t rw_world_add_credits(rw_world *world, int32_t team, float amount);
 /** 原子支付非负费用。余额不足返回 RW_OK 且 paid 为 0，零费用总能支付。 */
@@ -185,7 +199,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 11u
+#define RW_WORLD_STATE_HASH_VERSION 12u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**
