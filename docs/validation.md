@@ -462,6 +462,23 @@ python tools/compare_lifecycle.py --target-timer-step --library build-fresh/rw_e
 
 C 契约覆盖正负值、负零、两步趋零后的正零、目标资格门控、非活跃、运输、死亡、未完工、非法输入、未知对象、攻击计时参与哈希及事务失败回滚。Python、Java、Rust 生命周期示例都断言 `S=7`、`T=11`。此阶段只推进宿主映射的计时资格，不执行缓存目标有效性检查、自动搜索、炮塔调度或武器攻击。验证库 SHA-256 为 `1cfba41f1da4e0dd076a581ad2964858676f62c0d800903f8a85f431d1ec2e7b`。
 
+## 缓存主目标失效清理（2027-01-01）
+
+`--target-validity-step` 使用相同输入调用桌面、HPS 随包 JAR 与 APK 生命周期 oracle 的原版单位更新，再与 C 世界帧比较。场景覆盖同数值队伍、死亡和运输目标清理、敌队目标保留、挂载子单位继承父目标、没有继承规则的挂载子单位、未获目标阶段资格的单位，以及炮塔目标不受主目标清理影响。三端各 **2 个快照、1,280 个状态字，零差异**，报告位于 `.local/target-validity-step-phase6-final/report.json`。
+
+首次比较发现合成队伍夹具只设置了队伍槽位编号，原版敌我判定读取的关系字段仍为默认值。夹具现同时设置桌面/HPS 的关系字段 `r` 与 APK 的关系字段 `s`，使不同数值队伍能按原版规则判敌。该夹具修正不扩展 C 的队伍关系模型。
+
+```sh
+python tools/build.py --build-dir build-phase6-final --test
+python -m pytest --import-mode=importlib -q --ignore=build-callback-candidate
+python tools/run_examples.py --build-dir build-phase6-final
+python tools/compare_lifecycle.py --target-validity-step --library build-phase6-final/rw_engine.dll --desktop .local/target-timer-reference-desktop --hps-zip .local/events-current-hps.zip --asm-jar C:/Libs/gradle-9.2.1/lib/asm-9.8.jar --apk-jar .local/reference/apk.jar --output .local/target-validity-step-phase6-final
+```
+
+C 契约验证了同数值队伍、死亡、运输及挂载继承分支；Python、Java、Rust 生命周期示例验证目标清理、敌队目标保留、未获资格单位和炮塔引用保留。Python 测试为 **19 项通过**。三语言示例的 raw-bit fixture 一致。桌面与 HPS JAR SHA-256 均为 `8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9`，APK dex2jar JAR SHA-256 为 `73186193321020367ccade5074d66e90e778611cb4a6a08c784957bda07025b2`；APK 对照在 JVM 运行，不覆盖 Android ART。C 验证 DLL SHA-256 为 `132af0449af3722c9e2332a999c47e5779ae8f0b656159c20bed861010751e35`。
+
+实现还会在目标引用无法解析时清空缓存主目标，但该防御分支没有进入差分场景：公开 `rw_world_set_targets` 会拒绝未知非零目标 ID，引用回收也把主目标作为可达根。三端差分验证的清理条件为数值队伍相等、目标死亡和目标运输。完整原版资格还包含联盟、攻击命令、单位类别、目标免疫和射程条件。自动索敌、目标重选、炮塔逐帧调度和武器更新仍待实现。该切片没有验证完整对局、规则与 AI、网络协议或存档。
+
 ## 运输引用与挂载传播（2026-12-07）
 
 `--attachment-transport --scenes 96 --seed 115` 调用原版组件，组合运输引用、空间和 K/L 目标更新。覆盖父引用非空时补空而保留子原引用、父退出运输后清除其他引用但保留直接父引用、嵌套和更新顺序。桌面、HPS 随包运行库、APK 字节码各 **1,344 个快照、358,848 个状态字，零差异**。最终 DLL 重新回放同组参考输出后仍零差异，报告在 `.local/attachment-transport-full/` 和 `.local/attachment-transport-final-replay.json`。

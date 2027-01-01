@@ -96,6 +96,30 @@ def target_timer_step_cases():
     return lines
 
 
+def target_validity_step_cases():
+    lines = ["new " + hexwords(words(WorldConfig(11, 64, 64, 20, 20, 0, 0)))]
+    teams = (0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
+    eligible = (3, 5, 7, 9, 11)
+    for identity, team in enumerate(teams, 1):
+        unit = UnitState(id=identity, team=team, radius=1, mass=1,
+                         flags=UnitFlags.MOBILE | UnitFlags.ORDERABLE | UnitFlags.COLLIDABLE | UnitFlags.ACTIVE)
+        unit.motion.y_scale = 1
+        health = HealthState(health=100, max_health=100, build_progress=1)
+        kind = "custom" if identity == 2 else "add"
+        lines.append(f"{kind} " + hexwords(words(unit) + words(health)) + " 1 1")
+    lines += ["attachments 2 1 1 0", "attachmentTargets 2 1 2"]
+    for identity in range(1, 12):
+        if identity != 2:
+            lines.append(f"targetEligible {identity} {int(identity in eligible)}")
+    lines += ["targets 2 1 0 0", "attach 2 3 0 0", "targets 5 4 0 0", "targets 6 1 0 0",
+              "targets 7 1 1 1 1", "kill 8 1", "targets 9 8 0 0",
+              *[f"transport {identity} 0" for identity in range(1, 12)], "transport 10 2", "targets 11 10 0 0"]
+    for identity in (3, 5, 6, 7, 9, 11):
+        lines += [f"targetTimer {identity} {bits(3):08x}", f"attackTimer {identity} {bits(3):08x}"]
+    lines += ["dump", f"step {bits(2):08x}", "dump"]
+    return lines
+
+
 def building_cases(seed, scenes, targets=False):
     rng = random.Random(seed)
     lines = []
@@ -1071,6 +1095,8 @@ def run(args, output, report):
         lines = build_cases(args.seed, args.scenes)
     elif args.target_timer_step:
         lines = target_timer_step_cases()
+    elif args.target_validity_step:
+        lines = target_validity_step_cases()
     elif args.attachment_targets or args.attachment_transport:
         lines = transform_cases(args.seed, args.scenes, args.targets, inherit=True, transport=args.attachment_transport)
     else:
@@ -1123,6 +1149,7 @@ def main():
     parser.add_argument("--attachment-cargo", action="store_true", help="Compare ordered cargo auto-attachment, detach and unload events")
     parser.add_argument("--attachment-build", action="store_true", help="Compare creation and update of attachment build progress")
     parser.add_argument("--target-timer-step", action="store_true", help="Compare eligible-unit target phase timer ticks")
+    parser.add_argument("--target-validity-step", action="store_true", help="Compare cached primary-target checks during real unit updates")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1135,7 +1162,7 @@ def main():
     if sum((args.attachments, args.buildings, args.events, args.attachment_transforms, args.attachment_targets,
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
-            args.cargo_unload, args.target_timer_step)) > 1:
+            args.cargo_unload, args.target_timer_step, args.target_validity_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):

@@ -2043,6 +2043,71 @@ static int target_references(void) {
     return 0;
 }
 
+static int target_validity_step(void) {
+    rw_world_config config={14,64,64,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK == rw_world_create(&config,&w));
+    const int32_t teams[]={0,0,0,1,0,1,1,0,1,0,0,0,0,0};
+    for (uint32_t id=1;id<=14;++id) {
+        rw_unit_state unit=world_unit(id);
+        unit.team=teams[id-1];
+        if (id==1 || id==3 || id==5 || id==8 || id==12 || id==14)
+            unit.flags|=RW_UNIT_AUTO_TARGET;
+        CHECK(RW_OK == rw_world_add(w,&unit));
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        CHECK(RW_OK == rw_world_set_health(w,id,&health));
+        CHECK(RW_OK == rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+    }
+    uint32_t keep_alive=0,inherit=RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY,no_rules=0;
+    CHECK(RW_OK == rw_world_configure_attachments(w,11,&keep_alive,1,1));
+    CHECK(RW_OK == rw_world_set_attachment_targets(w,11,&inherit,1));
+    CHECK(RW_OK == rw_world_configure_attachments(w,13,&keep_alive,1,1));
+    CHECK(RW_OK == rw_world_set_attachment_targets(w,13,&no_rules,1));
+    CHECK(RW_OK == rw_world_attach(w,11,12,0));
+    CHECK(RW_OK == rw_world_attach(w,13,14,0));
+    CHECK(RW_OK == rw_world_kill(w,4));
+    CHECK(RW_OK == rw_world_set_transport_parent(w,6,7));
+
+    rw_target_state target={2,0,1};
+    uint32_t turret_target=2;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,&turret_target));
+    target=(rw_target_state){4,0,0};
+    CHECK(RW_OK == rw_world_set_targets(w,3,&target,NULL));
+    target=(rw_target_state){6,0,0};
+    CHECK(RW_OK == rw_world_set_targets(w,5,&target,NULL));
+    target=(rw_target_state){9,0,0};
+    CHECK(RW_OK == rw_world_set_targets(w,8,&target,NULL));
+    target=(rw_target_state){2,0,0};
+    CHECK(RW_OK == rw_world_set_targets(w,10,&target,NULL));
+    CHECK(RW_OK == rw_world_set_targets(w,11,&target,NULL));
+    CHECK(RW_OK == rw_world_set_targets(w,13,&target,NULL));
+    CHECK(RW_OK == rw_world_set_targets(w,14,&target,NULL));
+    CHECK(RW_OK == rw_world_step(w,1));
+
+    rw_target_state observed;
+    uint32_t observed_turret=0;
+    CHECK(RW_OK == rw_world_get_targets(w,1,&observed,&observed_turret,1));
+    CHECK(observed.attack_target_id==0 && observed_turret==2);
+    CHECK(RW_OK == rw_world_get_targets(w,3,&observed,NULL,0) && observed.attack_target_id==0);
+    CHECK(RW_OK == rw_world_get_targets(w,5,&observed,NULL,0) && observed.attack_target_id==0);
+    CHECK(RW_OK == rw_world_get_targets(w,8,&observed,NULL,0) && observed.attack_target_id==9);
+    CHECK(RW_OK == rw_world_get_targets(w,10,&observed,NULL,0) && observed.attack_target_id==2);
+    CHECK(RW_OK == rw_world_get_targets(w,12,&observed,NULL,0) && observed.attack_target_id==2);
+    CHECK(RW_OK == rw_world_get_targets(w,14,&observed,NULL,0) && observed.attack_target_id==0);
+
+    target.attack_target_id=2;
+    CHECK(RW_OK == rw_world_set_targets(w,1,&target,&turret_target));
+    rw_event_listener listener={RW_EVENT_NEW_MESSAGE,RW_EVENT_ADD_ENERGY,1,RW_MESSAGE_NONE,FLT_MAX};
+    rw_event_state event={1,FLT_MAX,1};
+    CHECK(RW_OK == rw_world_set_events(w,14,&event,&listener));
+    CHECK(RW_OK == rw_world_emit_event(w,14,RW_EVENT_NEW_MESSAGE,0));
+    CHECK(RW_INVALID == rw_world_step(w,0));
+    CHECK(RW_OK == rw_world_get_targets(w,1,&observed,&observed_turret,1));
+    CHECK(observed.attack_target_id==2 && observed_turret==2);
+    rw_world_destroy(w);
+    return 0;
+}
+
 static int death_fall(void) {
     CHECK(24 == rw_death_fall_state_size());
     for (unsigned liquid=0; liquid<2; ++liquid) for (unsigned keep=0; keep<2; ++keep) {
@@ -2197,7 +2262,7 @@ int main(void) {
     CHECK(!damage() && !repair() && !turret_turn() && !world_health() && !lifecycle() && !target_references() && !building_lifecycle());
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
-    CHECK(!attachment_targets() && !target_timer_step() && !attachment_transport());
+    CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

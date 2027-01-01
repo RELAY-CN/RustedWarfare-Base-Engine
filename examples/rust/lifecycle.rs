@@ -238,6 +238,47 @@ fn main() {
         assert_eq!(0, rw_world_get_object(world, 7, &mut state));
         assert_eq!(1, calls); assert_eq!(100., state.health.health);
         assert_eq!(0, rw_world_set_cargo_condition(world, 6, None, std::ptr::null_mut()));
+
+        let target_config = WorldConfig { capacity: 7, map_width: 64, map_height: 64,
+            tile_width: 20, tile_height: 20, time_ms: 0, tick: 0 };
+        let mut target_world = std::ptr::null_mut();
+        assert_eq!(0, rw_world_create(&target_config, &mut target_world));
+        let mut target_unit = UnitState { radius: 1., mass: 1., ..Default::default() };
+        let target_health = HealthState { health: 100., max_health: 100., build_progress: 1., ..Default::default() };
+        for identity in 1..=7 {
+            target_unit.id = identity;
+            target_unit.team = i32::from(identity == 4);
+            target_unit.flags = MOBILE | ORDERABLE | COLLIDABLE | ACTIVE |
+                if matches!(identity, 3 | 5 | 7) { AUTO_TARGET } else { 0 };
+            target_unit.motion.y_scale = 1.;
+            assert_eq!(0, rw_world_add(target_world, &target_unit));
+            assert_eq!(0, rw_world_set_health(target_world, identity, &target_health));
+            assert_eq!(0, rw_world_enable_lifecycle(target_world, identity, KEEP_WRECK, 1));
+        }
+        assert_eq!(0, rw_world_configure_attachments(target_world, 2, [0].as_ptr(), 1, 1));
+        assert_eq!(0, rw_world_set_attachment_targets(target_world, 2, [INHERIT_TARGET_IF_EMPTY].as_ptr(), 1));
+        let mut target = TargetState { attack_target_id: 1, ..Default::default() };
+        assert_eq!(0, rw_world_set_targets(target_world, 2, &target, std::ptr::null()));
+        assert_eq!(0, rw_world_attach(target_world, 2, 3, 0));
+        target.attack_target_id = 4;
+        assert_eq!(0, rw_world_set_targets(target_world, 5, &target, std::ptr::null()));
+        target.attack_target_id = 1;
+        assert_eq!(0, rw_world_set_targets(target_world, 6, &target, std::ptr::null()));
+        target.turret_count = 1;
+        target.stored_turret_count = 1;
+        let mut turret_refs = [1];
+        assert_eq!(0, rw_world_set_targets(target_world, 7, &target, turret_refs.as_ptr()));
+        assert_eq!(0, rw_world_step(target_world, 1.));
+        assert_eq!(0, rw_world_get_targets(target_world, 3, &mut target, std::ptr::null_mut(), 0));
+        assert_eq!(1, target.attack_target_id);
+        assert_eq!(0, rw_world_get_targets(target_world, 5, &mut target, std::ptr::null_mut(), 0));
+        assert_eq!(4, target.attack_target_id);
+        assert_eq!(0, rw_world_get_targets(target_world, 6, &mut target, std::ptr::null_mut(), 0));
+        assert_eq!(1, target.attack_target_id);
+        assert_eq!(0, rw_world_get_targets(target_world, 7, &mut target, turret_refs.as_mut_ptr(), 1));
+        assert_eq!(0, target.attack_target_id);
+        assert_eq!(1, turret_refs[0]);
+        rw_world_destroy(target_world);
         rw_world_destroy(world);
     }
 }

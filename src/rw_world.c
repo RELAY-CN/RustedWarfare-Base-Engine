@@ -3326,6 +3326,22 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         }
         /* 两项原版目标阶段计时共用已解析资格，搜索与实际攻击仍由后续切片接入。 */
         if (u->flags & RW_UNIT_AUTO_TARGET) {
+            uint32_t target_id=entry->targets.attack_target_id;
+            if (target_id) {
+                int32_t target_slot=find_slot(world,target_id);
+                const rw_world_entry *target=target_slot<0 ? NULL : &world->pending.entries[target_slot];
+                int32_t parent_slot=entry->attachment.parent_id ?
+                    find_slot(world,entry->attachment.parent_id) : -1;
+                const rw_world_entry *parent=parent_slot<0 ? NULL : &world->pending.entries[parent_slot];
+                /* 原版挂载子单位可保留与父单位相同的缓存目标，即使该目标通常无效。 */
+                int inherited_parent_target=parent && parent->attachment_targets &&
+                    entry->attachment.slot>=0 && (uint32_t)entry->attachment.slot<parent->attachment.slot_count &&
+                    (parent->attachment_targets[entry->attachment.slot]&RW_ATTACHMENT_INHERIT_TARGET_IF_EMPTY) &&
+                    parent->targets.attack_target_id==target_id;
+                if (!inherited_parent_target && (!target || target->unit.team==u->team ||
+                    (target->unit.flags&RW_UNIT_DEAD) || (target->unit.flags&RW_UNIT_TRANSPORTED)))
+                    entry->targets.attack_target_id=0;
+            }
             entry->target_timer=rw_approach_zero(entry->target_timer,delta);
             entry->attack_timer=rw_approach_zero(entry->attack_timer,delta);
         }

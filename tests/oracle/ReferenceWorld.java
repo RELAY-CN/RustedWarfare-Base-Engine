@@ -267,7 +267,9 @@ public final class ReferenceWorld {
         int team=v[26];
         if (!teams.containsKey(team)) {
             Object player=ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix + "game.e"));
-            ReferenceUnits.set(player,ref.apk ? "l" : "k",team); teams.put(team,player);
+            ReferenceUnits.set(player,ref.apk ? "l" : "k",team);
+            ReferenceUnits.set(player,ref.apk ? "s" : "r",team);
+            teams.put(team,player);
         }
         set(u,"bX",teams.get(team)); set(u,"bT",(flags&8)!=0);
         set(u,"airborne",(flags&16)!=0); set(u,"submerged",(flags&32)!=0);

@@ -46,7 +46,8 @@ public final class ReferenceLifecycle {
             (apk ? "q":"r")+"()"+org.objectweb.asm.Type.getDescriptor(definition),"unitType",
             (apk ? "aU":"bl")+"()I","activeTurrets",
             (apk ? "k":"l")+"()Z","targetCapable",
-            (apk ? "aP":"bf")+"()Z","canSearch"));
+            (apk ? "aP":"bf")+"()Z","canSearch",
+            (apk ? "l":"m")+"()F","targetRange"));
         Class<?> building=Class.forName(ref.prefix+"game.units.d."+(apk ? "f":"d"));
         ReferenceMath.verifySource(building,jar);
         Map<String,String> overrides=new LinkedHashMap<>(Map.of(
@@ -162,7 +163,10 @@ public final class ReferenceLifecycle {
                 // 中立装载判定比较队伍单例的引用身份。
                 Object player=team==-1 ? ReferenceUnits.field(teamBase,"i").get(null)
                     :ReferenceUnits.UNSAFE.allocateInstance(Class.forName(ref.prefix+"game.e"));
-                if (team!=-1) ReferenceUnits.set(player,ref.apk ? "l":"k",team);
+                if (team!=-1) {
+                    ReferenceUnits.set(player,ref.apk ? "l":"k",team);
+                    ReferenceUnits.set(player,ref.apk ? "s":"r",team);
+                }
                 else {
                     // 单例跨场景存活，上一场的建造登记不能进入新世界。
                     Field cache=ReferenceUnits.field(teamBase,ref.apk ? "W":"T");
@@ -839,6 +843,7 @@ public final class ReferenceLifecycle {
                         Object u=world.reference(in.nextInt());
                         boolean enabled=in.nextInt()!=0;
                         ReferenceUnits.set(u,"targetCapable",enabled);
+                        ReferenceUnits.set(u,"targetRange",1000f);
                         if (!ref.apk) ReferenceUnits.set(u,"skipOrders",false);
                         // 本组只对照计时推进，不进入空间搜索或炮塔目标处理。
                         ReferenceUnits.set(u,"canSearch",false);

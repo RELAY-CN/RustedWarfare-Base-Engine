@@ -242,6 +242,50 @@ public final class Lifecycle {
                     state.get(JAVA_FLOAT,RwWorld.OBJECT_HEALTH)!=100)
                     throw new AssertionError("Dynamic condition must keep cargo despite static KILL");
                 world.setCargoCondition(6,null,null);
+
+                var targetConfig=arena.allocateFrom(JAVA_INT,7,64,64,20,20,0,0);
+                try (var targetWorld=new RwWorld(Path.of(args[0]),targetConfig)) {
+                    var targetUnit=arena.allocate(RwWorld.UNIT);
+                    RwWorld.putFloat(targetUnit,RwWorld.Y_SCALE,1);
+                    RwWorld.putFloat(targetUnit,RwWorld.RADIUS,1);
+                    RwWorld.putFloat(targetUnit,RwWorld.MASS,1);
+                    var targetHealth=arena.allocate(RwCombat.HEALTH);
+                    targetHealth.set(JAVA_FLOAT,0,100);
+                    targetHealth.set(JAVA_FLOAT,4,100);
+                    targetHealth.set(JAVA_FLOAT,28,1);
+                    for (int identity=1;identity<=7;++identity) {
+                        RwWorld.putInt(targetUnit,RwWorld.ID,identity);
+                        RwWorld.putInt(targetUnit,RwWorld.TEAM,identity==4 ? 1:0);
+                        int flags=RwWorld.MOBILE|RwWorld.ORDERABLE|RwWorld.COLLIDABLE|RwWorld.ACTIVE;
+                        if (identity==3 || identity==5 || identity==7) flags|=RwWorld.AUTO_TARGET;
+                        RwWorld.putInt(targetUnit,RwWorld.FLAGS,flags);
+                        targetWorld.add(targetUnit);
+                        targetWorld.setHealth(identity,targetHealth);
+                        targetWorld.enableLifecycle(identity,RwWorld.KEEP_WRECK,true);
+                    }
+                    targetWorld.configureAttachments(2,arena.allocateFrom(JAVA_INT,0),true);
+                    targetWorld.setAttachmentTargets(2,arena.allocateFrom(JAVA_INT,RwWorld.INHERIT_TARGET_IF_EMPTY));
+                    var targetSnapshot=arena.allocateFrom(JAVA_INT,1,0,0);
+                    targetWorld.setTargets(2,targetSnapshot,MemorySegment.NULL);
+                    targetWorld.attach(2,3,0);
+                    targetSnapshot.set(JAVA_INT,0,4);
+                    targetWorld.setTargets(5,targetSnapshot,MemorySegment.NULL);
+                    targetSnapshot.set(JAVA_INT,0,1);
+                    targetWorld.setTargets(6,targetSnapshot,MemorySegment.NULL);
+                    var turretTargets=arena.allocateFrom(JAVA_INT,1,1,1);
+                    var turretReference=arena.allocateFrom(JAVA_INT,1);
+                    targetWorld.setTargets(7,turretTargets,turretReference);
+                    targetWorld.step(1);
+                    targetWorld.getTargets(3,targetSnapshot,MemorySegment.NULL);
+                    if (targetSnapshot.get(JAVA_INT,0)!=1) throw new AssertionError("Attached child must retain its parent's target");
+                    targetWorld.getTargets(5,targetSnapshot,MemorySegment.NULL);
+                    if (targetSnapshot.get(JAVA_INT,0)!=4) throw new AssertionError("Enemy target must remain cached");
+                    targetWorld.getTargets(6,targetSnapshot,MemorySegment.NULL);
+                    if (targetSnapshot.get(JAVA_INT,0)!=1) throw new AssertionError("Ineligible unit must keep its target");
+                    targetWorld.getTargets(7,turretTargets,turretReference);
+                    if (turretTargets.get(JAVA_INT,0)!=0 || turretReference.get(JAVA_INT,0)!=1)
+                        throw new AssertionError("Primary target cleanup must preserve turret references");
+                }
             }
         }
     }
