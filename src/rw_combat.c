@@ -14,6 +14,8 @@ _Static_assert(sizeof(rw_combat_stats)==16,"combat stats ABI layout");
 _Static_assert(sizeof(rw_projectile_state)==52,"projectile ABI layout");
 _Static_assert(sizeof(rw_projectile_flight)==32,"projectile flight ABI layout");
 _Static_assert(sizeof(rw_weapon_ammo)==52,"weapon ammo ABI layout");
+_Static_assert(sizeof(rw_weapon_area)==20,"weapon area ABI layout");
+_Static_assert(sizeof(rw_projectile_area)==44,"projectile area ABI layout");
 
 uint32_t rw_health_state_size(void) { return (uint32_t)sizeof(rw_health_state); }
 uint32_t rw_damage_factors_size(void) { return (uint32_t)sizeof(rw_damage_factors); }
@@ -28,6 +30,8 @@ uint32_t rw_combat_stats_size(void) { return (uint32_t)sizeof(rw_combat_stats); 
 uint32_t rw_projectile_state_size(void) { return (uint32_t)sizeof(rw_projectile_state); }
 uint32_t rw_projectile_flight_size(void) { return (uint32_t)sizeof(rw_projectile_flight); }
 uint32_t rw_weapon_ammo_size(void) { return (uint32_t)sizeof(rw_weapon_ammo); }
+uint32_t rw_weapon_area_size(void) { return (uint32_t)sizeof(rw_weapon_area); }
+uint32_t rw_projectile_area_size(void) { return (uint32_t)sizeof(rw_projectile_area); }
 
 int rw_valid_weapon(const rw_weapon_state *weapon) {
     const float values[]={weapon->warmup,weapon->warmup_delay,weapon->warmup_decay,weapon->reload_extra,
@@ -50,13 +54,29 @@ int rw_valid_ammo(const rw_weapon_ammo *ammo) {
         ammo->speed>=0 && ammo->lifetime>=0 && flight->acceleration>=0 && flight->retarget_radius>=0;
 }
 
+int rw_valid_weapon_area(const rw_weapon_area *area) {
+    const uint32_t teams=RW_AREA_FRIENDLY_FIRE|RW_AREA_NON_HOSTILE_ONLY;
+    const uint32_t layers=RW_AREA_AIR_AND_GROUND|RW_AREA_GROUND_ONLY;
+    const uint32_t allowed=teams|layers|RW_AREA_UNDERWATER|RW_AREA_EDGE_DISTANCE|RW_AREA_NO_FALLOFF|
+        RW_AREA_DELAYED|RW_AREA_ON_EXPIRY|RW_AREA_INSTANT;
+    return !(area->flags&~allowed) && (area->flags&teams)!=teams && (area->flags&layers)!=layers &&
+        rw_finite_game_value(area->damage) && rw_finite_game_value(area->radius) && area->radius>=0 &&
+        rw_finite_game_value(area->minimum_radius) && area->minimum_radius>=0 &&
+        rw_finite_game_value(area->duration) && area->duration>=0;
+}
+
 int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight, const rw_unit_state *target,
-                           float height, float shield, int building, float delta, int *hit) {
+                           float height, float shield, int building, int instant, float delta, int *hit) {
     float x=target->motion.x+p->aim_x, y=target->motion.y+p->aim_y;
     float distance=rw_distance_sq(p->x,p->y,x,y);
     float step=p->speed*delta;
     p->lifetime=rw_approach_zero(p->lifetime,delta);
     p->heading=rw_bearing(p->x,p->y,x,y);
+    p->age+=delta;
+    if (instant) {
+        *hit=1;
+        return isfinite(p->age) ? RW_OK : RW_INVALID;
+    }
     int ballistic=(flight->flags&RW_FLIGHT_BALLISTIC)!=0;
     int moving=!ballistic || p->height>flight->move_height || (flight->flags&RW_FLIGHT_AT_PEAK);
     if (moving) {
@@ -93,7 +113,6 @@ int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight,
     if (building && target->radius*0.8f>radius) radius=target->radius*0.8f;
     if (shield>10.0f+p->damage) radius=target->radius*1.1f;
     *hit=distance<radius*radius && rw_abs(dz)<3.0f;
-    p->age+=delta;
     return rw_finite_game_value(p->x) && rw_finite_game_value(p->y) && rw_finite_game_value(p->height) &&
         isfinite(p->age) ? RW_OK : RW_INVALID;
 }

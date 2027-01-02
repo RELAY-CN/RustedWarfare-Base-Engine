@@ -108,6 +108,28 @@ AMMO_FROM_CENTER = 2
 AMMO_NO_AIM_OFFSET = 4
 
 
+class WeaponArea(C.Structure):
+    _fields_ = [(name, C.c_float) for name in ("damage", "radius", "minimum_radius", "duration")] + [
+        ("flags", C.c_uint32)]
+
+
+AREA_FRIENDLY_FIRE = 1
+AREA_NON_HOSTILE_ONLY = 2
+AREA_UNDERWATER = 4
+AREA_AIR_AND_GROUND = 8
+AREA_EDGE_DISTANCE = 16
+AREA_NO_FALLOFF = 32
+AREA_DELAYED = 64
+AREA_ON_EXPIRY = 128
+AREA_GROUND_ONLY = 256
+AREA_INSTANT = 512
+
+
+class ProjectileArea(C.Structure):
+    _fields_ = [("definition", WeaponArea), ("remaining", C.c_float), ("exploded", C.c_uint32),
+                ("x", C.c_float), ("y", C.c_float), ("height", C.c_float), ("hit_count", C.c_uint32)]
+
+
 def load(path):
     lib = load_world(path)
     for name, layout in (("rw_health_state_size", HealthState),
@@ -122,7 +144,8 @@ def load(path):
                          ("rw_combat_stats_size", CombatStats),
                          ("rw_projectile_state_size", ProjectileState),
                          ("rw_projectile_flight_size", ProjectileFlight),
-                         ("rw_weapon_ammo_size", WeaponAmmo)):
+                         ("rw_weapon_ammo_size", WeaponAmmo), ("rw_weapon_area_size", WeaponArea),
+                         ("rw_projectile_area_size", ProjectileArea)):
         size = getattr(lib, name)
         size.argtypes = []
         size.restype = C.c_uint32
@@ -165,6 +188,9 @@ def load(path):
         "projectile_flight_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileFlight)],
         "set_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32],
         "get_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_weapon_area": [C.c_void_p, C.c_uint32, C.POINTER(WeaponArea), C.c_uint32],
+        "get_weapon_area": [C.c_void_p, C.c_uint32, C.POINTER(WeaponArea), C.c_uint32, C.POINTER(C.c_uint32)],
+        "projectile_area_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileArea), C.POINTER(C.c_uint32), C.c_uint32],
     }.items():
         function = getattr(lib, "rw_world_" + name)
         function.argtypes, function.restype = parameters, C.c_int32

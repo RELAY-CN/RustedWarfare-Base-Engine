@@ -138,6 +138,35 @@ enum rw_ammo_flags {
     RW_AMMO_NO_AIM_OFFSET = 4u
 };
 
+/** 逐槽范围效果，适用于该槽发射的全部弹种。负伤害表示修复，半径或伤害为零时跳过范围结算。
+ * duration 为零时立即结算，正值表示从命中帧开始扩展。默认只影响与爆心同层的敌方单位。 */
+typedef struct rw_weapon_area {
+    float damage, radius, minimum_radius, duration;
+    uint32_t flags;
+} rw_weapon_area;
+
+enum rw_area_flags {
+    RW_AREA_FRIENDLY_FIRE = 1u,       /**< 同时影响本队和中立单位，仍排除其他友军。 */
+    RW_AREA_NON_HOSTILE_ONLY = 2u,    /**< 仅影响本队和中立单位。 */
+    RW_AREA_UNDERWATER = 4u,          /**< 允许水面爆炸波及深水单位。 */
+    RW_AREA_AIR_AND_GROUND = 8u,
+    RW_AREA_EDGE_DISTANCE = 16u,      /**< 从爆心量到单位圆周，圆内距离为零。 */
+    RW_AREA_NO_FALLOFF = 32u,
+    RW_AREA_DELAYED = 64u,            /**< 等待 duration 后一次结算全范围。 */
+    RW_AREA_ON_EXPIRY = 128u,         /**< 寿命耗尽时即便未直接命中也引爆。 */
+    RW_AREA_GROUND_ONLY = 256u,
+    RW_AREA_INSTANT = 512u            /**< 发射帧直接命中，以目标位置加瞄准偏移为爆心。 */
+};
+
+/** 发射时复制的范围参数、剩余时间、是否已引爆、固定爆心及扩展期间有序命中数。 */
+typedef struct rw_projectile_area {
+    rw_weapon_area definition;
+    float remaining;
+    uint32_t exploded;
+    float x, y, height;
+    uint32_t hit_count;
+} rw_projectile_area;
+
 RW_API uint32_t rw_health_state_size(void);
 RW_API uint32_t rw_damage_factors_size(void);
 RW_API uint32_t rw_damage_result_size(void);
@@ -151,6 +180,8 @@ RW_API uint32_t rw_combat_stats_size(void);
 RW_API uint32_t rw_projectile_state_size(void);
 RW_API uint32_t rw_projectile_flight_size(void);
 RW_API uint32_t rw_weapon_ammo_size(void);
+RW_API uint32_t rw_weapon_area_size(void);
+RW_API uint32_t rw_projectile_area_size(void);
 
 /* 执行一次炮塔转向并返回更新后的剩余角差，不推进锁定、装填或目标资格。
  * turn_speed、delta 非负；减速度可有符号。错误时状态和输出保持原状。 */
@@ -226,6 +257,14 @@ RW_API int32_t rw_world_get_ammo(const rw_world *world, uint32_t id, rw_weapon_a
                                  uint32_t capacity, uint32_t *count);
 /** 与 rw_world_projectile_at 共用已提交帧的弹体序号。普通直射弹返回零值。 */
 RW_API int32_t rw_world_projectile_flight_at(const rw_world *world, uint32_t ordinal, rw_projectile_flight *flight);
+/** 数量与武器槽数相同，零数量清空。卸除武器也会清空配置，已发射的弹体独立结算。 */
+RW_API int32_t rw_world_set_weapon_area(rw_world *world, uint32_t id, const rw_weapon_area *area, uint32_t count);
+/** 容量不足只写所需数量，返回 RW_CAPACITY。 */
+RW_API int32_t rw_world_get_weapon_area(const rw_world *world, uint32_t id, rw_weapon_area *area,
+                                       uint32_t capacity, uint32_t *count);
+/** 读取弹体范围状态及按首次范围命中顺序排列的单位 ID。容量不足只写 area，返回 RW_CAPACITY。 */
+RW_API int32_t rw_world_projectile_area_at(const rw_world *world, uint32_t ordinal, rw_projectile_area *area,
+                                          uint32_t *hit_ids, uint32_t capacity);
 
 #ifdef __cplusplus
 }

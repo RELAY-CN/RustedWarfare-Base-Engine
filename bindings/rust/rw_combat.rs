@@ -127,6 +127,32 @@ pub const AMMO_ENABLED: u32 = 1;
 pub const AMMO_FROM_CENTER: u32 = 2;
 pub const AMMO_NO_AIM_OFFSET: u32 = 4;
 
+/// 逐槽范围效果，正持续时间默认表示向外扩展，负伤害表示修复。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct WeaponArea {
+    pub damage: f32, pub radius: f32, pub minimum_radius: f32, pub duration: f32, pub flags: u32,
+}
+
+pub const AREA_FRIENDLY_FIRE: u32 = 1;
+pub const AREA_NON_HOSTILE_ONLY: u32 = 2;
+pub const AREA_UNDERWATER: u32 = 4;
+pub const AREA_AIR_AND_GROUND: u32 = 8;
+pub const AREA_EDGE_DISTANCE: u32 = 16;
+pub const AREA_NO_FALLOFF: u32 = 32;
+pub const AREA_DELAYED: u32 = 64;
+pub const AREA_ON_EXPIRY: u32 = 128;
+pub const AREA_GROUND_ONLY: u32 = 256;
+pub const AREA_INSTANT: u32 = 512;
+
+/// 独立于弹体位置的固定爆心，hit_count 为已命中 ID 的数量。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct ProjectileArea {
+    pub definition: WeaponArea, pub remaining: f32, pub exploded: u32,
+    pub x: f32, pub y: f32, pub height: f32, pub hit_count: u32,
+}
+
 #[link(name = "rw_engine")]
 unsafe extern "C" {
     pub fn rw_health_state_size() -> u32;
@@ -142,6 +168,8 @@ unsafe extern "C" {
     pub fn rw_projectile_state_size() -> u32;
     pub fn rw_projectile_flight_size() -> u32;
     pub fn rw_weapon_ammo_size() -> u32;
+    pub fn rw_weapon_area_size() -> u32;
+    pub fn rw_projectile_area_size() -> u32;
     pub fn rw_turret_turn(state: *mut TurretMotion, target: f32, delta: f32,
                           remaining_angle: *mut f32) -> c_int;
     pub fn rw_health_damage(state: *mut HealthState, amount: f32, factors: *const DamageFactors,
@@ -184,4 +212,9 @@ unsafe extern "C" {
     pub fn rw_world_set_ammo(world: *mut c_void, id: u32, ammo: *const WeaponAmmo, count: u32) -> c_int;
     pub fn rw_world_get_ammo(world: *const c_void, id: u32, ammo: *mut WeaponAmmo,
                              capacity: u32, count: *mut u32) -> c_int;
+    pub fn rw_world_set_weapon_area(world: *mut c_void, id: u32, area: *const WeaponArea, count: u32) -> c_int;
+    pub fn rw_world_get_weapon_area(world: *const c_void, id: u32, area: *mut WeaponArea,
+                                    capacity: u32, count: *mut u32) -> c_int;
+    pub fn rw_world_projectile_area_at(world: *const c_void, ordinal: u32, area: *mut ProjectileArea,
+                                       hit_ids: *mut u32, capacity: u32) -> c_int;
 }

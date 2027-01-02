@@ -40,6 +40,15 @@ public final class RwCombat implements AutoCloseable {
     public static final MemoryLayout WEAPON_AMMO = MemoryLayout.structLayout(
         JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, PROJECTILE_FLIGHT);
     public static final int AMMO_ENABLED=1, AMMO_FROM_CENTER=2, AMMO_NO_AIM_OFFSET=4;
+    /** 范围伤害、最大半径、最小半径、持续时间与标志。 */
+    public static final MemoryLayout WEAPON_AREA = MemoryLayout.structLayout(
+        MemoryLayout.sequenceLayout(4,JAVA_FLOAT), JAVA_INT);
+    public static final int AREA_FRIENDLY_FIRE=1, AREA_NON_HOSTILE_ONLY=2, AREA_UNDERWATER=4,
+        AREA_AIR_AND_GROUND=8, AREA_EDGE_DISTANCE=16, AREA_NO_FALLOFF=32, AREA_DELAYED=64,
+        AREA_ON_EXPIRY=128, AREA_GROUND_ONLY=256, AREA_INSTANT=512;
+    /** 发射时的范围参数、剩余时间、引爆标志、固定爆心坐标与已命中数。 */
+    public static final MemoryLayout PROJECTILE_AREA = MemoryLayout.structLayout(
+        WEAPON_AREA, JAVA_FLOAT, JAVA_INT, MemoryLayout.sequenceLayout(3,JAVA_FLOAT), JAVA_INT);
     private final Arena arena = Arena.ofConfined();
     private final SymbolLookup library;
     private final MethodHandle damage, repair, turretTurn;
@@ -52,9 +61,10 @@ public final class RwCombat implements AutoCloseable {
         String[] names = {"rw_health_state_size", "rw_damage_factors_size", "rw_damage_result_size", "rw_target_state_size", "rw_target_profile_size",
             "rw_turret_motion_size", "rw_turret_state_size", "rw_turret_runtime_size",
             "rw_weapon_state_size", "rw_combat_stats_size", "rw_projectile_state_size",
-            "rw_projectile_flight_size", "rw_weapon_ammo_size"};
+            "rw_projectile_flight_size", "rw_weapon_ammo_size", "rw_weapon_area_size", "rw_projectile_area_size"};
         MemoryLayout[] layouts = {HEALTH, FACTORS, RESULT, TARGETS, TARGET_PROFILE, TURRET_MOTION, TURRET_STATE,
-            TURRET_RUNTIME, WEAPON_STATE, COMBAT_STATS, PROJECTILE_STATE, PROJECTILE_FLIGHT, WEAPON_AMMO};
+            TURRET_RUNTIME, WEAPON_STATE, COMBAT_STATS, PROJECTILE_STATE, PROJECTILE_FLIGHT, WEAPON_AMMO,
+            WEAPON_AREA, PROJECTILE_AREA};
         for (int i=0; i<names.length; ++i) {
             var size = Linker.nativeLinker().downcallHandle(library.find(names[i]).orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             if ((int)size.invokeExact() != layouts[i].byteSize()) throw new IllegalStateException("Incompatible health ABI");

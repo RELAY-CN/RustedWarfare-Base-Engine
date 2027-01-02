@@ -13,6 +13,7 @@ from rw_lifecycle import (ObjectState, TeamUnitCounts, AttachmentState, Attachme
 from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, TurretState, TurretMotion,
                        TurretRuntime, WeaponState, CombatStats, ProjectileState, WEAPON_ENABLED, WEAPON_ALTERNATE,
                        WeaponAmmo, ProjectileFlight, AMMO_ENABLED, FLIGHT_BALLISTIC, FLIGHT_AT_PEAK,
+                       WeaponArea, ProjectileArea, AREA_NO_FALLOFF,
                        TARGET_ATTACK_ENABLED,
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
 from rw_world import WorldConfig, UnitFlags as F, UnitState
@@ -300,6 +301,9 @@ try:
         assert lib.rw_world_set_weapons(target_world, 7, C.byref(weapon), 1) == 0
         assert lib.rw_world_set_ammo(target_world, 7, C.byref(ammo), 1) == 0
         assert lib.rw_world_get_ammo(target_world, 7, C.byref(ammo), 1, C.byref(count)) == 0 and count.value == 1
+        area = WeaponArea(10, 30, 0, 5, AREA_NO_FALLOFF)
+        assert lib.rw_world_set_weapon_area(target_world, 7, C.byref(area), 1) == 0
+        assert lib.rw_world_get_weapon_area(target_world, 7, C.byref(area), 1, C.byref(count)) == 0 and count.value == 1
         assert lib.rw_world_step(target_world, 1) == 0
         assert lib.rw_world_set_weapons(target_world, 7, None, 0) == 0
         assert lib.rw_world_step(target_world, 1) == 0
@@ -307,6 +311,14 @@ try:
         assert lib.rw_world_projectile_flight_at(target_world, 0, C.byref(flight)) == 0 and flight.flags & FLIGHT_AT_PEAK
         assert lib.rw_world_projectile_at(target_world, 0, C.byref(shot)) == 0
         assert (shot.speed, shot.height, shot.damage) == (4, 4, 15)
+        wave, hits = ProjectileArea(), (C.c_uint32 * 1)()
+        for _ in range(10):
+            assert lib.rw_world_step(target_world, 1) == 0
+            assert lib.rw_world_projectile_area_at(target_world, 0, C.byref(wave), hits, 1) == 0
+            if wave.hit_count:
+                break
+        assert (wave.definition.damage, wave.exploded, wave.hit_count, hits[0]) == (10, 1, 1, 8)
+        assert lib.rw_world_get_health(target_world, 8, C.byref(target_health)) == 0 and target_health.health == 50
         profile = TargetProfile()
         assert lib.rw_world_get_target_profile(target_world, 7, C.byref(profile)) == 0 and profile.attack_range == 100
         profile.attack_range = 10

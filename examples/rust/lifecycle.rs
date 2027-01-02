@@ -345,6 +345,12 @@ fn main() {
         assert_eq!(0, rw_world_set_ammo(target_world, 7, &ammo, 1));
         assert_eq!(0, rw_world_get_ammo(target_world, 7, &mut ammo, 1, &mut count));
         assert_eq!(1, count);
+        assert_eq!(size_of::<WeaponArea>(), rw_weapon_area_size() as usize);
+        assert_eq!(size_of::<ProjectileArea>(), rw_projectile_area_size() as usize);
+        let mut area = WeaponArea { damage: 10., radius: 30., duration: 5., flags: AREA_NO_FALLOFF, ..Default::default() };
+        assert_eq!(0, rw_world_set_weapon_area(target_world, 7, &area, 1));
+        assert_eq!(0, rw_world_get_weapon_area(target_world, 7, &mut area, 1, &mut count));
+        assert_eq!(1, count);
         assert_eq!(0, rw_world_step(target_world, 1.));
         assert_eq!(0, rw_world_set_weapons(target_world, 7, std::ptr::null(), 0));
         assert_eq!(0, rw_world_step(target_world, 1.));
@@ -353,6 +359,16 @@ fn main() {
         assert_ne!(0, flight.flags & FLIGHT_AT_PEAK);
         assert_eq!(0, rw_world_projectile_at(target_world, 0, &mut shot));
         assert_eq!((4., 4., 15.), (shot.speed, shot.height, shot.damage));
+        let mut wave = ProjectileArea::default();
+        let mut hit_id = 0;
+        for _ in 0..10 {
+            assert_eq!(0, rw_world_step(target_world, 1.));
+            assert_eq!(0, rw_world_projectile_area_at(target_world, 0, &mut wave, &mut hit_id, 1));
+            if wave.hit_count > 0 { break; }
+        }
+        assert_eq!((10., 1, 1, 8), (wave.definition.damage, wave.exploded, wave.hit_count, hit_id));
+        assert_eq!(0, rw_world_get_health(target_world, 8, &mut victim));
+        assert_eq!(50., victim.health);
         profile = TargetProfile::default();
         assert_eq!(0, rw_world_get_target_profile(target_world, 7, &mut profile));
         assert_eq!(100., profile.attack_range);

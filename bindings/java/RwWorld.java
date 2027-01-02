@@ -104,6 +104,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTurretRuntime,getTurretRuntime;
     private final MethodHandle setWeapons,getWeapons,setRandomSeed,getRandomSeed,setCombatStats,getCombatStats;
     private final MethodHandle projectileCount,projectileAt,projectileFlightAt,setAmmo,getAmmo;
+    private final MethodHandle setWeaponArea,getWeaponArea,projectileAreaAt;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
     private final MethodHandle setAttachmentTransforms,updateAttachments,setHeight,getHeight;
@@ -237,6 +238,9 @@ public final class RwWorld implements AutoCloseable {
             projectileFlightAt=bind("rw_world_projectile_flight_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setAmmo=bind("rw_world_set_ammo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getAmmo=bind("rw_world_get_ammo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setWeaponArea=bind("rw_world_set_weapon_area",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
+            getWeaponArea=bind("rw_world_get_weapon_area",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            projectileAreaAt=bind("rw_world_projectile_area_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             if ((int)bind("rw_lifecycle_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=LIFECYCLE.byteSize() ||
                 (int)bind("rw_object_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=OBJECT.byteSize() ||
                 (int)bind("rw_attachment_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=ATTACHMENT.byteSize() ||
@@ -795,6 +799,25 @@ public final class RwWorld implements AutoCloseable {
         ammo=turretArray(ammo,RwCombat.WEAPON_AMMO,true);
         int capacity=Math.toIntExact(ammo.byteSize()/RwCombat.WEAPON_AMMO.byteSize());
         check((int)getAmmo.invokeExact(handle(),id,ammo,capacity,RwCombat.sized(count,JAVA_INT,true)));
+    }
+    /** 每个武器槽对应一个 {@link RwCombat#WEAPON_AREA}，空数组清空配置。 */
+    public void setWeaponArea(int id,MemorySegment area) throws Throwable {
+        area=turretArray(area,RwCombat.WEAPON_AREA,false);
+        int count=Math.toIntExact(area.byteSize()/RwCombat.WEAPON_AREA.byteSize());
+        check((int)setWeaponArea.invokeExact(handle(),id,area,count));
+    }
+    /** 读取各槽范围效果，count 接收实际数量。 */
+    public void getWeaponArea(int id,MemorySegment area,MemorySegment count) throws Throwable {
+        area=turretArray(area,RwCombat.WEAPON_AREA,true);
+        int capacity=Math.toIntExact(area.byteSize()/RwCombat.WEAPON_AREA.byteSize());
+        check((int)getWeaponArea.invokeExact(handle(),id,area,capacity,RwCombat.sized(count,JAVA_INT,true)));
+    }
+    /** 读取 {@link RwCombat#PROJECTILE_AREA} 及首次命中顺序的单位 ID，容量不足时仍写出范围状态。 */
+    public void projectileAreaAt(int ordinal,MemorySegment area,MemorySegment hitIds) throws Throwable {
+        hitIds=turretArray(hitIds,JAVA_INT,true);
+        int capacity=Math.toIntExact(hitIds.byteSize()/JAVA_INT.byteSize());
+        check((int)projectileAreaAt.invokeExact(handle(),ordinal,RwCombat.sized(area,RwCombat.PROJECTILE_AREA,true),
+                                               hitIds,capacity));
     }
     public void getObject(int id,MemorySegment state) throws Throwable {
         if (state.address()%OBJECT.byteAlignment()!=0) throw new IllegalArgumentException("Unaligned object buffer");

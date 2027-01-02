@@ -530,6 +530,76 @@ static void turret_frame_rollback(void) {
     puts("Turret tick: allocation rollback, double-buffer retry and steady tracking passed");
 }
 
+static void area_frame_rollback(void) {
+    rw_world *w=NULL;
+    rw_world_config config={10,32,32,20,20,0,0};
+    REQUIRE(RW_OK==rw_world_create(&config,&w));
+    for (uint32_t id=1;id<=10;++id) {
+        rw_unit_state unit={.id=id,.mass=100,.radius=1,.motion={.x=140+10*(float)id,.y=120,.y_scale=1},
+            .team=1,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE};
+        if (id==1) {
+            unit.team=0;
+            unit.motion.x=100;
+            unit.flags|=RW_UNIT_AUTO_TARGET;
+        }
+        rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+        REQUIRE(RW_OK==rw_world_add(w,&unit));
+        REQUIRE(RW_OK==rw_world_set_health(w,id,&health));
+        REQUIRE(RW_OK==rw_world_enable_lifecycle(w,id,0,1));
+    }
+    rw_target_profile profile={.flags=RW_TARGET_ATTACK_ENABLED,.attack_range=100};
+    rw_turret_state turrets[2]={0};
+    rw_turret_runtime runtime[2];
+    rw_weapon_state weapons[2];
+    rw_weapon_area areas[2];
+    for (unsigned i=0;i<2;++i) {
+        runtime[i]=(rw_turret_runtime){.linked_turret=-1,.aim_tolerance=5,.reload_delay=50};
+        weapons[i]=(rw_weapon_state){.damage=1,.flags=RW_WEAPON_ENABLED};
+        areas[i]=(rw_weapon_area){2,80,0,i ? 4.0f : 2.0f,RW_AREA_INSTANT|RW_AREA_NO_FALLOFF};
+    }
+    REQUIRE(RW_OK==rw_world_set_target_profile(w,1,&profile));
+    REQUIRE(RW_OK==rw_world_set_targets(w,1,&(rw_target_state){2,2,2},(uint32_t[]){2,2}));
+    REQUIRE(RW_OK==rw_world_set_turrets(w,1,turrets,2));
+    REQUIRE(RW_OK==rw_world_set_turret_runtime(w,1,runtime,2));
+    REQUIRE(RW_OK==rw_world_set_weapons(w,1,weapons,2));
+    REQUIRE(RW_OK==rw_world_set_weapon_area(w,1,areas,2));
+    uint64_t original=checked_hash(w);
+    areas[0].damage=10;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION==rw_world_set_weapon_area(w,1,areas,2));
+    fail_at=0;
+    REQUIRE(original==checked_hash(w));
+    unsigned failures=0;
+    for (unsigned frame=1;frame<=4;++frame) {
+        uint64_t before=checked_hash(w);
+        size_t initial=live_allocations;
+        for (size_t nth=1;;++nth) {
+            allocation_calls=0; fail_at=nth;
+            int32_t result=rw_world_step(w,1);
+            fail_at=0;
+            if (result==RW_OK) break;
+            REQUIRE(result==RW_ALLOCATION && allocation_calls==nth);
+            REQUIRE(initial==live_allocations && before==checked_hash(w));
+            ++failures;
+        }
+        /* 第一发先结束，第二发压到下标零后仍保留自己的命中顺序。 */
+        REQUIRE(rw_world_projectile_count(w)==(frame==1 ? 2u : frame<4 ? 1u : 0u));
+        if (frame<4) {
+            rw_projectile_area area;
+            uint32_t ids[10];
+            REQUIRE(RW_OK==rw_world_projectile_area_at(w,frame==1 ? 1u : 0u,&area,ids,10));
+            REQUIRE(area.hit_count==2*frame+1 && area.remaining==4-(float)frame);
+            for (uint32_t i=0;i<area.hit_count;++i) REQUIRE(ids[i]==i+2);
+        }
+    }
+    rw_combat_stats stats;
+    REQUIRE(failures>=3 && RW_OK==rw_world_get_combat_stats(w,1,&stats));
+    REQUIRE(stats.damage_dealt==38 && !w->current.hits.count);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    printf("Area rollback: %u failures, overlapping waves, ordered hit lists and compaction passed\n",failures);
+}
+
 static void weapon_frame_rollback(void) {
     rw_world *w=NULL;
     rw_world_config config={3,16,16,20,20,0,0};
@@ -864,6 +934,7 @@ int main(void) {
     frame_route_death();
     turret_frame_rollback();
     weapon_frame_rollback();
+    area_frame_rollback();
     production_rollback();
     production_callback_rollback();
     repair_rollback();

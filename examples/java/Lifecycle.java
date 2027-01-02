@@ -373,6 +373,20 @@ public final class Lifecycle {
                     targetWorld.setAmmo(7,ammo.asReadOnly());
                     targetWorld.getAmmo(7,ammo,turretCount);
                     if (RwWorld.word(turretCount,0)!=1) throw new AssertionError("Ammo count mismatch");
+                    var area=arena.allocate(RwCombat.WEAPON_AREA);
+                    RwWorld.putFloat(area,0,10);
+                    RwWorld.putFloat(area,1,30);
+                    RwWorld.putFloat(area,3,5);
+                    RwWorld.putInt(area,4,RwCombat.AREA_NO_FALLOFF);
+                    targetWorld.setWeaponArea(7,area.asReadOnly());
+                    try {
+                        targetWorld.setWeaponArea(7,area.asSlice(0,1));
+                        throw new AssertionError("Partial area accepted");
+                    } catch (IllegalArgumentException expected) {
+                        // 截断的结构不能清空先前装入的范围效果。
+                    }
+                    targetWorld.getWeaponArea(7,area,turretCount);
+                    if (RwWorld.word(turretCount,0)!=1) throw new AssertionError("Area count mismatch");
                     targetWorld.step(1);
                     targetWorld.setWeapons(7,MemorySegment.NULL);
                     targetWorld.step(1);
@@ -381,6 +395,17 @@ public final class Lifecycle {
                     targetWorld.projectileAt(0,shot);
                     if ((RwWorld.word(flight,7)&RwCombat.FLIGHT_AT_PEAK)==0 || shot.get(JAVA_FLOAT,36)!=4 ||
                         shot.get(JAVA_FLOAT,20)!=4 || shot.get(JAVA_FLOAT,48)!=15) throw new AssertionError("Flight mismatch");
+                    var wave=arena.allocate(RwCombat.PROJECTILE_AREA);
+                    var hitId=arena.allocate(JAVA_INT);
+                    for (int i=0;i<10;i++) {
+                        targetWorld.step(1);
+                        targetWorld.projectileAreaAt(0,wave,hitId);
+                        if (RwWorld.word(wave,10)>0) break;
+                    }
+                    targetWorld.getHealth(8,targetHealth);
+                    if (wave.get(JAVA_FLOAT,0)!=10 || RwWorld.word(wave,6)!=1 || RwWorld.word(wave,10)!=1 ||
+                        RwWorld.word(hitId,0)!=8 || targetHealth.get(JAVA_FLOAT,0)!=50)
+                        throw new AssertionError("Area hit mismatch");
                     profile.fill((byte)0);
                     targetWorld.getTargetProfile(7,profile);
                     if (profile.get(JAVA_FLOAT,16)!=100) throw new AssertionError("Target profile round trip failed");

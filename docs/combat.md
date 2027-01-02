@@ -121,7 +121,7 @@
 2. `RW_WEAPON_ENABLED` 允许发射。普通槽在预热不足时累加 `delta`，下次更新再判定，发射时清零。`RW_WEAPON_CONTINUOUS_WARMUP` 允许装填期间预热，发射时保留预热值。发射先写入 `reload_delay + reload_extra`，再按此时的后坐位置和炮管长取炮口。
 3. 普通地面直射弹从零高度起飞，沿用本次瞄准偏移。对局种子、发射者 ID、坐标、单位随机计数、当前 tick 和槽索引决定下一发偏移。普通地面发射工厂保留单位随机计数。每次发射翻转 `RW_WEAPON_ALTERNATE`，当帧即扣装填计时。
 4. 弹体在发射帧推进一次。命中使用移动前的水平距离平方，步长严格超过目标距离时收步并将判定距离置零。默认半径 6，建筑取 `max(6, radius * 0.8)`，护盾大于 `10 + damage` 时改取 `radius * 1.1`。更新后的高度差绝对值须小于 3。到期帧先判断命中。
-5. 命中死亡目标只移除弹体。负伤害分派为修复，普通非负伤害复用世界受击、死亡清理和建筑占位刷新。来源累计标称伤害，击杀时递增计数并派发 `RW_EVENT_KILLED_UNIT`（9），事件源为被击杀的单位。启用生命周期的存活对象在基础更新中按最大生命值和 `health_delta_age` 衰减 `health_delta`。
+5. 命中已死亡目标时跳过直接伤害，继续处理已配置的范围效果。负伤害分派为修复，普通非负伤害复用世界受击、死亡清理和建筑占位刷新。来源累计标称伤害，击杀时递增计数并派发 `RW_EVENT_KILLED_UNIT`（9），事件源为被击杀的单位。启用生命周期的存活对象在基础更新中按最大生命值和 `health_delta_age` 衰减 `health_delta`。
 
 ## 按目标类别切换弹种
 
@@ -132,6 +132,20 @@
 - `target_speed` 为正时，每次水平推进后以 `acceleration * delta` 向目标速度靠近。`RW_FLIGHT_BALLISTIC` 启用抛射，升降速度 `vertical_speed` 为负时使用当前弹速，此时原地爬升也可加速。
 - 帧首高度严格超过 `move_height` 或已到顶点才允许水平移动。升至 `peak_height` 后引擎设置 `RW_FLIGHT_AT_PEAK`，该位只可读取。后续水平判定距离小于 20 时才向目标高度靠近。抛射命中读取本次升降前的高度差。
 - `RW_FLIGHT_RETARGET` 在目标死亡后从当前航向前探 `retarget_lead`，反向遍历空间查询结果，在 `retarget_radius` 严格内圈按发射者的目标资格重选。同距保留先遇到者。发射者当前主目标可覆盖已有候选，后面更近的候选仍可取代它。没有合格候选时保留旧引用，下帧仍可重选。
+
+## 弹体范围伤害与修复
+
+`rw_world_set_weapon_area` 按槽装入 20 字节的 `rw_weapon_area`，每槽的全部弹种共用该配置。`rw_world_get_weapon_area` 读取已装入的槽。数量须与武器一致，传零槽或卸除武器可清空。发射时复制参数，后续换装只影响新弹。半径、最小半径和持续时间均为非负有限值，浮点支持域与武器一致。范围伤害为负时修复，伤害或半径为零时跳过范围查询。
+
+`rw_world_projectile_area_at(world, ordinal, &area, hit_ids, capacity)` 读取同一弹体的 44 字节 `rw_projectile_area`。`hit_count` 是扩展期间已受影响的单位数，按首次范围命中排序。容量不足时返回 `RW_CAPACITY` 并写出范围状态。每个 ID 保留对应对象的引用直到这次扩展结束。
+
+- 普通弹命中时固定爆心，先处理直击，再处理范围。主目标存活且符合条件时可再受一次范围效果。`RW_AREA_INSTANT` 在发射帧命中，以目标加瞄准偏移为爆心。`RW_AREA_ON_EXPIRY` 允许未直接命中的弹体在寿命耗尽时原地引爆。
+- `duration` 为零时立即结算。正值从命中帧开始递减，当前波前半径为 `radius * (1 - remaining / duration)`。同一颗弹的范围效果对每个对象只结算一次。`RW_AREA_DELAYED` 改为等待计时归零后一次结算。期间弹体仍更新飞行状态，爆心固定，寿命归零后也会完成结算。
+- 默认只影响敌方。`RW_AREA_FRIENDLY_FIRE` 额外允许本队和中立对象，`RW_AREA_NON_HOSTILE_ONLY` 只允许这两类，两者互斥。敌对关系由发射者当前队伍和 `RW_TARGET_TEAM_MASK` 决定。不同队的同盟、死亡与运输中对象排除。
+- 默认按爆心高度是否至少为 5 匹配 `RW_UNIT_AIRBORNE`。`RW_AREA_AIR_AND_GROUND` 对两层生效，`RW_AREA_GROUND_ONLY` 只作用于地面，两者互斥。爆心高度至少为 -2 时，目标高度低于 -5 须有 `RW_AREA_UNDERWATER` 才可命中。
+- `RW_AREA_EDGE_DISTANCE` 从圆心距离中扣除目标半径，最低为零。最小半径和波前边界均可命中。伤害系数为 `min(1, (1 - distance / radius) + 0.1)`，分母始终是完整半径。加 `0.1` 时升为双精度后转回单精度。`RW_AREA_NO_FALLOFF` 使用全额。
+
+可用 `tools/compare_lifecycle.py --area-step` 对照原版弹体更新。自定义标签倍率、额外击退和持续射线仍待接入。
 
 ## 世界基础生命周期
 

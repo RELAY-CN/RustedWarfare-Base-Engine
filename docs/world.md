@@ -127,7 +127,9 @@
 
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 17，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 18，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 18 在弹种配置标志后写入范围配置标志，逐槽编码 `rw_weapon_area`。每颗在途弹的飞行状态之后写入 `rw_projectile_area` 和有序命中 ID。回放命令 `area` 接收十进制发射者 ID 和槽数，每槽依次输入伤害、半径、最小半径、持续时间和标志的五个十六进制原始字。
 
 版本 17 在随包三级矿机的工厂状态后按排队顺序写入每项换型订单的目标类型。生命周期回放 `convertExtractor` 依次接收矿机 ID、目标类型和取消标志，均为十进制。
 
