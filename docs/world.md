@@ -127,7 +127,9 @@
 
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 18，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 19，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 19 在目标 ID 为零的弹体上紧接 ID 写入地面 X/Y。生命周期快照在 `rw_projectile_state` 后追加这两个坐标，并记录范围状态和已命中列表。死亡弹的触发条件见[资源制造仪的死亡弹](combat.md#资源制造仪的死亡弹)。
 
 版本 18 在弹种配置标志后写入范围配置标志，逐槽编码 `rw_weapon_area`。每颗在途弹的飞行状态之后写入 `rw_projectile_area` 和有序命中 ID。回放命令 `area` 接收十进制发射者 ID 和槽数，每槽依次输入伤害、半径、最小半径、持续时间和标志的五个十六进制原始字。
 

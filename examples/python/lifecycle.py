@@ -16,7 +16,8 @@ from rw_combat import (HealthState, DamageResult, TargetState, TargetProfile, Tu
                        WeaponArea, ProjectileArea, AREA_NO_FALLOFF,
                        TARGET_ATTACK_ENABLED,
                        TARGET_SEARCH_ENABLED, TARGET_RANGE_LIMITED)
-from rw_world import WorldConfig, UnitFlags as F, UnitState
+from rw_engine import Vec2
+from rw_world import WorldConfig, UnitFlags as F, UnitState, IncomeState, INCOME_FABRICATOR_115
 from rw_terrain import Footprint, TileCost, TerrainState, MOVE_LAND, MOVE_WATER, load as load_terrain
 
 
@@ -58,7 +59,6 @@ try:
         assert lib.rw_world_step(world, delta) == 0
     assert lib.rw_world_get_death_fall(world, 1, C.byref(fall)) == 0
     assert fall.landed == 1 and fall.finished == 1 and fall.velocity == 0
-    assert lib.rw_world_collide(world, 0, -1, 0) == 0
     assert lib.rw_world_remove_wreck(world, 1) == 0
     assert lib.rw_world_get_object(world, 1, C.byref(state)) == 0
     print(lib.rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed)
@@ -82,6 +82,20 @@ try:
     assert terrain.rw_world_get_cost_layer(world, 1, cells, len(cells)) == 0
     assert cells[5 * 64 + 5].building == 0 and cells[5 * 64 + 5].clearance == 4
     health.build_progress = 1
+    unit.id = 99
+    assert lib.rw_world_add(world, C.byref(unit)) == 0
+    assert terrain.rw_world_set_footprint(world, 99, C.byref(footprint)) == 0
+    assert lib.rw_world_set_health(world, 99, C.byref(health)) == 0
+    assert lib.rw_world_set_income(world, 99, C.byref(IncomeState(INCOME_FABRICATOR_115, 2))) == 0
+    assert lib.rw_world_enable_lifecycle(world, 99, BUILDING | KEEP_WRECK, 1) == 0
+    assert lib.rw_world_kill(world, 99) == 0
+    ground, blast = Vec2(), ProjectileArea()
+    assert lib.rw_world_projectile_ground_at(world, 0, C.byref(ground)) == 0
+    assert lib.rw_world_projectile_area_at(world, 0, C.byref(blast), None, 0) == 0
+    assert (ground.x, ground.y, blast.definition.damage, blast.remaining) == (110, 110, 450, 35)
+    assert lib.rw_world_remove_wreck(world, 99) == 0
+    assert lib.rw_world_step(world, 35) == 0 and lib.rw_world_projectile_count(world) == 0
+    assert lib.rw_world_collide(world, 0, -1, 0) == 0
     for identity in (3, 4):
         unit.id = identity
         assert lib.rw_world_add(world, C.byref(unit)) == 0

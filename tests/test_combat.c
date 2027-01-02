@@ -2343,6 +2343,8 @@ static int weapon_tick(void) {
     rw_projectile_state shot;
     CHECK(RW_OK==rw_world_projectile_at(w,0,&shot));
     CHECK(shot.source_id==1 && shot.target_id==2 && shot.turret_index==0 && shot.age==1 && shot.lifetime==59);
+    rw_vec2 ground={1,2};
+    CHECK(RW_NOT_FOUND==rw_world_projectile_ground_at(w,0,&ground) && ground.x==1 && ground.y==2);
     CHECK(shot.x>19.9f && shot.x<=20 && shot.damage==40);
     CHECK(RW_OK==rw_world_get_turret_runtime(w,1,&runtime,1,&count) && runtime.reload_timer==9);
     CHECK(RW_OK==rw_world_get_weapons(w,1,&weapon,1,&count));
@@ -2404,6 +2406,68 @@ static int projectile_references(void) {
     CHECK(RW_OK==rw_world_get_health(w,2,&health) && health.health==10 && health.last_attacker_id==1);
     rw_combat_stats stats;
     CHECK(RW_OK==rw_world_get_combat_stats(w,1,&stats) && stats.damage_dealt==50);
+    rw_world_destroy(w);
+    return 0;
+}
+
+static int fabricator_chain(void) {
+    rw_world *w=NULL;
+    rw_world_config config={5,64,64,20,20,100,0};
+    CHECK(RW_OK==rw_world_create(&config,&w));
+    rw_unit_footprint fp={.kind=RW_FOOTPRINT_BUILDING,.anchor_x=10,.anchor_y=10,
+        .movement={-1,-1,1,1},.placement={-1,-1,1,1}};
+    for (uint32_t id=1;id<=5;++id) {
+        rw_unit_state u=world_unit(id);
+        u.motion.x=150.0f+60.0f*(float)id;
+        u.motion.y=130;
+        u.motion.heading=-90;
+        u.team=(int32_t)(id%2);
+        rw_health_state h={.health=100,.max_health=500,.build_progress=id==5 ? .5f : 1.0f};
+        CHECK(RW_OK==rw_world_add(w,&u));
+        CHECK(RW_OK==rw_world_set_health(w,id,&h));
+        if (id==4) {
+            CHECK(RW_OK==rw_world_enable_lifecycle(w,id,RW_DEATH_KEEP_WRECK,1));
+            continue;
+        }
+        rw_income_state income={RW_INCOME_FABRICATOR_115,id==5 ? 1u : id,0};
+        CHECK(RW_OK==rw_world_set_footprint(w,id,&fp));
+        if (id!=2) CHECK(RW_OK==rw_world_set_income(w,id,&income));
+        CHECK(RW_OK==rw_world_enable_lifecycle(w,id,RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK,1));
+        if (id==2) CHECK(RW_OK==rw_world_set_income(w,id,&income));
+    }
+    CHECK(RW_OK==rw_world_kill(w,5) && !rw_world_projectile_count(w));
+    rw_damage_result damage;
+    CHECK(RW_OK==rw_world_damage(w,1,500,NULL,4,&damage) && damage.death_requested);
+    CHECK(rw_world_projectile_count(w)==1);
+    rw_projectile_state shot;
+    rw_projectile_area area;
+    rw_vec2 ground;
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot) && shot.source_id==1 && !shot.target_id);
+    CHECK(shot.x==211 && shot.age==0 && shot.heading==0 && shot.lifetime==99);
+    CHECK(RW_OK==rw_world_projectile_ground_at(w,0,&ground) && ground.x==210 && ground.y==130);
+    CHECK(RW_OK==rw_world_projectile_area_at(w,0,&area,NULL,0) && area.definition.damage==350 && !area.exploded);
+    CHECK(RW_OK==rw_world_remove_wreck(w,1));
+    CHECK(RW_OK==rw_world_step(w,36));
+    /* 第一轮引爆 1，新增轮引爆 2。第三级弹在新增轮内产生，下一帧才开始计时。 */
+    CHECK(rw_world_projectile_count(w)==1 && rw_world_count(w)==1);
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot) && shot.source_id==3 && shot.age==0 && shot.heading==-90);
+    CHECK(RW_OK==rw_world_projectile_area_at(w,0,&area,NULL,0) && area.definition.damage==850 && area.remaining==35);
+    CHECK(RW_OK==rw_world_projectile_ground_at(w,0,&ground) && ground.x==330 && ground.y==130);
+    rw_health_state health;
+    CHECK(RW_OK==rw_world_get_health(w,4,&health) && health.health==100);
+    CHECK(RW_OK==rw_world_step(w,24));
+    uint32_t hit=0;
+    CHECK(RW_OK==rw_world_projectile_area_at(w,0,&area,&hit,1));
+    CHECK(area.exploded && area.x==330 && area.y==130 && area.hit_count==1 && hit==4);
+    rw_object_state victim;
+    CHECK(RW_OK==rw_world_get_object(w,4,&victim) && victim.health.dead && victim.health.last_attacker_id==3);
+    for (uint32_t id=1;id<=3;++id) {
+        rw_combat_stats stats;
+        CHECK(RW_OK==rw_world_get_combat_stats(w,id,&stats));
+        CHECK(stats.kills==1 && stats.random_counter==(int32_t)id+2);
+    }
+    CHECK(RW_OK==rw_world_step(w,11) && !rw_world_projectile_count(w));
+    CHECK(RW_NOT_FOUND==rw_world_projectile_ground_at(w,0,&ground) && ground.x==330);
     rw_world_destroy(w);
     return 0;
 }
@@ -2716,7 +2780,8 @@ int main(void) {
     CHECK(!attachment_lifecycle() && !management_removal() && !object_removal() && !deep_attachments() && !events());
     CHECK(!attachment_transforms() && !attachment_transform_boundaries() && !attachment_build());
     CHECK(!attachment_targets() && !target_timer_step() && !target_validity_step() && !target_profile_step() && !turret_tick() &&
-          !weapon_tick() && !projectile_references() && !missile_flight() && !area_damage() && !attachment_transport());
+          !weapon_tick() && !projectile_references() && !missile_flight() && !area_damage() && !fabricator_chain() &&
+          !attachment_transport());
     CHECK(!cargo_transfer() && !cargo_load() && !cargo_team() && !cargo_unload() && !cargo_unload_timing());
     CHECK(!attachment_cargo() && !cargo_lifecycle() && !dynamic_cargo_condition());
     CHECK(!health_death_policy() && !death_fall() && !death_fall_errors() && !death_fall_auto_remove());

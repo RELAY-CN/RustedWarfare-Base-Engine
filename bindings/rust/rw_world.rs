@@ -223,6 +223,8 @@ unsafe extern "C" {
     pub fn rw_world_remove(world: *mut c_void, id: u32) -> i32;
     pub fn rw_world_count(world: *const c_void) -> u32;
     pub fn rw_world_id_at(world: *const c_void, ordinal: u32, id: *mut u32) -> i32;
+    /// 读取目标 ID 为零的弹体在发射时确定的地面坐标。
+    pub fn rw_world_projectile_ground_at(world: *const c_void, ordinal: u32, ground: *mut Vec2) -> i32;
     pub fn rw_world_clock(world: *const c_void, time_ms: *mut i32, tick: *mut i32) -> i32;
     pub fn rw_world_state_hash_version() -> u32;
     pub fn rw_world_state_hash(world: *const c_void, hash_lo: *mut u32, hash_hi: *mut u32) -> i32;

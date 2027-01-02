@@ -114,6 +114,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("state_hash_version", 15, "状态哈希版本"),
                  ("state_hash_version", 16, "状态哈希版本"),
                  ("state_hash_version", 17, "状态哈希版本"),
+                 ("state_hash_version", 18, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
@@ -227,6 +228,33 @@ class ReplayWorldTest(unittest.TestCase):
             self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
         index = lines.index("buildCost 2 1200")
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
+
+    def test_death_shot_keeps_ground_target_after_wreck_removal(self):
+        from compare_reference import bits, hexwords, words
+        from rw_combat import HealthState, ProjectileArea, WeaponArea, AREA_FRIENDLY_FIRE, AREA_INSTANT
+        from rw_engine import Motion
+        from rw_world import WorldConfig, UnitState, UnitFlags, IncomeState, INCOME_FABRICATOR_115
+        library = self._library()
+        unit = UnitState(id=1, radius=20, mass=9000, flags=UnitFlags.ORDERABLE | UnitFlags.ACTIVE,
+                         motion=Motion(x=110, y=130, heading=-90, y_scale=1))
+        health = HealthState(health=500, max_health=500, build_progress=1)
+        lines = ["new " + hexwords(words(WorldConfig(1, 16, 16, 20, 20, 100, 0))),
+                 "add " + hexwords(words(unit) + words(health)) + " 7 1",
+                 "footprint 1 41200000 41200000 -1 -1 1 1 -1 -1 1 1",
+                 "income 1 " + hexwords(words(IncomeState(INCOME_FABRICATOR_115, 1))),
+                 "kill 1 100", "erase 1 100", "dump", "step 3f800000", "dump", "step 42080000", "dump"]
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Path(directory) / "commands.txt"
+            output = Path(directory) / "record.json"
+            commands.write_text("\n".join(lines), encoding="utf-8")
+            replay_world.record_commands(commands, output, library, lifecycle=True)
+            record, actual, mismatches = replay_world.replay_record(output, library)
+        self.assertEqual([], mismatches)
+        self.assertEqual(len(lines), len(record["state_checks"]))
+        area = WeaponArea(350, 90, 0, 35, AREA_FRIENDLY_FIRE | AREA_INSTANT)
+        for frame, wave in enumerate([ProjectileArea(area, 35), ProjectileArea(area, 34, 1, 110, 130)]):
+            expected = hexwords([bits(110), bits(130)] + words(wave))
+            self.assertEqual(expected, " ".join(actual[frame].split()[-13:]))
 
     def test_lifecycle_timestamp_preserves_firing_tick(self):
         import ctypes as C

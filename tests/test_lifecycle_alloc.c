@@ -530,6 +530,72 @@ static void turret_frame_rollback(void) {
     puts("Turret tick: allocation rollback, double-buffer retry and steady tracking passed");
 }
 
+static void explosion_rollback(void) {
+    enum { BUILDINGS=18 };
+    rw_world *w=NULL;
+    rw_world_config config={BUILDINGS,16,16,20,20,0,0};
+    REQUIRE(RW_OK==rw_world_create(&config,&w));
+    rw_map_tile tiles[256]={0};
+    REQUIRE(RW_OK==rw_world_set_map_tiles(w,tiles,256));
+    rw_unit_footprint fp={.kind=RW_FOOTPRINT_BUILDING,.anchor_x=10,.anchor_y=10};
+    rw_income_state income={RW_INCOME_FABRICATOR_115,1,0};
+    for (uint32_t id=1;id<=BUILDINGS;++id) {
+        rw_unit_state unit={.id=id,.mass=9000,.radius=20,.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE,
+            .motion={.x=id==1 ? 110.0f : 130.0f,.y=110,.heading=-90,.y_scale=1}};
+        rw_health_state health={.health=100,.max_health=500,.build_progress=1};
+        REQUIRE(RW_OK==rw_world_add(w,&unit));
+        REQUIRE(RW_OK==rw_world_set_health(w,id,&health));
+        REQUIRE(RW_OK==rw_world_set_footprint(w,id,&fp));
+        REQUIRE(RW_OK==rw_world_enable_lifecycle(w,id,RW_DEATH_BUILDING|RW_DEATH_KEEP_WRECK,1));
+        if (id==1) {
+            uint64_t hash=checked_hash(w);
+            size_t initial=live_allocations;
+            for (size_t nth=1;nth<=3;++nth) {
+                allocation_calls=0; fail_at=nth;
+                REQUIRE(RW_ALLOCATION==rw_world_set_income(w,id,&income));
+                fail_at=0;
+                REQUIRE(initial==live_allocations && hash==checked_hash(w));
+            }
+        }
+        REQUIRE(RW_OK==rw_world_set_income(w,id,&income));
+    }
+    REQUIRE(RW_OK==rw_world_rebuild_occupancy(w));
+    uint64_t hash=checked_hash(w);
+    size_t initial=live_allocations;
+    allocation_calls=0; fail_at=1;
+    REQUIRE(RW_ALLOCATION==rw_world_kill(w,1));
+    fail_at=0;
+    REQUIRE(initial==live_allocations && hash==checked_hash(w));
+    REQUIRE(RW_OK==rw_world_kill(w,1));
+    hash=checked_hash(w);
+    initial=live_allocations;
+    size_t failures=0;
+    /* 第一颗弹结算期间连续跨过 8、16 两次扩容，任一后续分配失败都须恢复原数组。 */
+    for (size_t nth=1;;++nth) {
+        allocation_calls=0; fail_at=nth;
+        int32_t result=rw_world_step(w,10);
+        fail_at=0;
+        if (result==RW_OK) break;
+        REQUIRE(result==RW_ALLOCATION && hash==checked_hash(w));
+        REQUIRE(initial==live_allocations && rw_world_count(w)==BUILDINGS-1 && rw_world_projectile_count(w)==1);
+        ++failures;
+    }
+    REQUIRE(failures>=11 && rw_world_projectile_count(w)==BUILDINGS && !rw_world_count(w));
+    rw_projectile_area wave;
+    uint32_t ids[BUILDINGS];
+    REQUIRE(RW_OK==rw_world_projectile_area_at(w,0,&wave,ids,BUILDINGS));
+    REQUIRE(wave.hit_count==BUILDINGS-1 && wave.remaining==25);
+    for (uint32_t i=0;i<BUILDINGS;++i) {
+        rw_projectile_state shot;
+        REQUIRE(RW_OK==rw_world_projectile_at(w,i,&shot) && shot.age==10 && shot.source_id==i+1);
+        if (i) REQUIRE(ids[i-1]==i+1);
+    }
+    REQUIRE(RW_OK==rw_world_step(w,25) && !rw_world_projectile_count(w));
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+    printf("Fabricator rollback: %zu allocation failures, nested shot growth and retry passed\n",failures+4);
+}
+
 static void area_frame_rollback(void) {
     rw_world *w=NULL;
     rw_world_config config={10,32,32,20,20,0,0};
@@ -742,11 +808,11 @@ static void repair_rollback(void) {
     REQUIRE(!live_allocations);
 }
 
-static void reclaim_rollback(rw_world *w) {
+static void reclaim_rollback(rw_world *w, double price, float upgrade) {
     /* 复用刚刚开工的制造仪，触发拆除和未完成升级的两笔退款。 */
     uint32_t accepted=0;
     REQUIRE(RW_OK==rw_world_set_build_progress(w,3,1));
-    REQUIRE(RW_OK==rw_world_add_credits(w,0,3000));
+    REQUIRE(RW_OK==rw_world_add_credits(w,0,upgrade));
     REQUIRE(RW_OK==rw_world_try_upgrade(w,3,2,0,&accepted) && accepted);
     REQUIRE(RW_OK==rw_world_command_reclaim(w,1,3,0));
     REQUIRE(RW_OK==rw_world_step(w,1) && RW_OK==rw_world_step(w,30));
@@ -754,7 +820,7 @@ static void reclaim_rollback(rw_world *w) {
     size_t retained=live_allocations;
     rw_team_economy account;
     REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account));
-    double expected=account.credits+1500.0*(double).8f+3000;
+    double expected=account.credits+price*(double).8f+upgrade;
     for (size_t nth=1; nth<=RW_MOVE_TYPE_COUNT; ++nth) {
         fail_at=allocation_calls+nth;
         int32_t result=rw_world_step(w,800);
@@ -764,11 +830,13 @@ static void reclaim_rollback(rw_world *w) {
     REQUIRE(RW_OK==rw_world_step(w,800));
     REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==expected);
     REQUIRE(rw_world_count(w)==1 && rw_world_object_count(w)==1);
+    rw_combat_stats stats;
+    REQUIRE(!rw_world_projectile_count(w) && RW_OK==rw_world_get_combat_stats(w,3,&stats) && !stats.random_counter);
     rw_tile_info tile;
     REQUIRE(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,5,8,&tile) && !tile.blocked);
 }
 
-static void placement_rollback(void) {
+static void placement_rollback(uint32_t kind, double price, float upgrade) {
     size_t failures=0;
     for (size_t nth=1;; ++nth) {
         rw_world *w=NULL;
@@ -777,7 +845,7 @@ static void placement_rollback(void) {
         rw_map_tile tiles[144]={0};
         for (size_t i=0; i<144; ++i) tiles[i].ground.flags=RW_TILE_PRESENT;
         REQUIRE(RW_OK==rw_world_set_map_tiles(w,tiles,144));
-        REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=1500}));
+        REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=price}));
         rw_unit_state builder={.id=1,.mass=3000,.flags=RW_UNIT_ORDERABLE|RW_UNIT_MOBILE|RW_UNIT_ACTIVE|RW_UNIT_BUILDER,
             .motion={.x=110,.y=110,.heading=90,.y_scale=1}};
         rw_unit_state wreck={.id=2,.mass=3000,.radius=10,.flags=RW_UNIT_ORDERABLE,
@@ -787,7 +855,7 @@ static void placement_rollback(void) {
         REQUIRE(RW_OK==rw_world_set_health(w,2,&(rw_health_state){.health=50,.max_health=50,.build_progress=1}));
         REQUIRE(RW_OK==rw_world_enable_lifecycle(w,2,RW_DEATH_KEEP_WRECK,1));
         REQUIRE(RW_OK==rw_world_kill(w,2) && rw_world_object_count(w)==2);
-        REQUIRE(RW_OK==rw_world_command_build(w,1,RW_INCOME_FABRICATOR,&(rw_vec2){110,170},0));
+        REQUIRE(RW_OK==rw_world_command_build(w,1,kind,&(rw_vec2){110,170},0));
         REQUIRE(RW_OK==rw_world_queue_move(w,1,&(rw_move_order){{50,50},0}));
         uint64_t hash=checked_hash(w);
         size_t retained=live_allocations;
@@ -800,7 +868,7 @@ static void placement_rollback(void) {
             ++failures;
             REQUIRE(result==RW_ALLOCATION && hash==checked_hash(w));
             REQUIRE(retained==live_allocations && w->storage_capacity==2);
-            REQUIRE(RW_OK==rw_world_get_queued_build_kind(w,1,0,&value) && value==RW_INCOME_FABRICATOR);
+            REQUIRE(RW_OK==rw_world_get_queued_build_kind(w,1,0,&value) && value==kind);
             REQUIRE(RW_OK==rw_world_collide(w,0,100,0));
             REQUIRE(RW_OK==rw_world_step(w,1));
         }
@@ -811,7 +879,7 @@ static void placement_rollback(void) {
         REQUIRE(RW_OK==rw_world_get_queued_move(w,1,1,&move) && move.target.x==50 && move.target.y==50);
         rw_team_economy account;
         REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==0);
-        if (result==RW_OK) reclaim_rollback(w);
+        if (result==RW_OK) reclaim_rollback(w,price,upgrade);
         rw_world_destroy(w);
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;
@@ -935,10 +1003,12 @@ int main(void) {
     turret_frame_rollback();
     weapon_frame_rollback();
     area_frame_rollback();
+    explosion_rollback();
     production_rollback();
     production_callback_rollback();
     repair_rollback();
-    placement_rollback();
+    placement_rollback(RW_INCOME_FABRICATOR,1500,3000);
+    placement_rollback(RW_INCOME_FABRICATOR_115,2200,4400);
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

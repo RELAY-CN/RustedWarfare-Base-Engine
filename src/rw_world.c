@@ -95,6 +95,7 @@ typedef struct rw_projectile {
     rw_projectile_state state;
     rw_projectile_flight flight;
     rw_projectile_area area;
+    rw_vec2 ground;
     size_t hit_offset;
 } rw_projectile;
 
@@ -728,6 +729,29 @@ static const rw_building_type building_types[]={
     [RW_INCOME_EXTRACTOR_REINFORCED]={{0,0,.00025f},40,{0,0,20},10100,4700,9000,18,{0,0,0,0},1}
 };
 
+/* 1.15 随包制造仪只有一个不主动射击的炮塔。仅在宿主未装入槽位时按类型建立初始状态。 */
+static int32_t init_fabricator_turret(rw_world_entry *entry, uint32_t kind, uint32_t policy) {
+    if (kind!=RW_INCOME_FABRICATOR_115 || !(policy&RW_DEATH_BUILDING) || entry->turret_state_count ||
+        entry->targets.turret_count || entry->targets.stored_turret_count) return RW_OK;
+    uint32_t *targets=calloc(1,sizeof(*targets));
+    rw_turret_state *turrets=calloc(2,sizeof(*turrets));
+    rw_turret_runtime *runtime=calloc(2,sizeof(*runtime));
+    if (!targets || !turrets || !runtime) {
+        free(targets);
+        free(turrets);
+        free(runtime);
+        return RW_ALLOCATION;
+    }
+    turrets[0].motion=(rw_turret_motion){.turn_speed=8,.turn_acceleration=-1,.turn_deceleration=-1};
+    runtime[0]=(rw_turret_runtime){.linked_turret=-1,.aim_tolerance=5,.reload_delay=50,.flags=RW_TURRET_RETURN_TO_IDLE};
+    entry->targets.turret_count=entry->targets.stored_turret_count=1;
+    entry->turret_state_count=1;
+    entry->turret_targets=targets;
+    entry->turrets=turrets;
+    entry->turret_runtime=runtime;
+    return RW_OK;
+}
+
 int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *income) {
     if (!w || w->callback_depth || !income || !rw_finite_game_value(income->timer) ||
         income->kind>=sizeof(building_types)/sizeof(*building_types)) return RW_INVALID;
@@ -741,6 +765,8 @@ int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *inc
                !building_types[income->kind].income[income->level-1]) return RW_INVALID;
     if (entry->income.kind!=income->kind || entry->income.level!=income->level) {
         if (entry->factory.count) return RW_INVALID;
+        int32_t status=init_fabricator_turret(entry,income->kind,entry->death_policy);
+        if (status!=RW_OK) return status;
         entry->factory=(rw_factory_state){0};
     }
     entry->income=*income;
@@ -1532,6 +1558,16 @@ int32_t rw_world_projectile_at(const rw_world *w, uint32_t ordinal, rw_projectil
     return RW_OK;
 }
 
+int32_t rw_world_projectile_ground_at(const rw_world *w, uint32_t ordinal, rw_vec2 *ground) {
+    if (!w || !ground) return RW_INVALID;
+    const rw_projectile_list *shots=&w->current.shots;
+    if (ordinal>=shots->count) return RW_NOT_FOUND;
+    const rw_projectile *shot=&shots->items[shots->offset+ordinal];
+    if (shot->state.target_id) return RW_NOT_FOUND;
+    *ground=shot->ground;
+    return RW_OK;
+}
+
 int32_t rw_world_projectile_flight_at(const rw_world *w, uint32_t ordinal, rw_projectile_flight *flight) {
     if (!w || !flight) return RW_INVALID;
     const rw_projectile_list *shots=&w->current.shots;
@@ -1571,6 +1607,8 @@ int32_t rw_world_enable_lifecycle(rw_world *w, uint32_t id, uint32_t policy, uin
         ((policy & RW_DEATH_BUILDING) != 0) != (e->footprint.kind == RW_FOOTPRINT_BUILDING) ||
         ((policy & RW_DEATH_BUILDING) && (!(e->unit.flags & RW_UNIT_ORDERABLE) || (e->unit.flags & RW_UNIT_MOBILE))) ||
         (e->unit.flags & RW_UNIT_ATTACHED)) return RW_INVALID;
+    int32_t status=init_fabricator_turret(e,e->income.kind,policy);
+    if (status!=RW_OK) return status;
     e->lifecycle_enabled = 1;
     e->death_policy = policy;
     e->team_registered = registered;
@@ -3235,6 +3273,42 @@ static int32_t copy_turret_targets(rw_world *w, rw_world_entry *entry) {
     return RW_OK;
 }
 
+static int32_t append_projectile(rw_world *w, rw_projectile shot) {
+    rw_projectile_list *shots=&w->pending.shots;
+    if (w->pending.last_created==UINT64_MAX || shots->count==INT32_MAX) return RW_CAPACITY;
+    if (shots->count==shots->capacity) {
+        /* 连续射击复用两段存储。扩容时保留已提交段，整个事务成功后才释放。 */
+        uint32_t capacity=shots->capacity ? shots->capacity*2u : 8u;
+        if (SIZE_MAX/capacity<2*sizeof(*shots->items)) return RW_ALLOCATION;
+        rw_projectile *copy=malloc((size_t)capacity*2*sizeof(*copy));
+        if (!copy) return RW_ALLOCATION;
+        if (shots->count) memcpy(copy,shots->items+shots->offset,shots->count*sizeof(*copy));
+        if (shots->items!=w->current.shots.items) free(shots->items);
+        *shots=(rw_projectile_list){copy,shots->count,capacity,0};
+    }
+    shot.creation_order=++w->pending.last_created;
+    shot.area.remaining=shot.area.definition.duration;
+    shots->items[shots->offset+shots->count++]=shot;
+    return RW_OK;
+}
+
+static int32_t fire_fabricator_explosion(rw_world *w, rw_world_entry *entry) {
+    static const float damage[]={350,450,850};
+    const rw_motion *body=&entry->unit.motion;
+    float angle=entry->turret_state_count ? entry->turrets[entry->turret_offset].motion.angle : body->heading;
+    /* 炮口在转轴前方一个单位。瞬时弹的地面目标固定在建筑中心。 */
+    rw_projectile shot={
+        .state={.source_id=entry->unit.id,.x=body->x+rw_cos_deg(angle),.y=body->y+rw_sin_deg(angle),
+                .height=entry->height,.heading=angle,.speed=1,.lifetime=99},
+        .ground={body->x,body->y},
+        .area.definition={damage[entry->income.level-1],90,0,35,RW_AREA_INSTANT|RW_AREA_FRIENDLY_FIRE}
+    };
+    if (!rw_finite_game_value(shot.state.x) || !rw_finite_game_value(shot.state.y)) return RW_INVALID;
+    /* 类型发射回调先累加对象 ID 和 1，弹体工厂再递增一次，均按 Java int 回绕。 */
+    entry->combat_stats.random_counter=java_signed((uint32_t)entry->combat_stats.random_counter+entry->unit.id+2u);
+    return append_projectile(w,shot);
+}
+
 static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group, int force_remove) {
     rw_world_entry *e = &w->pending.entries[slot];
     if (e->turret_targets) for (uint32_t i = 0; i < e->targets.turret_count; ++i) {
@@ -3255,6 +3329,10 @@ static int32_t kill_one_pending(rw_world *w, uint32_t slot, uint64_t *last_group
     uint32_t policy = force_remove ? 0 : e->death_policy;
     if ((policy & (RW_DEATH_BUILDING | RW_DEATH_CLEAR_CARGO)) && e->health.build_progress < 1)
         policy &= ~(uint32_t)(RW_DEATH_KEEP_WRECK | RW_DEATH_CLEAR_COLLIDABLE);
+    if ((policy&RW_DEATH_BUILDING) && e->income.kind==RW_INCOME_FABRICATOR_115 && e->health.build_progress>=1) {
+        int32_t result=fire_fabricator_explosion(w,e);
+        if (result!=RW_OK) return result;
+    }
     if (policy & RW_DEATH_CLEAR_COLLIDABLE) e->unit.flags &= ~(uint32_t)RW_UNIT_COLLIDABLE;
     if ((e->death_policy & RW_DEATH_CLEAR_CARGO) &&
         (force_remove || !(policy & RW_DEATH_DEFER_CARGO) || e->health.build_progress<1)) {
@@ -3353,11 +3431,19 @@ static void release_unused(const rw_world_entry *discard, const rw_world_entry *
     if (discard->incoming != keep->route && discard->incoming != keep->incoming) free_route(discard->incoming);
     if (discard->turret_targets != keep->turret_targets) free(discard->turret_targets);
     if (discard->turrets != keep->turrets) free(discard->turrets);
+    if (discard->turret_runtime != keep->turret_runtime) free(discard->turret_runtime);
     if (discard->orders != keep->orders) free(discard->orders);
 }
 
 static void finish_entry_changes(rw_world *w, int32_t result) {
     finish_attachment_changes(w,result);
+    /* 帧外受击和强制死亡也能创建弹体，失败时共用同一条释放路径。 */
+    if (result!=RW_OK) {
+        if (w->pending.shots.items!=w->current.shots.items) free(w->pending.shots.items);
+        w->pending.shots=w->current.shots;
+        if (w->pending.hits.items!=w->current.hits.items) free(w->pending.hits.items);
+        w->pending.hits=w->current.hits;
+    }
     /* 一个事务可能解绑外层父和杀死多级子：按整个写集回收，失败只释放新资源。 */
     for (uint32_t i = 0; i < w->used; ++i) {
         rw_world_entry *old = &w->current.entries[i], *next = &w->pending.entries[i];
@@ -4053,18 +4139,6 @@ static float shot_offset(const rw_world *w, const rw_world_entry *e, float range
 }
 
 static int32_t fire_weapon(rw_world *w, rw_world_entry *entry, uint32_t index) {
-    rw_projectile_list *shots=&w->pending.shots;
-    if (w->pending.last_created==UINT64_MAX || shots->count==INT32_MAX) return RW_CAPACITY;
-    if (shots->count==shots->capacity) {
-        /* 连续射击复用两段存储。扩容时保留已提交段，整帧成功后才释放。 */
-        uint32_t capacity=shots->capacity ? shots->capacity*2u : 8u;
-        if (SIZE_MAX/capacity<2*sizeof(*shots->items)) return RW_ALLOCATION;
-        rw_projectile *copy=malloc((size_t)capacity*2*sizeof(*copy));
-        if (!copy) return RW_ALLOCATION;
-        if (shots->count) memcpy(copy,shots->items+shots->offset,shots->count*sizeof(*copy));
-        if (shots->items!=w->current.shots.items) free(shots->items);
-        *shots=(rw_projectile_list){copy,shots->count,capacity,0};
-    }
     uint32_t slot=entry->turret_offset+index;
     rw_weapon_state *weapon=&entry->weapons[slot];
     rw_turret_runtime *runtime=&entry->turret_runtime[slot];
@@ -4086,16 +4160,13 @@ static int32_t fire_weapon(rw_world *w, rw_world_entry *entry, uint32_t index) {
     }
     if (!rw_finite_game_value(x) || !rw_finite_game_value(y)) return RW_INVALID;
     int offset=!(ammo.flags&RW_AMMO_NO_AIM_OFFSET);
-    rw_projectile *shot=&shots->items[shots->offset+shots->count++];
-    *shot=(rw_projectile){
-        .creation_order=++w->pending.last_created,
+    rw_projectile shot={
         .state={.source_id=entry->unit.id,.target_id=target_id,.turret_index=index,
             .x=x,.y=y,.aim_x=offset ? runtime->aim_x:0,.aim_y=offset ? runtime->aim_y:0,
             .speed=ammo.speed,.lifetime=ammo.lifetime,.damage=ammo.damage},.flight=ammo.flight};
-    if (entry->weapon_area) {
-        shot->area.definition=entry->weapon_area[index];
-        shot->area.remaining=shot->area.definition.duration;
-    }
+    if (entry->weapon_area) shot.area.definition=entry->weapon_area[index];
+    int32_t result=append_projectile(w,shot);
+    if (result!=RW_OK) return result;
     /* 本发沿用瞄准时的偏移，下一发按主目标半径重取。 */
     int32_t primary=find_slot(w,entry->targets.attack_target_id);
     float range=w->pending.entries[primary].unit.radius*weapon->spread;
@@ -4472,6 +4543,8 @@ static int32_t place_building(rw_world *w, rw_world_entry *worker, uint64_t *las
         building->terrain.movement_type=RW_MOVE_NONE;
         building->footprint=(rw_unit_footprint){RW_FOOTPRINT_BUILDING,ax,ay,type->area,type->area};
         building->death_policy=RW_DEATH_BUILDING|(type->on_resource ? 0u : RW_DEATH_KEEP_WRECK);
+        status=init_fabricator_turret(building,kind,building->death_policy);
+        if (status!=RW_OK) return status;
         status=clear_site_wrecks(w,building,last_group);
         if (status!=RW_OK) return status;
         status=notify_frame_building_change(w,building);
@@ -5035,42 +5108,48 @@ static void retarget_projectile(rw_world *w, rw_projectile *shot) {
     }
 }
 
-static int32_t step_projectiles(rw_world *w, uint64_t before, float delta, uint64_t *last_group) {
+static int32_t step_projectiles(rw_world *w, uint64_t through, float delta, uint64_t *last_group) {
     rw_projectile_list *shots=&w->pending.shots;
     rw_path_frame *frame=w->frame;
     while (frame->next_shot<shots->count) {
-        rw_projectile *current=&shots->items[shots->offset+frame->next_shot];
-        if (before && current->creation_order>=before) break;
+        /* 命中可引发连锁死亡并扩容弹体数组，当前弹必须脱离数组后再结算。 */
+        rw_projectile current=shots->items[shots->offset+frame->next_shot];
+        if (current.creation_order>through) break;
         ++frame->next_shot;
-        rw_projectile_state *p=&current->state;
-        uint32_t slot=(uint32_t)find_slot(w,p->target_id);
-        if ((current->flight.flags&RW_FLIGHT_RETARGET) && (w->pending.entries[slot].unit.flags&RW_UNIT_DEAD)) {
-            retarget_projectile(w,current);
-            slot=(uint32_t)find_slot(w,p->target_id);
+        rw_projectile_state *p=&current.state;
+        int32_t slot=find_slot(w,p->target_id);
+        if (slot>=0 && (current.flight.flags&RW_FLIGHT_RETARGET) && (w->pending.entries[slot].unit.flags&RW_UNIT_DEAD)) {
+            retarget_projectile(w,&current);
+            slot=find_slot(w,p->target_id);
         }
-        const rw_world_entry *target=&w->pending.entries[slot];
-        rw_projectile_area *area=&current->area;
+        if (p->target_id && slot<0) return RW_NOT_FOUND;
+        const rw_world_entry *target=slot>=0 ? &w->pending.entries[slot] : NULL;
+        rw_vec2 destination=current.ground;
+        if (target) destination=(rw_vec2){target->unit.motion.x+p->aim_x,target->unit.motion.y+p->aim_y};
+        float height=target ? target->height : 0.0f;
+        rw_projectile_area *area=&current.area;
         int instant=(area->definition.flags&RW_AREA_INSTANT)!=0;
         int hit;
-        int32_t result=rw_projectile_move(p,&current->flight,&target->unit,target->height,target->health.shield,
-                                          target->footprint.kind==RW_FOOTPRINT_BUILDING,instant,delta,&hit);
+        int32_t result=rw_projectile_move(p,&current.flight,destination,height,target ? target->unit.radius : 0.0f,
+                                          target ? target->health.shield : 0.0f,
+                                          target && target->footprint.kind==RW_FOOTPRINT_BUILDING,instant,delta,&hit);
         if (result!=RW_OK) return result;
         if (!area->exploded && (hit || (!p->lifetime && (area->definition.flags&RW_AREA_ON_EXPIRY)))) {
             area->exploded=1;
-            area->x=instant ? target->unit.motion.x+p->aim_x : p->x;
-            area->y=instant ? target->unit.motion.y+p->aim_y : p->y;
-            area->height=instant ? target->height : p->height;
-            if (hit) {
-                result=projectile_hit(w,p->source_id,slot,p->damage,last_group);
+            area->x=instant ? destination.x : p->x;
+            area->y=instant ? destination.y : p->y;
+            area->height=instant ? height : p->height;
+            if (hit && target) {
+                result=projectile_hit(w,p->source_id,(uint32_t)slot,p->damage,last_group);
                 if (result!=RW_OK) return result;
             }
         }
         if (area->exploded) {
-            result=step_area(w,current,delta,last_group);
+            result=step_area(w,&current,delta,last_group);
             if (result!=RW_OK) return result;
         }
         if (area->exploded ? area->remaining!=0.0f : p->lifetime!=0.0f) {
-            shots->items[shots->offset+frame->kept_shots++]=*current;
+            shots->items[shots->offset+frame->kept_shots++]=current;
         }
     }
     return RW_OK;
@@ -5084,16 +5163,26 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
     shots->offset=shots->capacity-shots->offset;
     if (shots->count) memcpy(shots->items+shots->offset,shots->items+world->current.shots.offset,
                              shots->count*sizeof(*shots->items));
-    /* 先按帧首全对象链推进，再按生成顺序交错推进新单位和新弹体，各更新一次。 */
+    /* 帧首对象全部更新后固定一次新增列表的边界。第二轮再产生的对象留到下一帧。 */
     int32_t original=world->current.object_head;
     uint32_t added=world->count;
-    while (original>=0 || added<world->count) {
+    uint64_t last_added=0;
+    for (;;) {
         int32_t slot=original;
         if (original>=0) original=world->current.entries[original].object_next;
-        else slot=(int32_t)world->order[added++];
+        else {
+            if (!last_added) {
+                int32_t result=step_projectiles(world,world->current.last_created,delta,last_group);
+                if (result!=RW_OK) return result;
+                last_added=world->pending.last_created;
+            }
+            if (added>=world->count) break;
+            slot=(int32_t)world->order[added++];
+            if (world->pending.entries[slot].creation_order>last_added) break;
+        }
         rw_world_entry *entry = &world->pending.entries[slot];
         if (world->frame->next_shot<shots->count) {
-            int32_t result=step_projectiles(world,entry->creation_order,delta,last_group);
+            int32_t result=step_projectiles(world,entry->creation_order-1,delta,last_group);
             if (result!=RW_OK) return result;
         }
         if (!entry->present) continue;
@@ -5229,10 +5318,14 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             if (result!=RW_OK) return result;
         }
     }
-    /* 原版延迟加入的对象在帧末再遍历一遍，新弹也在发射帧移动和命中。 */
-    int32_t result=step_projectiles(world,0,delta,last_group);
-    shots->count=world->frame->kept_shots;
-    return result;
+    int32_t result=step_projectiles(world,last_added,delta,last_group);
+    if (result!=RW_OK) return result;
+    uint32_t next=world->frame->next_shot, kept=world->frame->kept_shots;
+    uint32_t deferred=shots->count-next;
+    if (deferred && kept!=next) memmove(shots->items+shots->offset+kept,shots->items+shots->offset+next,
+                                        (size_t)deferred*sizeof(*shots->items));
+    shots->count=kept+deferred;
+    return RW_OK;
 }
 
 int32_t rw_world_step(rw_world *world, float delta) {
@@ -5292,10 +5385,6 @@ int32_t rw_world_step(rw_world *world, float delta) {
             world->used=frame.initial_used;
             rebuild_index(world);
         }
-        if (world->pending.shots.items!=world->current.shots.items) free(world->pending.shots.items);
-        world->pending.shots=world->current.shots;
-        if (world->pending.hits.items!=world->current.hits.items) free(world->pending.hits.items);
-        world->pending.hits=world->current.hits;
         discard_event_changes(world);
         memcpy(world->object_refresh_tick,frame.refresh_ticks,sizeof(frame.refresh_ticks));
         memcpy(world->clearance_changes,frame.clearance_changes,sizeof(frame.clearance_changes));
@@ -5731,6 +5820,10 @@ int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *
         const rw_projectile_state *p=&shot->state;
         state_hash_u64(&hash,shot->creation_order);
         state_hash_u32(&hash,p->source_id); state_hash_u32(&hash,p->target_id);
+        if (!p->target_id) {
+            state_hash_float(&hash,shot->ground.x);
+            state_hash_float(&hash,shot->ground.y);
+        }
         state_hash_u32(&hash,p->turret_index);
         state_hash_float(&hash,p->x); state_hash_float(&hash,p->y); state_hash_float(&hash,p->height);
         state_hash_float(&hash,p->heading); state_hash_float(&hash,p->aim_x); state_hash_float(&hash,p->aim_y);

@@ -103,7 +103,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTargets,getTargets,setTargetProfile,getTargetProfile,setTurrets,getTurrets;
     private final MethodHandle setTurretRuntime,getTurretRuntime;
     private final MethodHandle setWeapons,getWeapons,setRandomSeed,getRandomSeed,setCombatStats,getCombatStats;
-    private final MethodHandle projectileCount,projectileAt,projectileFlightAt,setAmmo,getAmmo;
+    private final MethodHandle projectileCount,projectileAt,projectileGroundAt,projectileFlightAt,setAmmo,getAmmo;
     private final MethodHandle setWeaponArea,getWeaponArea,projectileAreaAt;
     private final MethodHandle enableLifecycle,getObject,objectCount,objectIdAt,teamUnitCounts,kill,checkDeath,damage,removeWreck,removeObject;
     private final MethodHandle configureAttachments,attach,detach,getAttachments;
@@ -235,6 +235,7 @@ public final class RwWorld implements AutoCloseable {
             getCombatStats=bind("rw_world_get_combat_stats",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             projectileCount=bind("rw_world_projectile_count",FunctionDescriptor.of(JAVA_INT,ADDRESS));
             projectileAt=bind("rw_world_projectile_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            projectileGroundAt=bind("rw_world_projectile_ground_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             projectileFlightAt=bind("rw_world_projectile_flight_at",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setAmmo=bind("rw_world_set_ammo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT));
             getAmmo=bind("rw_world_get_ammo",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
@@ -783,6 +784,10 @@ public final class RwWorld implements AutoCloseable {
     /** 按发射顺序从零开始读取 {@link RwCombat#PROJECTILE_STATE}。 */
     public void projectileAt(int ordinal,MemorySegment shot) throws Throwable {
         check((int)projectileAt.invokeExact(handle(),ordinal,RwCombat.sized(shot,RwCombat.PROJECTILE_STATE,true)));
+    }
+    /** 目标 ID 为零时，读取发射时确定的地面坐标 {@link #VEC2}。 */
+    public void projectileGroundAt(int ordinal,MemorySegment ground) throws Throwable {
+        check((int)projectileGroundAt.invokeExact(handle(),ordinal,RwCombat.sized(ground,VEC2,true)));
     }
     /** 读取同一序号在途弹体的 {@link RwCombat#PROJECTILE_FLIGHT}。 */
     public void projectileFlightAt(int ordinal,MemorySegment flight) throws Throwable {

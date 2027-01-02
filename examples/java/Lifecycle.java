@@ -67,7 +67,6 @@ public final class Lifecycle {
                 world.getDeathFall(1,fall);
                 if (fall.get(JAVA_INT,16)!=1 || fall.get(JAVA_INT,20)!=1 || fall.get(JAVA_FLOAT,0)!=0)
                     throw new AssertionError("Fall must cross zero, land and finish on separate updates");
-                world.collide(0,-1,0);
                 world.removeWreck(1);
                 world.getObject(1,state);
                 System.out.printf("%d %d %d%n",world.objectCount(),life.get(JAVA_INT,12),life.get(JAVA_INT,16));
@@ -90,6 +89,25 @@ public final class Lifecycle {
                     cells.get(JAVA_BYTE,cell+1)!=0 || cells.get(JAVA_BYTE,cell+3)!=4)
                     throw new AssertionError("Unfinished building death must clear occupancy and remove object");
                 health.set(JAVA_FLOAT,28,1);
+                RwWorld.putInt(unit,RwWorld.ID,99);
+                world.add(unit); world.setFootprint(99,footprint); world.setHealth(99,health);
+                var income=arena.allocate(RwWorld.INCOME_STATE);
+                RwWorld.putInt(income,0,RwWorld.INCOME_FABRICATOR_115);
+                RwWorld.putInt(income,1,2);
+                world.setIncome(99,income);
+                world.enableLifecycle(99,RwWorld.DEATH_BUILDING|RwWorld.KEEP_WRECK,true);
+                world.kill(99);
+                var ground=arena.allocate(RwWorld.VEC2);
+                var blast=arena.allocate(RwCombat.PROJECTILE_AREA);
+                world.projectileGroundAt(0,ground);
+                world.projectileAreaAt(0,blast,MemorySegment.NULL);
+                if (ground.get(JAVA_FLOAT,0)!=110 || ground.get(JAVA_FLOAT,4)!=110 ||
+                    blast.get(JAVA_FLOAT,0)!=450 || blast.get(JAVA_FLOAT,20)!=35)
+                    throw new AssertionError("Fabricator explosion mismatch");
+                world.removeWreck(99);
+                world.step(35);
+                if (world.projectileCount()!=0) throw new AssertionError("Explosion still active");
+                world.collide(0,-1,0);
                 for (int identity=3;identity<=4;++identity) {
                     RwWorld.putInt(unit,RwWorld.ID,identity);
                     world.add(unit); world.setHealth(identity,health);

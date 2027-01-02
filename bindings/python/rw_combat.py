@@ -1,5 +1,6 @@
 """受击、炮塔调度、武器与在途投射物 C ABI。"""
 import ctypes as C
+from rw_engine import Vec2
 from rw_world import load as load_world
 
 
@@ -185,6 +186,7 @@ def load(path):
         "set_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
         "get_combat_stats": [C.c_void_p, C.c_uint32, C.POINTER(CombatStats)],
         "projectile_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileState)],
+        "projectile_ground_at": [C.c_void_p, C.c_uint32, C.POINTER(Vec2)],
         "projectile_flight_at": [C.c_void_p, C.c_uint32, C.POINTER(ProjectileFlight)],
         "set_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32],
         "get_ammo": [C.c_void_p, C.c_uint32, C.POINTER(WeaponAmmo), C.c_uint32, C.POINTER(C.c_uint32)],

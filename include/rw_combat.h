@@ -105,7 +105,7 @@ typedef struct rw_combat_stats {
     float health_delta_age;
 } rw_combat_stats;
 
-/** 在途投射物按发射顺序读取。伤害、速度和瞄准偏移在发射时确定。 */
+/** 在途投射物按发射顺序读取。target_id 为零时由 rw_world_projectile_ground_at 读取地面目标。 */
 typedef struct rw_projectile_state {
     uint32_t source_id, target_id, turret_index;
     float x, y, height, heading, aim_x, aim_y, speed, lifetime, age, damage;
@@ -250,6 +250,8 @@ RW_API int32_t rw_world_get_combat_stats(const rw_world *world, uint32_t id, rw_
 /** 投射物独立于单位枚举，ordinal 为从零开始的已提交帧内序号。 */
 RW_API uint32_t rw_world_projectile_count(const rw_world *world);
 RW_API int32_t rw_world_projectile_at(const rw_world *world, uint32_t ordinal, rw_projectile_state *projectile);
+/** 返回发射时确定的地面目标。目标为单位或序号不存在时返回 RW_NOT_FOUND，保留输出。 */
+RW_API int32_t rw_world_projectile_ground_at(const rw_world *world, uint32_t ordinal, rw_vec2 *ground);
 /** 逐槽装入弹种，数量与已装武器一致。零数量清空，卸除武器也会清空弹种。 */
 RW_API int32_t rw_world_set_ammo(rw_world *world, uint32_t id, const rw_weapon_ammo *ammo, uint32_t count);
 /** 容量不足只写所需数量，返回 RW_CAPACITY。 */

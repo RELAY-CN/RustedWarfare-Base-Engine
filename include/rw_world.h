@@ -116,7 +116,8 @@ RW_API int32_t rw_world_get_team_economy(const rw_world *world, int32_t team, rw
 /** 设置对局实际生效的非负收入倍率，初始为 1。 */
 RW_API int32_t rw_world_set_income_multiplier(rw_world *world, float multiplier);
 RW_API int32_t rw_world_get_income_multiplier(const rw_world *world, float *multiplier);
-/** 装入资源建筑类型和收入计时，全零关闭。有升级订单时只允许更改计时。 */
+/** 装入资源建筑类型和收入计时，全零关闭。有升级订单时只允许更改计时。
+ * 同时启用建筑生命周期的 1.15 随包制造仪在建成后被摧毁时会向自身位置发射死亡弹。 */
 RW_API int32_t rw_world_set_income(rw_world *world, uint32_t id, const rw_income_state *income);
 RW_API int32_t rw_world_get_income(const rw_world *world, uint32_t id, rw_income_state *income);
 /** 对已装入生命值的资源建筑购买或取消目标等级 2 或 3 的订单。cancel 取 0 或 1。
@@ -277,7 +278,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 18u
+#define RW_WORLD_STATE_HASH_VERSION 19u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

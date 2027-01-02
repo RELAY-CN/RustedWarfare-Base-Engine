@@ -62,7 +62,6 @@ fn main() {
         for delta in [1., 0., 0.] { assert_eq!(0, rw_world_step(world, delta)); }
         assert_eq!(0, rw_world_get_death_fall(world, 1, &mut fall));
         assert_eq!(1, fall.landed); assert_eq!(1, fall.finished); assert_eq!(0., fall.velocity);
-        assert_eq!(0, rw_world_collide(world, 0., -1, 0));
         assert_eq!(0, rw_world_remove_wreck(world, 1));
         assert_eq!(0, rw_world_get_object(world, 1, &mut state));
         println!("{} {} {}", rw_world_object_count(world), state.lifecycle.present, state.lifecycle.removed);
@@ -85,6 +84,23 @@ fn main() {
         assert_eq!(0, cells[5 * 64 + 5].building); assert_eq!(4, cells[5 * 64 + 5].clearance);
         assert_eq!(size_of::<AttachmentState>(), rw_attachment_state_size() as usize);
         health.build_progress = 1.;
+        unit.id = 99;
+        assert_eq!(0, rw_world_add(world, &unit));
+        assert_eq!(0, rw_world_set_footprint(world, 99, &footprint));
+        assert_eq!(0, rw_world_set_health(world, 99, &health));
+        let income = IncomeState { kind: INCOME_FABRICATOR_115, level: 2, timer: 0. };
+        assert_eq!(0, rw_world_set_income(world, 99, &income));
+        assert_eq!(0, rw_world_enable_lifecycle(world, 99, BUILDING | KEEP_WRECK, 1));
+        assert_eq!(0, rw_world_kill(world, 99));
+        let mut ground = Vec2::default();
+        let mut blast = ProjectileArea::default();
+        assert_eq!(0, rw_world_projectile_ground_at(world, 0, &mut ground));
+        assert_eq!(0, rw_world_projectile_area_at(world, 0, &mut blast, std::ptr::null_mut(), 0));
+        assert_eq!((110., 110., 450., 35.), (ground.x, ground.y, blast.definition.damage, blast.remaining));
+        assert_eq!(0, rw_world_remove_wreck(world, 99));
+        assert_eq!(0, rw_world_step(world, 35.));
+        assert_eq!(0, rw_world_projectile_count(world));
+        assert_eq!(0, rw_world_collide(world, 0., -1, 0));
         for identity in 3..=4 {
             unit.id = identity;
             assert_eq!(0, rw_world_add(world, &unit));

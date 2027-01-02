@@ -481,6 +481,9 @@ static void placement_115_contract(void) {
     rw_income_state income;
     CHECK(RW_OK==rw_world_get_income(w,3,&income) && income.kind==RW_INCOME_EXTRACTOR_115 && income.timer==8);
     CHECK(RW_OK==rw_world_get_income(w,5,&income) && income.kind==RW_INCOME_FABRICATOR_115 && income.timer==36);
+    CHECK(RW_OK==rw_world_kill(w,5) && rw_world_projectile_count(w)==1);
+    rw_projectile_state shot;
+    CHECK(RW_OK==rw_world_projectile_at(w,0,&shot) && shot.source_id==5 && !shot.target_id && shot.heading==-90);
     rw_world_destroy(w);
 }
 
@@ -679,7 +682,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4332 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x35166abb0cc73780) == empty_hash);
+    CHECK(UINT64_C(0x6ee2e30c1ed4ca71) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;

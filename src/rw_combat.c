@@ -65,13 +65,12 @@ int rw_valid_weapon_area(const rw_weapon_area *area) {
         rw_finite_game_value(area->duration) && area->duration>=0;
 }
 
-int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight, const rw_unit_state *target,
-                           float height, float shield, int building, int instant, float delta, int *hit) {
-    float x=target->motion.x+p->aim_x, y=target->motion.y+p->aim_y;
-    float distance=rw_distance_sq(p->x,p->y,x,y);
+int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight, rw_vec2 destination,
+                           float height, float target_radius, float shield, int building, int instant, float delta, int *hit) {
+    float distance=rw_distance_sq(p->x,p->y,destination.x,destination.y);
     float step=p->speed*delta;
     p->lifetime=rw_approach_zero(p->lifetime,delta);
-    p->heading=rw_bearing(p->x,p->y,x,y);
+    p->heading=rw_bearing(p->x,p->y,destination.x,destination.y);
     p->age+=delta;
     if (instant) {
         *hit=1;
@@ -110,8 +109,8 @@ int32_t rw_projectile_move(rw_projectile_state *p, rw_projectile_flight *flight,
     if (moving && flight->target_speed>0.0f)
         p->speed=rw_approach(p->speed,flight->target_speed,flight->acceleration*delta);
     float radius=6.0f;
-    if (building && target->radius*0.8f>radius) radius=target->radius*0.8f;
-    if (shield>10.0f+p->damage) radius=target->radius*1.1f;
+    if (building && target_radius*0.8f>radius) radius=target_radius*0.8f;
+    if (shield>10.0f+p->damage) radius=target_radius*1.1f;
     *hit=distance<radius*radius && rw_abs(dz)<3.0f;
     return rw_finite_game_value(p->x) && rw_finite_game_value(p->y) && rw_finite_game_value(p->height) &&
         isfinite(p->age) ? RW_OK : RW_INVALID;

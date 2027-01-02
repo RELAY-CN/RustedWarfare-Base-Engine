@@ -1249,7 +1249,8 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
                 values += [bits(state.motion.angle), bits(tick.previous_angle), bits(state.motion.angular_velocity),
                            bits(tick.lock_timer), bits(tick.reload_timer), int(bool(tick.flags & TURRET_ALIGNED)),
                            bits(tick.aim_x), bits(tick.aim_y)]
-    if include_weapons:
+    shot_count = lib.rw_world_projectile_count(world)
+    if include_weapons or shot_count:
         seed = C.c_int32()
         if lib.rw_world_get_random_seed(world, C.byref(seed)):
             raise RuntimeError("Cannot read random seed")
@@ -1268,19 +1269,23 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
                 raise RuntimeError("Cannot read weapons")
             for weapon in weapons:
                 values += [bits(weapon.warmup), int(bool(weapon.flags & WEAPON_ALTERNATE))]
-        count = lib.rw_world_projectile_count(world)
-        values.append(count)
-        for ordinal in range(count):
+        values.append(shot_count)
+        for ordinal in range(shot_count):
             shot = ProjectileState()
             if lib.rw_world_projectile_at(world, ordinal, C.byref(shot)):
                 raise RuntimeError("Cannot read projectile")
             values += words(shot)
+            if not shot.target_id:
+                ground = Vec2()
+                if lib.rw_world_projectile_ground_at(world, ordinal, C.byref(ground)):
+                    raise RuntimeError("Cannot read projectile ground target")
+                values += words(ground)
             if include_flight:
                 flight = ProjectileFlight()
                 if lib.rw_world_projectile_flight_at(world, ordinal, C.byref(flight)):
                     raise RuntimeError("Cannot read projectile flight")
                 values += words(flight)
-            if include_area:
+            if include_area or not shot.target_id:
                 area, hits = ProjectileArea(), (C.c_uint32 * len(created))()
                 if lib.rw_world_projectile_area_at(world, ordinal, C.byref(area), hits, len(hits)):
                     raise RuntimeError("Cannot read projectile area")
