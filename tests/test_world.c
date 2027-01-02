@@ -545,6 +545,82 @@ static void upgrade_115_contract(void) {
     rw_world_destroy(w);
 }
 
+static void extractor_conversion_contract(void) {
+    const uint32_t regular=RW_INCOME_EXTRACTOR_115;
+    const uint32_t fast=RW_INCOME_EXTRACTOR_OVERCLOCKED,fortified=RW_INCOME_EXTRACTOR_REINFORCED;
+    rw_world *w=NULL;
+    rw_world_config cfg={3,12,12,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_unit_state mine=unit(1,100);
+    mine.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE;
+    rw_health_state hp={.health=1000,.max_health=2000,.build_progress=1};
+    rw_team_economy money={.credits=20000.125};
+    CHECK(RW_OK==rw_world_add(w,&mine));
+    CHECK(RW_OK==rw_world_set_health(w,1,&hp));
+    CHECK(RW_OK==rw_world_enable_lifecycle(w,1,0,1));
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&money));
+    uint32_t accepted=7,kind=0;
+    CHECK(RW_INVALID==rw_world_set_income(w,1,&(rw_income_state){fast,2,0}));
+    CHECK(RW_INVALID==rw_world_try_convert_extractor(w,1,UINT32_MAX,0,&accepted) && accepted==7);
+    CHECK(RW_INVALID==rw_world_try_convert_extractor(w,1,fast,2,&accepted));
+    CHECK(RW_NOT_FOUND==rw_world_try_convert_extractor(w,2,fast,0,&accepted));
+    CHECK(RW_OK==rw_world_set_income(w,1,&(rw_income_state){regular,2,0}));
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_set_income(w,1,&(rw_income_state){regular,3,0}));
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,regular,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fortified,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_queued_extractor_kind(w,1,1,&kind) && kind==fortified);
+    CHECK(RW_NOT_FOUND==rw_world_get_queued_extractor_kind(w,1,2,&kind) && kind==fortified);
+    CHECK(RW_INVALID==rw_world_set_income(w,1,&(rw_income_state){fast,3,0}));
+    uint64_t before=world_hash(w);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,1,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && accepted);
+    /* 同一余额、同一队列长度，先换哪种形态决定后续帧。 */
+    CHECK(before!=world_hash(w));
+    CHECK(RW_OK==rw_world_get_queued_extractor_kind(w,1,0,&kind) && kind==fortified);
+    CHECK(RW_OK==rw_world_get_queued_extractor_kind(w,1,1,&kind) && kind==fast);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==9000.125);
+    rw_upgrade_state upgrade;
+    CHECK(RW_OK==rw_world_get_upgrade(w,1,&upgrade) && !upgrade.target_level);
+    mine.team=1;
+    CHECK(RW_OK==rw_world_set(w,&mine));
+    before=world_hash(w);
+    CHECK(RW_NOT_FOUND==rw_world_step(w,1429) && before==world_hash(w));
+    mine.team=0;
+    CHECK(RW_OK==rw_world_set(w,&mine));
+    CHECK(RW_OK==rw_world_step(w,1429));
+    rw_factory_state factory;
+    CHECK(RW_OK==rw_world_get_factory(w,1,&factory) && !factory.count && factory.progress==0);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==17020.125);
+    CHECK(RW_OK==rw_world_get_health(w,1,&hp) && hp.health==2350 && hp.max_health==4700);
+    CHECK(hp.shield==800 && hp.max_shield==800);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,regular,0,&accepted) && accepted);
+    hp.shield=100; hp.shield_hit=40;
+    CHECK(RW_OK==rw_world_set_health(w,1,&hp));
+    CHECK(RW_OK==rw_world_step(w,1));
+    CHECK(RW_OK==rw_world_get_health(w,1,&hp));
+    CHECK(hp.health==2350.1f && hp.shield==100.15f && hp.shield_hit==35.2f);
+    CHECK(RW_OK==rw_world_step(w,334));
+    CHECK(RW_OK==rw_world_get_health(w,1,&hp) && hp.max_health==2000 && hp.shield==0 && hp.max_shield==0);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==19060.125);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,5000));
+    rw_income_state income;
+    CHECK(RW_OK==rw_world_get_income(w,1,&income) && income.kind==fast && income.level==3);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==11090.125);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,regular,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,3000));
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==15110.125);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fast,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_convert_extractor(w,1,fortified,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_kill(w,1));
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&money) && money.credits==15110.125);
+    rw_world_destroy(w);
+}
+
 static void reclaim_contract(void) {
     rw_world *w=NULL;
     rw_world_config cfg={2,12,12,20,20,100,0};
@@ -603,7 +679,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4332 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x7f8181fcff38c41e) == empty_hash);
+    CHECK(UINT64_C(0x042cc8e87d0e668f) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -811,6 +887,7 @@ int main(void) {
     placement_contract();
     placement_115_contract();
     upgrade_115_contract();
+    extractor_conversion_contract();
     reclaim_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};

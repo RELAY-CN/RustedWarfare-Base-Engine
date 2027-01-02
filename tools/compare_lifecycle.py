@@ -1318,6 +1318,13 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
                     lib.rw_world_get_producer_id(world, identity, C.byref(producer))):
                 raise RuntimeError("Cannot read factory or producer")
             values += words(factory) + [producer.value]
+            for index in range(factory.count):
+                kind = C.c_uint32()
+                if lib.rw_world_get_queued_extractor_kind(world, identity, index, C.byref(kind)):
+                    raise RuntimeError("Cannot read extractor conversion")
+                if not kind.value:
+                    break  # 生产或普通升级队列中没有换型订单。
+                values.append(kind.value)
             if not producer.value:
                 continue
             state, ground = ObjectState(), TerrainState()
@@ -1387,7 +1394,7 @@ _ARG_COUNTS = {
     "teamEconomy": 1 + C.sizeof(TeamEconomy) // 4, "incomeMultiplier": 1, "credit": 2, "spend": 3,
     "producer": (C.sizeof(UnitState) + C.sizeof(HealthState) + C.sizeof(IncomeState)) // 4,
     "placedProducer": (C.sizeof(UnitState) + C.sizeof(HealthState) + C.sizeof(IncomeState)) // 4,
-    "income": 1 + C.sizeof(IncomeState) // 4, "upgrade": 3,
+    "income": 1 + C.sizeof(IncomeState) // 4, "upgrade": 3, "convertExtractor": 3,
     "unitLimit": 2, "rally": 3, "clearRally": 1, "produceBuilder": 2,
     "repair": 3, "reclaim": 3, "buildCost": 2, "clearOrders": 1, "build": 5,
     "randomSeed": 1, "combatStats": 1 + C.sizeof(CombatStats) // 4,
@@ -1514,12 +1521,15 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_teams = False
                 include_unload = False
                 map_cells, pending_lifecycle = 0, {}
-            elif op in ("upgrade", "produceBuilder"):
+            elif op in ("upgrade", "produceBuilder", "convertExtractor"):
                 arguments = uint32_args(tokens, index + 1)
                 accepted = C.c_uint32()
                 if op == "upgrade":
                     status = lib.rw_world_try_upgrade(world, *arguments, C.byref(accepted))
                     include_upgrades = True
+                elif op == "convertExtractor":
+                    status = lib.rw_world_try_convert_extractor(world, *arguments, C.byref(accepted))
+                    include_production = True
                 else:
                     status = lib.rw_world_try_produce_builder(world, *arguments, C.byref(accepted))
                     include_production = True

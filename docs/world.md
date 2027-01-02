@@ -38,6 +38,8 @@
 | `RW_INCOME_COMMAND_CENTER` 指挥中心 | 18 | — | — |
 | `RW_INCOME_EXTRACTOR_115` 随包矿机 | 8 | 12 | 20 |
 | `RW_INCOME_FABRICATOR_115` 随包资源制造仪 | 2 | 7 | 14 |
+| `RW_INCOME_EXTRACTOR_OVERCLOCKED` 超频矿机 | — | — | 30 |
+| `RW_INCOME_EXTRACTOR_REINFORCED` 强化矿机 | — | — | 20 |
 
 表中数值为每 40 个模拟时间单位的基础收入。原生建筑结算周期为 10，1.15 随包替换类型为 40。计时严格超过 `period - 0.1f` 时扣除一个周期，每帧最多结算一次，保留余量。单次增量为基础值乘以 `period/40`。AI 正难度每级增加 0.4，负难度每级降低 0.3，难度 3 额外加 1.5，倍率下限为 0.1。之后再乘世界的 `income_multiplier`，默认 1，由 `rw_world_set_income_multiplier` 设置。全部乘法按 binary32 进行，最后用 binary64 累加余额，上限为 999,999,999。
 
@@ -66,6 +68,19 @@
 `rw_world_get_upgrade` 读取 12 字节 `rw_upgrade_state`。`target_level=0` 表示空队列。新订单的 `item_progress` 为 -1，第一次有效更新从零开始，按 `rate * delta` 推进工厂 `progress` 并同步到订单。建造中和运输中暂停。进度达到 1 时先完工并清空队列，再结算当帧收入。
 
 购买时一次扣款。主动取消、死亡或移除时，当前队伍收到全额退款，直接按 binary64 加回原价。取消后工厂进度在下一次有效更新清零，即时重新下单也从零开始。换队后缺少退款账户时返回 `RW_NOT_FOUND` 并保留订单。整帧中发生的退款、完工和收入均参与回滚。
+
+### 随包三级矿机换型
+
+`rw_world_try_convert_extractor(world, id, target_kind, cancel, &accepted)` 使用目标类型选择动作。`cancel=0` 排队，`cancel=1` 取消指定类型。`accepted=1` 表示队列已改变。重复排队、当前形态无法执行该动作或资金不足时返回 `RW_OK` 和 `accepted=0`。生命和收入类型需预先装入。三种形态的 `level` 均为 3。
+
+| 从普通三级矿机转入 | 费用 | 每步进度 | 生命上限 | 护盾上限 | 退回进度速率 | 退回所得 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `RW_INCOME_EXTRACTOR_OVERCLOCKED` | 8,000 | 0.0002 | 1,100 | 0 | 1 / 3,000 | 4,000 |
+| `RW_INCOME_EXTRACTOR_REINFORCED` | 3,000 | 0.0007 | 4,700 | 800 | 0.003 | 2,000 |
+
+普通三级矿机可按任意顺序排入超频和强化，每种限一项。`rw_world_get_factory` 返回长度和进度，`rw_world_get_queued_extractor_kind` 按下标读取目标类型。取消队首后下一项从零开始，取消队尾保留队首进度。换型完成时自动取消并全额退还失效的队尾订单。超频或强化后以 `RW_INCOME_EXTRACTOR_115` 为目标退回普通形态，完成时直接入账。强化矿机回收时的计价基数取随包标价 10,100。
+
+换型保留生命比例，进入强化形态时从零护盾上限转为满护盾。强化矿机在工厂推进前按每步 0.1 生命、0.15 护盾恢复，更新受击强度，完工帧以转换后的形态结算收入。施工中和运输中暂停。
 
 ### 指挥中心生产建造者
 
@@ -112,7 +127,9 @@
 
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 16，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 17，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 17 在随包三级矿机的工厂状态后按排队顺序写入每项换型订单的目标类型。生命周期回放 `convertExtractor` 依次接收矿机 ID、目标类型和取消标志，均为十进制。
 
 版本 16 由修复与回收共用目标 ID，待建类型后写入回收标志。生命周期回放命令 `reclaim` 依次接收建造者 ID、目标 ID 和追加标志，均为十进制。
 

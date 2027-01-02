@@ -59,7 +59,9 @@ enum rw_income_kind {
     RW_INCOME_COMMAND_CENTER = 3,
     /* 1.15 随包单位表替换了两个同名原生类型，保留原有编号供裸类型和旧输入使用。 */
     RW_INCOME_EXTRACTOR_115 = 4,
-    RW_INCOME_FABRICATOR_115 = 5
+    RW_INCOME_FABRICATOR_115 = 5,
+    RW_INCOME_EXTRACTOR_OVERCLOCKED = 6,
+    RW_INCOME_EXTRACTOR_REINFORCED = 7
 };
 
 /** 资源建筑按自身计时，结算到当时所属的队伍。矿机和制造仪的 level 为建筑阶级 1..3，指挥中心为 1。 */
@@ -124,6 +126,12 @@ RW_API int32_t rw_world_try_upgrade(rw_world *world, uint32_t id, uint32_t targe
                                     uint32_t cancel, uint32_t *accepted);
 /** 读取保留对象的升级状态。 */
 RW_API int32_t rw_world_get_upgrade(const rw_world *world, uint32_t id, rw_upgrade_state *state);
+/** 为随包三级矿机排入或取消换型订单。target_kind 为超频、强化或退回 RW_INCOME_EXTRACTOR_115。
+ * 每种动作至多一项，完成时自动退款并取消已失效的其他动作。cancel 取 0 或 1，accepted 表示队列是否改变。 */
+RW_API int32_t rw_world_try_convert_extractor(rw_world *world, uint32_t id, uint32_t target_kind,
+                                               uint32_t cancel, uint32_t *accepted);
+/** 读取从 0 开始的换型订单目标类型。序号越界返回 RW_NOT_FOUND，其他工厂订单返回 0。 */
+RW_API int32_t rw_world_get_queued_extractor_kind(const rw_world *world, uint32_t id, uint32_t index, uint32_t *kind);
 /** 设置已装入账户的生产上限。默认取世界容量，调低上限保留已接受的订单。 */
 RW_API int32_t rw_world_set_team_unit_limit(rw_world *world, int32_t team, uint32_t limit);
 /** 读取队伍的生产上限、实际占用和排队数量。 */
@@ -269,7 +277,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 16u
+#define RW_WORLD_STATE_HASH_VERSION 17u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

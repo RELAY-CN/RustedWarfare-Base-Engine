@@ -236,9 +236,22 @@ public final class World {
                 if (RwWorld.word(accepted, 0) != 1 || RwWorld.word(income, 1) != 2 || health.get(JAVA_FLOAT, 4) != 1000) {
                     throw new AssertionError("Extractor upgrade mismatch");
                 }
+                world.addCredits(0, 12000);
+                world.tryUpgrade(3, 3, false, accepted);
+                world.step(3334);
+                world.tryConvertExtractor(3, RwWorld.INCOME_EXTRACTOR_OVERCLOCKED, false, accepted);
+                world.getQueuedExtractorKind(3, 0, kind);
+                world.step(5000);
+                world.getIncome(3, income);
+                if (RwWorld.word(accepted, 0) != 1 || RwWorld.word(kind, 0) != RwWorld.INCOME_EXTRACTOR_OVERCLOCKED ||
+                    RwWorld.word(income, 0) != RwWorld.INCOME_EXTRACTOR_OVERCLOCKED) {
+                    throw new AssertionError("Extractor conversion mismatch");
+                }
                 world.commandReclaim(2, 3, false);
                 world.getQueuedReclaimTarget(2, 0, target);
-                for (int i = 0; i < 1100; i++) world.step(1);
+                for (int i = 0; i < 1109; i++) world.step(1);
+                if (world.count() != 3) throw new AssertionError("Extractor reclaimed too early");
+                world.step(1);
                 if (RwWorld.word(target, 0) != 3 || world.count() != 2) {
                     throw new AssertionError("Extractor reclaim mismatch");
                 }

@@ -17,6 +17,7 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout UPGRADE_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT);
     public static final int INCOME_NONE=0, INCOME_EXTRACTOR=1, INCOME_FABRICATOR=2, INCOME_COMMAND_CENTER=3;
     public static final int INCOME_EXTRACTOR_115=4, INCOME_FABRICATOR_115=5;
+    public static final int INCOME_EXTRACTOR_OVERCLOCKED=6, INCOME_EXTRACTOR_REINFORCED=7;
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
     public static final int MOVE_NONE=0, MOVE_LAND=1, MOVE_BUILDING=2, MOVE_AIR=3, MOVE_WATER=4,
@@ -89,7 +90,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle add,set,get,remove,step,collide,count,idAt,clock,stateHashVersion,stateHash,destroy;
     private final MethodHandle setTeamEconomy,getTeamEconomy,setIncomeMultiplier,getIncomeMultiplier;
     private final MethodHandle setIncome,getIncome,addCredits,trySpendCredits;
-    private final MethodHandle tryUpgrade,getUpgrade;
+    private final MethodHandle tryUpgrade,getUpgrade,tryConvertExtractor,getQueuedExtractorKind;
     private final MethodHandle setTeamUnitLimit,getTeamPopulation,tryProduceBuilder,setRally,getFactory,getProducerId;
     private final MethodHandle commandRepair,getQueuedRepairTarget,getBuilder,setBuildCost,getBuildCost,getTeamBuildState;
     private final MethodHandle commandReclaim,getQueuedReclaimTarget;
@@ -166,6 +167,10 @@ public final class RwWorld implements AutoCloseable {
             tryUpgrade=bind("rw_world_try_upgrade",FunctionDescriptor.of(
                 JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS));
             getUpgrade=bind("rw_world_get_upgrade",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            tryConvertExtractor=bind("rw_world_try_convert_extractor",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS));
+            getQueuedExtractorKind=bind("rw_world_get_queued_extractor_kind",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
             setTeamUnitLimit=bind("rw_world_set_team_unit_limit",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             getTeamPopulation=bind("rw_world_get_team_population",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             tryProduceBuilder=bind("rw_world_try_produce_builder",FunctionDescriptor.of(
@@ -852,6 +857,15 @@ public final class RwWorld implements AutoCloseable {
     public void tryUpgrade(int id, int targetLevel, boolean cancel, MemorySegment accepted) throws Throwable {
         int flag = cancel ? 1 : 0;
         check((int)tryUpgrade.invokeExact(handle(), id, targetLevel, flag, RwCombat.sized(accepted, JAVA_INT, true)));
+    }
+    /** 为随包三级矿机排入或取消超频、强化、退回普通形态的命令。 */
+    public void tryConvertExtractor(int id, int targetKind, boolean cancel, MemorySegment accepted) throws Throwable {
+        int flag = cancel ? 1 : 0;
+        check((int)tryConvertExtractor.invokeExact(handle(), id, targetKind, flag, RwCombat.sized(accepted, JAVA_INT, true)));
+    }
+    /** 读取指定换型订单的目标类型，其他工厂订单返回 0。 */
+    public void getQueuedExtractorKind(int id, int index, MemorySegment kind) throws Throwable {
+        check((int)getQueuedExtractorKind.invokeExact(handle(), id, index, RwCombat.sized(kind, JAVA_INT, true)));
     }
     /** 读取指定建筑的 {@link #UPGRADE_STATE}。 */
     public void getUpgrade(int id, MemorySegment state) throws Throwable {

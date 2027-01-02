@@ -67,6 +67,7 @@ class TeamBuildState(C.Structure):
 
 INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
 INCOME_EXTRACTOR_115, INCOME_FABRICATOR_115 = 4, 5
+INCOME_EXTRACTOR_OVERCLOCKED, INCOME_EXTRACTOR_REINFORCED = 6, 7
 
 
 class UnitState(C.Structure):
@@ -114,6 +115,8 @@ def load(path):
         "get_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
         "try_upgrade": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "get_upgrade": [C.c_void_p, C.c_uint32, C.POINTER(UpgradeState)],
+        "try_convert_extractor": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "get_queued_extractor_kind": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "set_team_unit_limit": [C.c_void_p, C.c_int32, C.c_uint32],
         "get_team_population": [C.c_void_p, C.c_int32, C.POINTER(TeamPopulation)],
         "try_produce_builder": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],

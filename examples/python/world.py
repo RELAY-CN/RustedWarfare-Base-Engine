@@ -9,7 +9,7 @@ from rw_combat import HealthState, TurretMotion, TurretState
 from rw_lifecycle import load as load_lifecycle
 from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
                       UpgradeState, FactoryState, TeamPopulation, BuilderState, TeamBuildState,
-                      INCOME_EXTRACTOR, INCOME_EXTRACTOR_115, INCOME_COMMAND_CENTER)
+                      INCOME_EXTRACTOR, INCOME_EXTRACTOR_115, INCOME_EXTRACTOR_OVERCLOCKED, INCOME_COMMAND_CENTER)
 from rw_terrain import (PATH_LOCKSTEP, TILE_PRESENT, TILE_RESOURCE, MapTile, MoveOrder, MoveStatus,
                         RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load)
 
@@ -171,10 +171,23 @@ try:
     checked(combat.rw_world_get_health(world, 3, C.byref(health)))
     if (accepted.value, income.level, health.max_health) != (1, 2, 1000):
         raise RuntimeError("Extractor upgrade mismatch")
+    checked(lib.rw_world_add_credits(world, 0, 12000))
+    checked(lib.rw_world_try_upgrade(world, 3, 3, 0, C.byref(accepted)))
+    checked(lib.rw_world_step(world, 3334))
+    checked(lib.rw_world_try_convert_extractor(world, 3, INCOME_EXTRACTOR_OVERCLOCKED, 0, C.byref(accepted)))
+    checked(lib.rw_world_get_queued_extractor_kind(world, 3, 0, C.byref(kind)))
+    checked(lib.rw_world_step(world, 5000))
+    checked(lib.rw_world_get_income(world, 3, C.byref(income)))
+    if (accepted.value, kind.value, income.kind) != (1, INCOME_EXTRACTOR_OVERCLOCKED, INCOME_EXTRACTOR_OVERCLOCKED):
+        raise RuntimeError("Extractor conversion mismatch")
     checked(lib.rw_world_command_reclaim(world, 2, 3, 0))
     checked(lib.rw_world_get_queued_reclaim_target(world, 2, 0, C.byref(target)))
-    for _ in range(1100):
+    # 超频矿机有 1100 生命，预热后每帧回收 1.02，最后一帧才释放名额。
+    for _ in range(1109):
         checked(lib.rw_world_step(world, 1))
+    if lib.rw_world_count(world) != 3:
+        raise RuntimeError("Extractor reclaimed too early")
+    checked(lib.rw_world_step(world, 1))
     if (target.value, lib.rw_world_count(world)) != (3, 2):
         raise RuntimeError("Extractor reclaim mismatch")
 finally:

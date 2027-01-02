@@ -44,6 +44,8 @@ pub const INCOME_FABRICATOR: u32 = 2;
 pub const INCOME_COMMAND_CENTER: u32 = 3;
 pub const INCOME_EXTRACTOR_115: u32 = 4;
 pub const INCOME_FABRICATOR_115: u32 = 5;
+pub const INCOME_EXTRACTOR_OVERCLOCKED: u32 = 6;
+pub const INCOME_EXTRACTOR_REINFORCED: u32 = 7;
 
 /// 资源建筑种类、等级和当前周期累计时间。
 #[repr(C)]
@@ -192,6 +194,8 @@ unsafe extern "C" {
     pub fn rw_world_get_income(world: *const c_void, id: u32, income: *mut IncomeState) -> i32;
     pub fn rw_world_try_upgrade(world: *mut c_void, id: u32, target_level: u32, cancel: u32, accepted: *mut u32) -> i32;
     pub fn rw_world_get_upgrade(world: *const c_void, id: u32, state: *mut UpgradeState) -> i32;
+    pub fn rw_world_try_convert_extractor(world: *mut c_void, id: u32, target_kind: u32, cancel: u32, accepted: *mut u32) -> i32;
+    pub fn rw_world_get_queued_extractor_kind(world: *const c_void, id: u32, index: u32, kind: *mut u32) -> i32;
     pub fn rw_world_set_team_unit_limit(world: *mut c_void, team: i32, limit: u32) -> i32;
     pub fn rw_world_get_team_population(world: *const c_void, team: i32, state: *mut TeamPopulation) -> i32;
     pub fn rw_world_try_produce_builder(world: *mut c_void, id: u32, cancel: u32, accepted: *mut u32) -> i32;

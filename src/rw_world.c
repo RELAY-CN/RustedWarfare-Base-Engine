@@ -30,6 +30,8 @@ typedef struct rw_world_entry {
     rw_health_state health;
     rw_income_state income;
     rw_factory_state factory;
+    /* 三级矿机的两个不同动作能同时排队，每种至多一次。进度和长度仍由工厂维护。 */
+    uint32_t extractor_targets[2];
     uint32_t producer_id;
     rw_builder_state builder;
     uint32_t build_cost;
@@ -706,7 +708,9 @@ static const rw_building_type building_types[]={
     [RW_INCOME_FABRICATOR]={{.0006f,.0003f,.00015f},10,{2,7,14},1500,800,3000,25,{-1,-1,1,1},0},
     [RW_INCOME_COMMAND_CENTER]={.build_rate={.0005f},.period=10,.income={18},.cost=3000},
     [RW_INCOME_EXTRACTOR_115]={{.001f,.0005f,.00025f},40,{8,12,20},700,800,9000,18,{0,0,0,0},1},
-    [RW_INCOME_FABRICATOR_115]={{.0005f,.0002f,.00015f},40,{2,7,14},2200,500,9000,20,{-1,-1,1,1},0}
+    [RW_INCOME_FABRICATOR_115]={{.0005f,.0002f,.00015f},40,{2,7,14},2200,500,9000,20,{-1,-1,1,1},0},
+    [RW_INCOME_EXTRACTOR_OVERCLOCKED]={{0,0,.00025f},40,{0,0,30},14100,1100,9000,18,{0,0,0,0},1},
+    [RW_INCOME_EXTRACTOR_REINFORCED]={{0,0,.00025f},40,{0,0,20},10100,4700,9000,18,{0,0,0,0},1}
 };
 
 int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *income) {
@@ -800,19 +804,40 @@ static const struct { double cost; float rate, health; } factory_orders[][2]={
     [RW_INCOME_FABRICATOR_115]={{4400,2.5406503e-4f,1000},{7500,1.7863522e-4f,2200}}
 };
 
-static int32_t refund_orders(rw_world *w, rw_world_bank *bank, rw_world_entry *entry, uint32_t count) {
+/* 强化矿机标价 10100，动作只收 3000。退回普通形态是独立的免费动作，完成时给付资金。 */
+static const struct { double cost, refund; float rate, return_rate; } extractor_actions[]={
+    [RW_INCOME_EXTRACTOR_OVERCLOCKED]={8000,4000,.0002f,3.3333333e-4f},
+    [RW_INCOME_EXTRACTOR_REINFORCED]={3000,2000,.0007f,.003f}
+};
+
+static int extractor_variant(uint32_t kind) {
+    return kind==RW_INCOME_EXTRACTOR_OVERCLOCKED || kind==RW_INCOME_EXTRACTOR_REINFORCED;
+}
+
+static int32_t refund_orders(rw_world *w, rw_world_bank *bank, rw_world_entry *entry, uint32_t index, uint32_t count) {
     int32_t slot=account_slot(w,entry->unit.team);
     if (slot<0) return slot;
     if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
     /* 原版退费直接加回造价，绕过收入倍率和余额上限，工厂进度保留至下个有效帧。 */
-    double cost=factory_orders[entry->income.kind][entry->income.level-1].cost;
-    for (uint32_t i=0; i<count; ++i) bank->accounts[slot].credits+=cost;
+    if (entry->extractor_targets[0]) {
+        for (uint32_t i=index; i<index+count; ++i)
+            bank->accounts[slot].credits+=extractor_actions[entry->extractor_targets[i]].cost;
+        if (!index) {
+            entry->extractor_targets[0]=count<entry->factory.count ? entry->extractor_targets[1] : 0;
+            entry->factory.item_progress=-1;
+        }
+        entry->extractor_targets[1]=0;
+    } else {
+        double cost=factory_orders[entry->income.kind][entry->income.level-1].cost;
+        for (uint32_t i=0; i<count; ++i) bank->accounts[slot].credits+=cost;
+    }
     entry->factory.count-=count;
     if (!entry->factory.count) entry->factory.item_progress=0;
     return RW_OK;
 }
 
-static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, uint32_t cancel, uint32_t *accepted) {
+static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, uint32_t target_kind,
+                             uint32_t cancel, uint32_t *accepted) {
     if (!w || w->callback_depth || !accepted || cancel>1) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
@@ -821,14 +846,25 @@ static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, ui
     rw_income_state *income=&entry->income;
     rw_factory_state *queue=&entry->factory;
     int builder=income->kind==RW_INCOME_COMMAND_CENTER;
-    if (income->kind==RW_INCOME_NONE || income->kind>=sizeof(factory_orders)/sizeof(*factory_orders) ||
-        (cancel && !queue->count) ||
-        (builder ? target_level!=0 : target_level!=income->level+1 || (!cancel && queue->count))) {
+    uint32_t index=0;
+    if (target_kind) {
+        int available=target_kind==RW_INCOME_EXTRACTOR_115 ? extractor_variant(income->kind) :
+            income->kind==RW_INCOME_EXTRACTOR_115 && income->level==3;
+        /* 仅这两种换型可同时存在。其他工厂可能积累更多相同订单，不能按其数量遍历换型槽。 */
+        if (entry->extractor_targets[0]!=target_kind) index=1;
+        int queued=entry->extractor_targets[index]==target_kind;
+        if (!available || queued!=(cancel!=0)) {
+            *accepted=0;
+            return RW_OK;
+        }
+    } else if (income->kind==RW_INCOME_NONE || income->kind>=sizeof(factory_orders)/sizeof(*factory_orders) ||
+               (cancel && !queue->count) ||
+               (builder ? target_level!=0 : target_level!=income->level+1 || (!cancel && queue->count))) {
         *accepted=0;
         return RW_OK;
     }
     if (cancel) {
-        int32_t result=refund_orders(w,&w->current,entry,1);
+        int32_t result=refund_orders(w,&w->current,entry,index,1);
         if (result!=RW_OK) return result;
         *accepted=1;
     } else {
@@ -841,9 +877,10 @@ static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, ui
                 return RW_OK;
             }
         }
-        double cost=factory_orders[income->kind][income->level-1].cost;
+        double cost=target_kind ? extractor_actions[target_kind].cost : factory_orders[income->kind][income->level-1].cost;
         int32_t result=rw_world_try_spend_credits(w,entry->unit.team,cost,accepted);
         if (result!=RW_OK || !*accepted) return result;
+        if (target_kind) entry->extractor_targets[queue->count]=target_kind;
         if (!queue->count) queue->item_progress=-1;
         ++queue->count;
     }
@@ -854,11 +891,27 @@ static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, ui
 int32_t rw_world_try_upgrade(rw_world *w, uint32_t id, uint32_t target_level,
                              uint32_t cancel, uint32_t *accepted) {
     if (target_level<2 || target_level>3) return RW_INVALID;
-    return factory_order(w,id,target_level,cancel,accepted);
+    return factory_order(w,id,target_level,0,cancel,accepted);
 }
 
 int32_t rw_world_try_produce_builder(rw_world *w, uint32_t id, uint32_t cancel, uint32_t *accepted) {
-    return factory_order(w,id,0,cancel,accepted);
+    return factory_order(w,id,0,0,cancel,accepted);
+}
+
+int32_t rw_world_try_convert_extractor(rw_world *w, uint32_t id, uint32_t target_kind,
+                                       uint32_t cancel, uint32_t *accepted) {
+    if (target_kind!=RW_INCOME_EXTRACTOR_115 && !extractor_variant(target_kind)) return RW_INVALID;
+    return factory_order(w,id,0,target_kind,cancel,accepted);
+}
+
+int32_t rw_world_get_queued_extractor_kind(const rw_world *w, uint32_t id, uint32_t index, uint32_t *kind) {
+    if (!w || !kind) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    const rw_world_entry *entry=&w->current.entries[slot];
+    if (index>=entry->factory.count) return RW_NOT_FOUND;
+    *kind=entry->extractor_targets[0] ? entry->extractor_targets[index] : 0;
+    return RW_OK;
 }
 
 int32_t rw_world_set_rally(rw_world *w, uint32_t id, const rw_vec2 *point) {
@@ -936,13 +989,58 @@ int32_t rw_world_get_upgrade(const rw_world *w, uint32_t id, rw_upgrade_state *s
     if (slot<0) return RW_NOT_FOUND;
     const rw_world_entry *entry=&w->current.entries[slot];
     const rw_factory_state *queue=&entry->factory;
-    if (entry->income.kind==RW_INCOME_COMMAND_CENTER) *state=(rw_upgrade_state){0};
+    if (entry->income.kind==RW_INCOME_COMMAND_CENTER || entry->income.level==3) *state=(rw_upgrade_state){0};
     else *state=(rw_upgrade_state){queue->count ? entry->income.level+1 : 0,queue->progress,queue->item_progress};
     return RW_OK;
 }
 
 static int bundled_building(uint32_t kind) {
     return kind==RW_INCOME_EXTRACTOR_115 || kind==RW_INCOME_FABRICATOR_115;
+}
+
+static void convert_building(rw_world_entry *entry, float health, float shield) {
+    /* 随包换型按原比例重算生命、护盾，保留收入计时，清除旧造价的分批费用覆盖。 */
+    rw_health_state *hp=&entry->health;
+    hp->health=hp->max_health==0 ? health : hp->health/hp->max_health*health;
+    hp->max_health=health;
+    hp->shield=hp->max_shield==0 ? shield : hp->shield/hp->max_shield*shield;
+    hp->max_shield=shield;
+    entry->build_cost=0;
+}
+
+static int32_t finish_extractor_conversion(rw_world *w, rw_world_entry *entry, uint32_t target) {
+    /* 转型后旧形态的队尾动作全部失效，原版按实际支付的金额退还。 */
+    if (entry->factory.count==2) {
+        int32_t result=refund_orders(w,&w->pending,entry,1,1);
+        if (result!=RW_OK) return result;
+    }
+    if (target==RW_INCOME_EXTRACTOR_115) {
+        int32_t account=account_slot(w,entry->unit.team);
+        if (account<0) return account;
+        w->pending.accounts[account].credits+=extractor_actions[entry->income.kind].refund;
+        convert_building(entry,factory_orders[target][1].health,0);
+    } else {
+        convert_building(entry,building_types[target].health,target==RW_INCOME_EXTRACTOR_REINFORCED ? 800.0f : 0.0f);
+    }
+    entry->income.kind=target;
+    entry->extractor_targets[0]=0;
+    entry->factory=(rw_factory_state){0};
+    return rw_valid_health(&entry->health) ? RW_OK : RW_INVALID;
+}
+
+static void regenerate_reinforced_extractor(rw_health_state *hp, float delta) {
+    /* 强化矿机在处理当帧订单前恢复，换型生效帧从新类型取得初始护盾。 */
+    if (hp->health<hp->max_health) {
+        hp->health+=.1f*delta;
+        if (hp->health>hp->max_health) hp->health=hp->max_health;
+    }
+    if (hp->max_shield==0) return;
+    hp->shield=rw_clamp(hp->shield+.15f*delta,0,hp->max_shield);
+    if (hp->shield_hit!=0) {
+        hp->shield_hit-=hp->shield_hit*.02f*delta;
+        hp->shield_hit=rw_approach_zero(hp->shield_hit,4.0f*delta);
+        if (hp->shield_hit>50) hp->shield_hit=50;
+    }
 }
 
 static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
@@ -955,20 +1053,22 @@ static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
     }
     uint32_t tier=income->level-1;
     if (order->item_progress<0) order->progress=0;
-    order->progress+=factory_orders[income->kind][tier].rate*delta;
+    uint32_t target=entry->extractor_targets[0];
+    float rate;
+    if (target==RW_INCOME_EXTRACTOR_115) rate=extractor_actions[income->kind].return_rate;
+    else if (target) rate=extractor_actions[target].rate;
+    else rate=factory_orders[income->kind][tier].rate;
+    order->progress+=rate*delta;
     order->item_progress=order->progress;
     if (order->progress<1) return RW_OK;
+    if (target) return finish_extractor_conversion(w,entry,target);
     --order->count;
     order->progress=0;
     order->item_progress=order->count ? -1.0f : 0.0f;
     if (income->kind==RW_INCOME_COMMAND_CENTER) return spawn_builder(w,entry);
     float health=factory_orders[income->kind][tier].health;
     if (bundled_building(income->kind)) {
-        /* 换型保留受损比例和收入计时。不同造价的目标类型会清空旧的分批费用覆盖。 */
-        float maximum=entry->health.max_health;
-        entry->health.health=maximum==0 ? health : entry->health.health/maximum*health;
-        entry->health.max_health=health;
-        entry->build_cost=0;
+        convert_building(entry,health,0);
     } else {
         entry->health.health+=health;
         entry->health.max_health+=health;
@@ -2624,7 +2724,7 @@ int32_t rw_world_command_reclaim(rw_world *w, uint32_t id, uint32_t target_id, u
 
 int32_t rw_world_command_build(rw_world *w, uint32_t id, uint32_t kind, const rw_vec2 *point, uint32_t append) {
     if (!w || w->callback_depth || !point || append>1 ||
-        !kind || kind==RW_INCOME_COMMAND_CENTER || kind>=sizeof(building_types)/sizeof(*building_types) ||
+        kind>=sizeof(building_types)/sizeof(*building_types) || kind==RW_INCOME_COMMAND_CENTER || !building_types[kind].build_rate[0] ||
         !rw_finite_game_value(point->x) || !rw_finite_game_value(point->y)) return RW_INVALID;
     return queue_order(w,id,(rw_order){.move.target=*point,.build_kind=kind},append);
 }
@@ -3148,7 +3248,7 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
         int32_t result = detach_pending(w,slot);
         if (result != RW_OK) return result;
         if (e->factory.count) {
-            result=refund_orders(w,&w->pending,e,e->factory.count);
+            result=refund_orders(w,&w->pending,e,0,e->factory.count);
             if (result!=RW_OK) return result;
         }
         if (slot != root || operation == KILL_OBJECT || operation == FORCE_REMOVE_OBJECT) {
@@ -4302,6 +4402,7 @@ static int32_t place_building(rw_world *w, rw_world_entry *worker, uint64_t *las
 static double reclaim_price(const rw_income_state *income) {
     uint32_t kind=income->kind;
     double price=building_types[kind].cost;
+    if (extractor_variant(kind)) return price;
     if (income->level>=2) price+=factory_orders[kind][0].cost;
     /* 原生 ar.b(3) 实际再次累加二级费用。随包类型按当前 INI 总价返还。 */
     if (income->level==3) {
@@ -4906,6 +5007,10 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
         if (entry->income.kind) {
+            if (entry->income.kind==RW_INCOME_EXTRACTOR_REINFORCED) {
+                regenerate_reinforced_extractor(&entry->health,delta);
+                if (!rw_valid_health(&entry->health)) return RW_INVALID;
+            }
             result=step_factory(world,entry,delta);
             if (result!=RW_OK) return result;
             result=step_income(world,&world->pending.entries[slot],delta);
@@ -5173,6 +5278,9 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash,entry->factory.has_rally);
     state_hash_float(hash,entry->factory.rally.x);
     state_hash_float(hash,entry->factory.rally.y);
+    if (entry->income.level==3 && (entry->income.kind==RW_INCOME_EXTRACTOR_115 || extractor_variant(entry->income.kind))) {
+        for (uint32_t i=0; i<entry->factory.count; ++i) state_hash_u32(hash,entry->extractor_targets[i]);
+    }
     state_hash_u32(hash,entry->producer_id);
     state_hash_u32(hash,entry->build_cost);
     if (entry->unit.flags&RW_UNIT_BUILDER) {

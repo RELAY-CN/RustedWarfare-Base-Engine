@@ -25,6 +25,7 @@
 - `rw_world_set_ammo` 可按目标类别切换弹种，支持从车体中心发射、变速、爬升、俯冲和原目标死亡后的重选。`rw_world_projectile_flight_at` 读取在途弹体的飞行状态。
 - `rw_world_set_team_economy` 装入队伍资金，`rw_world_set_income` 为矿机、资源制造仪和指挥中心配置周期收入。支持 AI 难度、对局倍率、双精度余额、直接调整和余额不足时拒绝支付。`rw_world_try_upgrade` 可购买或取消矿机、资源制造仪的二三级升级。原生类型按固定值增加生命，1.15 随包类型保留当前生命比例。完工帧按新等级结算收入。
 - `rw_world_try_produce_builder` 让指挥中心生产建造者。队伍名额包含排队中的单位，取消队尾订单退还造价。出厂时读取当前集结点，建造者在同一帧开始驶离，按所在地形更新速度和转向。
+- `rw_world_try_convert_extractor` 让 1.15 随包三级矿机超频、强化或退回普通形态。两种分支可同时排队，完成一种时取消并退还另一种的费用。强化形态会恢复生命与护盾。
 - `rw_world_command_repair` 让建造者靠近、转向并修复已有建筑。矿机、资源制造仪和指挥中心未完工时先推进施工，可按进度分批支付，欠费时同队共用短缺状态。修复与移动共用订单队列。
 - `rw_world_command_build` 让建造者在物件层资源点建矿机，或在可用的 3×3 区域建资源制造仪。1.15 默认动作表使用 `RW_INCOME_EXTRACTOR_115` 和 `RW_INCOME_FABRICATOR_115`。开工后队首自动转为施工命令。
 - `rw_world_command_reclaim` 让建造者回收同队矿机、资源制造仪或指挥中心。拆除时按施工进度或剩余生命推进，完成后退还费用并释放占地。
@@ -33,7 +34,7 @@
 
 建筑变更通知、局部净空和帧末延期刷新已接入世界。路径请求可在提交时刷新代价并同步求解，按原版锁步或回放时限交付。`rw_world_state_hash` 对当前已提交的世界状态计算版本化 64 位哈希，包括保留对象、目标阶段计时、炮塔状态、空间桶、地图、订单、事件和路径任务；动态回调的逻辑和外部状态仍需宿主另行校验。
 
-`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。**世界哈希版本为 16**，区分同一目标上的回收和修复命令。旧 v1/v2 记录及使用哈希版本 1 到 15 的 v3 记录需用原命令流重新录制。
+`tools/replay_world.py` 将 ABI、动态库 SHA-256、命令/快照/来源摘要、状态字数量及每条命令和内部帧的世界哈希记录为 v3 JSON。重放会拒绝库或记录摘要不一致，再定位首批状态差异。摘要用于检测意外改动，不认证来源。**世界哈希版本为 17**，记录三级矿机换型订单的目标和先后顺序。旧 v1/v2 记录及使用哈希版本 1 到 16 的 v3 记录需用原命令流重新录制。
 
 默认录制 `compare_world.py` 的移动、碰撞、地图、寻路和编队命令。录制 `compare_lifecycle.py` 生成的 `input.txt` 时加 `--lifecycle`，覆盖挂载、建造进度、受击、事件、装载资格与占格、装入移出、清舱和死亡等操作。两种命令各自录制，重放自动识别。完整存档和联网锁步仍待接入。
 
@@ -93,7 +94,7 @@ java --enable-native-access=ALL-UNNAMED -cp build/examples Collision build/rw_en
 
 Rust 示例由 `tools/run_examples.py` 调用 `rustc --edition=2024` 编译，使用 [Rust ABI 声明](bindings/rust/rw_engine.rs)。Python 用标准库 `ctypes`，Java 用标准 FFM，不需要 JNI/JNA 或第三方运行时包。
 
-同一脚本也运行三个 `world` 示例，创建 C 世界、加入两个移动单位和一座二级矿机、读写炮塔状态后推进 120 步，核对收入与支付，并读取位置、推开量、候选数、计时状态和世界哈希。三种语言均输出 `hash 16 8b2872aa8340ee3c`。随后在独立世界中验证指挥中心的队列、名额、出厂集结命令，以及建造者修复建筑、在资源点开工、升级矿机和回收。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
+同一脚本也运行三个 `world` 示例，创建 C 世界、加入两个移动单位和一座二级矿机、读写炮塔状态后推进 120 步，核对收入与支付，并读取位置、推开量、候选数、计时状态和世界哈希。三种语言均输出 `hash 17 ece89f13546f641d`。随后在独立世界中验证指挥中心的队列、名额、出厂集结命令，以及建造者修复建筑、在资源点开工、矿机升至三级、超频和回收。参见 [Python](examples/python/world.py)、[Java](examples/java/World.java)、[Rust](examples/rust/world.rs) 和 [世界接口](docs/world.md)。
 
 三个世界示例都支持 `--route`。碰撞模拟后，在同一世界添加一个阻挡格，给第一个单位提交锁步路径，并读取单位接收到的四个绕行航点。随后开启 C 航点驾驶，再推进 120 帧，输出实际坐标和剩余航点数。最后通过 `rw_world_queue_move` 连续提交两个目的地，由世界自动寻路并切换命令，输出实际坐标和剩余订单数。单独运行 Python 示例可用 `python examples/python/world.py build/rw_engine.dll --route`。
 
