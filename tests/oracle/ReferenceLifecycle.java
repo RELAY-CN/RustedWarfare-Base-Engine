@@ -32,6 +32,7 @@ public final class ReferenceLifecycle {
     boolean includeProduction;
     boolean includeRepairs;
     boolean includePlacement;
+    boolean includeReclaim;
     final List<Object> buildTypes = new ArrayList<>();
     final String[] combatFields, projectileFields;
     boolean includeTransport;
@@ -115,6 +116,7 @@ public final class ReferenceLifecycle {
         includeProduction=false;
         includeRepairs=false;
         includePlacement=false;
+        includeReclaim=false;
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -410,7 +412,10 @@ public final class ReferenceLifecycle {
             }
             for (int i = 0; i < count; i++) {
                 Object order = Array.get(orders, i);
-                ReferenceUnits.bits(out, world.id(ReferenceUnits.get(order, "h")));
+                int targetId = world.id(ReferenceUnits.get(order, "h"));
+                boolean reclaim = includeReclaim && ((Enum<?>)ReferenceUnits.get(order, "a")).name().equals("reclaim");
+                ReferenceUnits.bits(out, reclaim ? 0 : targetId);
+                if (includeReclaim) ReferenceUnits.bits(out, reclaim ? targetId : 0);
                 if (includePlacement) {
                     ReferenceUnits.bits(out, buildTypes.indexOf(ReferenceUnits.get(order, "b")) + 1);
                 }
@@ -464,7 +469,7 @@ public final class ReferenceLifecycle {
             ReferenceUnits.bits(out, rally == null ? 0f : ReferenceUnits.get(rally, ref.apk ? "y" : "b"));
             Object producer = baseValue(unit, ref.apk ? "bw" : "bu");
             ReferenceUnits.bits(out, world.id(producer));
-            if (producer == null) {
+            if (producer == null || !world.units.contains(unit)) {
                 continue;
             }
             for (int field : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 20}) {
@@ -1296,11 +1301,15 @@ public final class ReferenceLifecycle {
                         submitOrder(center, actions.get(1), in.nextInt() != 0);
                     }
                     case "buildCost" -> buildCost(world.reference(in.nextInt()), in.nextInt());
-                    case "repair" -> {
+                    case "repair", "reclaim" -> {
                         Object builder = world.reference(in.nextInt());
                         Object target = world.reference(in.nextInt());
                         Object order = builderOrder(builder, in.nextInt() != 0);
-                        order.getClass().getMethod("b", ref.unitBase).invoke(order, target);
+                        boolean reclaim = op.equals("reclaim");
+                        includeReclaim |= reclaim;
+                        if (reclaim) includeBuild = true;
+                        String method = reclaim ? (ref.apk ? "d" : "f") : "b";
+                        order.getClass().getMethod(method, ref.unitBase).invoke(order, target);
                     }
                     case "build" -> build(in);
                     case "clearOrders" -> ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(world.reference(in.nextInt()));

@@ -236,6 +236,12 @@ public final class World {
                 if (RwWorld.word(accepted, 0) != 1 || RwWorld.word(income, 1) != 2 || health.get(JAVA_FLOAT, 4) != 1000) {
                     throw new AssertionError("Extractor upgrade mismatch");
                 }
+                world.commandReclaim(2, 3, false);
+                world.getQueuedReclaimTarget(2, 0, target);
+                for (int i = 0; i < 1100; i++) world.step(1);
+                if (RwWorld.word(target, 0) != 3 || world.count() != 2) {
+                    throw new AssertionError("Extractor reclaim mismatch");
+                }
             }
         }
     }

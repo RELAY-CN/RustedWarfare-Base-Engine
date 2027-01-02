@@ -545,6 +545,57 @@ static void upgrade_115_contract(void) {
     rw_world_destroy(w);
 }
 
+static void reclaim_contract(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={2,12,12,20,20,100,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_unit_state builder=unit(1,100),mine=unit(2,160);
+    builder.flags|=RW_UNIT_BUILDER;
+    builder.motion.y=mine.motion.y=100;
+    mine.flags=RW_UNIT_ORDERABLE;
+    rw_health_state hp={.health=800,.max_health=800,.build_progress=.25f};
+    CHECK(RW_OK==rw_world_add(w,&builder));
+    CHECK(RW_OK==rw_world_add(w,&mine));
+    CHECK(RW_OK==rw_world_set_income(w,2,&(rw_income_state){RW_INCOME_EXTRACTOR_115,1,0}));
+    CHECK(RW_OK==rw_world_set_health(w,2,&hp));
+    CHECK(RW_OK==rw_world_enable_lifecycle(w,2,RW_DEATH_KEEP_WRECK,1));
+    CHECK(RW_INVALID==rw_world_command_reclaim(w,1,2,2));
+    CHECK(RW_INVALID==rw_world_command_reclaim(w,2,1,0));
+    CHECK(RW_NOT_FOUND==rw_world_command_reclaim(w,1,99,0));
+    CHECK(RW_OK==rw_world_command_repair(w,1,2,0));
+    uint64_t before=world_hash(w);
+    CHECK(RW_OK==rw_world_command_reclaim(w,1,2,0) && before!=world_hash(w));
+    CHECK(RW_OK==rw_world_command_repair(w,1,2,1));
+    uint32_t target=0;
+    CHECK(RW_OK==rw_world_get_queued_repair_target(w,1,0,&target) && target==0);
+    CHECK(RW_OK==rw_world_get_queued_reclaim_target(w,1,1,&target) && target==0);
+    CHECK(RW_OK==rw_world_get_queued_reclaim_target(w,1,0,&target) && target==2);
+    CHECK(RW_NOT_FOUND==rw_world_get_queued_reclaim_target(w,1,2,&target) && target==2);
+    CHECK(RW_OK==rw_world_step(w,1) && RW_OK==rw_world_step(w,30));
+    /* 未约定分批费用且进度不足一半的建筑，订单计时满 100 才开始回收。 */
+    CHECK(RW_OK==rw_world_step(w,68));
+    CHECK(RW_OK==rw_world_get_health(w,2,&hp) && hp.build_progress==.25f);
+    CHECK(RW_OK==rw_world_step(w,1));
+    float paid;
+    CHECK(RW_OK==rw_world_get_paid_build_progress(w,2,&paid) && paid==.25f-.001f*5.1f);
+    before=world_hash(w);
+    CHECK(RW_NOT_FOUND==rw_world_step(w,50) && before==world_hash(w));
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=.125,.ai_difficulty=3}));
+    CHECK(RW_OK==rw_world_step(w,50));
+    rw_team_economy account;
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==.125+700.0*(double).8f);
+    rw_object_state removed;
+    CHECK(RW_OK==rw_world_get_object(w,2,&removed) && removed.health.dead && removed.health.build_progress==0);
+    CHECK(!removed.lifecycle.present && !removed.lifecycle.listed && removed.lifecycle.removed);
+    CHECK(RW_OK==rw_world_get_queued_reclaim_target(w,1,0,&target) && target==2);
+    CHECK(RW_OK==rw_world_step(w,1));
+    CHECK(RW_OK==rw_world_get_queued_repair_target(w,1,0,&target) && target==2);
+    CHECK(RW_OK==rw_world_step(w,1));
+    CHECK(RW_NOT_FOUND==rw_world_get_queued_repair_target(w,1,0,&target));
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==.125+700.0*(double).8f);
+    rw_world_destroy(w);
+}
+
 static void state_hash_contract(void) {
     rw_world_config cfg={4,8,8,20,20,7,9};
     rw_world *a=NULL,*b=NULL;
@@ -552,7 +603,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4332 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0xd730d51c45bbfe0d) == empty_hash);
+    CHECK(UINT64_C(0x7f8181fcff38c41e) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -760,6 +811,7 @@ int main(void) {
     placement_contract();
     placement_115_contract();
     upgrade_115_contract();
+    reclaim_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;

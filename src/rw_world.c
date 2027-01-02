@@ -18,10 +18,10 @@ typedef struct rw_unit_route {
     uint32_t count, truncated;
 } rw_unit_route;
 
-/* 订单共用一条队列。修复命令的实际坐标每帧从目标读取。 */
+/* 订单共用一条队列。修复和回收的实际坐标每帧从同一个目标引用读取。 */
 typedef struct rw_order {
     rw_move_order move;
-    uint32_t repair_id, build_kind;
+    uint32_t target_id, build_kind, reclaim;
 } rw_order;
 
 typedef struct rw_world_entry {
@@ -397,7 +397,7 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         mark_unit_references(w, &e->unit, &length);
         mark_reference(w,e->producer_id,&length);
         for (uint32_t j=0; j<e->order_count; ++j)
-            mark_reference(w,e->orders[(e->order_head+j)%RW_MOVE_QUEUE_CAPACITY].repair_id,&length);
+            mark_reference(w,e->orders[(e->order_head+j)%RW_MOVE_QUEUE_CAPACITY].target_id,&length);
         if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
         mark_reference(w,e->targets.attack_target_id,&length);
         mark_reference(w,e->attachment.parent_id,&length);
@@ -700,11 +700,11 @@ typedef struct rw_building_type {
 } rw_building_type;
 
 /* 施工速率已乘目标科技等级系数。随包 fabricatorT3 的 techLevel 仍为 2。
- * 原生建筑每 10 帧结算四分之一，1.15 替换类型每 40 帧结算全额。零造价表示无建造者动作。 */
+ * 原生建筑每 10 帧结算四分之一，1.15 替换类型每 40 帧结算全额。 */
 static const rw_building_type building_types[]={
     [RW_INCOME_EXTRACTOR]={{.001f,.0005f,.00025f},10,{8,12,18},700,800,3000,18,{0,-1,0,0},1},
     [RW_INCOME_FABRICATOR]={{.0006f,.0003f,.00015f},10,{2,7,14},1500,800,3000,25,{-1,-1,1,1},0},
-    [RW_INCOME_COMMAND_CENTER]={.build_rate={.0005f},.period=10,.income={18}},
+    [RW_INCOME_COMMAND_CENTER]={.build_rate={.0005f},.period=10,.income={18},.cost=3000},
     [RW_INCOME_EXTRACTOR_115]={{.001f,.0005f,.00025f},40,{8,12,20},700,800,9000,18,{0,0,0,0},1},
     [RW_INCOME_FABRICATOR_115]={{.0005f,.0002f,.00015f},40,{2,7,14},2200,500,9000,20,{-1,-1,1,1},0}
 };
@@ -941,6 +941,10 @@ int32_t rw_world_get_upgrade(const rw_world *w, uint32_t id, rw_upgrade_state *s
     return RW_OK;
 }
 
+static int bundled_building(uint32_t kind) {
+    return kind==RW_INCOME_EXTRACTOR_115 || kind==RW_INCOME_FABRICATOR_115;
+}
+
 static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
     rw_income_state *income=&entry->income;
     rw_factory_state *order=&entry->factory;
@@ -959,7 +963,7 @@ static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
     order->item_progress=order->count ? -1.0f : 0.0f;
     if (income->kind==RW_INCOME_COMMAND_CENTER) return spawn_builder(w,entry);
     float health=factory_orders[income->kind][tier].health;
-    if (income->kind==RW_INCOME_EXTRACTOR_115 || income->kind==RW_INCOME_FABRICATOR_115) {
+    if (bundled_building(income->kind)) {
         /* 换型保留受损比例和收入计时。不同造价的目标类型会清空旧的分批费用覆盖。 */
         float maximum=entry->health.max_health;
         entry->health.health=maximum==0 ? health : entry->health.health/maximum*health;
@@ -2563,7 +2567,7 @@ static int32_t copy_orders(rw_world_entry *e) {
 }
 
 static int is_move_order(const rw_order *order) {
-    return !order->repair_id && !order->build_kind;
+    return !order->target_id && !order->build_kind;
 }
 
 static int32_t queue_order(rw_world *w, uint32_t id, rw_order order, uint32_t append) {
@@ -2598,27 +2602,35 @@ int32_t rw_world_queue_move(rw_world *w, uint32_t id, const rw_move_order *order
     return queue_order(w,id,(rw_order){.move=*order},1);
 }
 
-static rw_order repair_order(uint32_t target_id) {
+static rw_order target_order(uint32_t target_id, uint32_t reclaim) {
     /* 原版目标型订单的原始坐标由重置入口写为 (2,2)，目标引用决定实际位置。 */
-    return (rw_order){.move.target={2,2},.repair_id=target_id};
+    return (rw_order){.move.target={2,2},.target_id=target_id,.reclaim=reclaim};
 }
 
-int32_t rw_world_command_repair(rw_world *w, uint32_t id, uint32_t target_id, uint32_t append) {
+static int32_t queue_target_order(rw_world *w, uint32_t id, uint32_t target_id, uint32_t append, uint32_t reclaim) {
     if (!w || w->callback_depth || append>1 || !target_id) return RW_INVALID;
     int32_t target=find_slot(w,target_id);
     if (target<0 || !w->current.entries[target].listed) return RW_NOT_FOUND;
-    return queue_order(w,id,repair_order(target_id),append);
+    return queue_order(w,id,target_order(target_id,reclaim),append);
+}
+
+int32_t rw_world_command_repair(rw_world *w, uint32_t id, uint32_t target_id, uint32_t append) {
+    return queue_target_order(w,id,target_id,append,0);
+}
+
+int32_t rw_world_command_reclaim(rw_world *w, uint32_t id, uint32_t target_id, uint32_t append) {
+    return queue_target_order(w,id,target_id,append,1);
 }
 
 int32_t rw_world_command_build(rw_world *w, uint32_t id, uint32_t kind, const rw_vec2 *point, uint32_t append) {
     if (!w || w->callback_depth || !point || append>1 ||
-        kind>=sizeof(building_types)/sizeof(*building_types) || !building_types[kind].cost ||
+        !kind || kind==RW_INCOME_COMMAND_CENTER || kind>=sizeof(building_types)/sizeof(*building_types) ||
         !rw_finite_game_value(point->x) || !rw_finite_game_value(point->y)) return RW_INVALID;
     return queue_order(w,id,(rw_order){.move.target=*point,.build_kind=kind},append);
 }
 
-static uint32_t repair_target(const rw_world_entry *e) {
-    return e->order_count ? e->orders[e->order_head].repair_id : 0;
+static uint32_t work_target(const rw_world_entry *e) {
+    return e->order_count ? e->orders[e->order_head].target_id : 0;
 }
 
 static const rw_order *queued_order(const rw_world *w, uint32_t id, uint32_t index) {
@@ -2629,12 +2641,20 @@ static const rw_order *queued_order(const rw_world *w, uint32_t id, uint32_t ind
     return &e->orders[(e->order_head+index)%RW_MOVE_QUEUE_CAPACITY];
 }
 
-int32_t rw_world_get_queued_repair_target(const rw_world *w, uint32_t id, uint32_t index, uint32_t *target_id) {
+static int32_t queued_work_target(const rw_world *w, uint32_t id, uint32_t index, uint32_t *target_id, uint32_t reclaim) {
     if (!w || !target_id) return RW_INVALID;
     const rw_order *order=queued_order(w,id,index);
     if (!order) return RW_NOT_FOUND;
-    *target_id=order->repair_id;
+    *target_id=order->reclaim==reclaim ? order->target_id : 0;
     return RW_OK;
+}
+
+int32_t rw_world_get_queued_repair_target(const rw_world *w, uint32_t id, uint32_t index, uint32_t *target_id) {
+    return queued_work_target(w,id,index,target_id,0);
+}
+
+int32_t rw_world_get_queued_reclaim_target(const rw_world *w, uint32_t id, uint32_t index, uint32_t *target_id) {
+    return queued_work_target(w,id,index,target_id,1);
 }
 
 int32_t rw_world_get_queued_build_kind(const rw_world *w, uint32_t id, uint32_t index, uint32_t *kind) {
@@ -4043,8 +4063,8 @@ static int matching_orders(const rw_world_entry *a, const rw_world_entry *b, uin
     if (a->order_count <= index || b->order_count <= index) return 0;
     const rw_order *p=&a->orders[(a->order_head+index)%RW_MOVE_QUEUE_CAPACITY];
     const rw_order *q=&b->orders[(b->order_head+index)%RW_MOVE_QUEUE_CAPACITY];
-    return p->repair_id==q->repair_id && p->build_kind==q->build_kind && rw_abs(p->move.target.x-q->move.target.x)<=1 &&
-           rw_abs(p->move.target.y-q->move.target.y)<=1;
+    return p->target_id==q->target_id && p->reclaim==q->reclaim && p->build_kind==q->build_kind &&
+           rw_abs(p->move.target.x-q->move.target.x)<=1 && rw_abs(p->move.target.y-q->move.target.y)<=1;
 }
 
 static int has_followers(const rw_world *w, uint32_t id) {
@@ -4273,13 +4293,63 @@ static int32_t place_building(rw_world *w, rw_world_entry *worker, uint64_t *las
     /* 原位转换队首，保留已经等待的订单时间。写入前复制，避免污染已提交队列。 */
     int32_t status=copy_orders(worker);
     if (status!=RW_OK) return status;
-    worker->orders[worker->order_head]=repair_order(id);
+    worker->orders[worker->order_head]=target_order(id,0);
     worker->build_failure_ms=-9999;
     clear_waypoints(worker);
     return RW_OK;
 }
 
-static int32_t repair_in_range(rw_world *w, rw_world_entry *e, rw_world_entry *target, float delta) {
+static double reclaim_price(const rw_income_state *income) {
+    uint32_t kind=income->kind;
+    double price=building_types[kind].cost;
+    if (income->level>=2) price+=factory_orders[kind][0].cost;
+    /* 原生 ar.b(3) 实际再次累加二级费用。随包类型按当前 INI 总价返还。 */
+    if (income->level==3) {
+        uint32_t tier=bundled_building(kind) ? 1u : 0u;
+        price+=factory_orders[kind][tier].cost;
+    }
+    return price;
+}
+
+static int32_t reclaim_target(rw_world *w, rw_world_entry *worker, rw_world_entry *target, float delta,
+                              uint64_t *last_group) {
+    rw_health_state *hp=&target->health;
+    const int complete=hp->build_progress>=1;
+    worker->builder.waiting_for_credits=0;
+    /* 原版在订单开始的 100 步内保护低进度建筑，达到一半进度后按生命比例判断。 */
+    if (worker->order_elapsed<100) {
+        int protected_site=hp->build_progress<.5f ? !target->build_cost : hp->max_health!=0 && hp->health/hp->max_health<.5f;
+        if (protected_site) return RW_OK;
+    }
+    int32_t account=account_slot(w,worker->unit.team);
+    if (complete) {
+        float amount=.2f*5.1f*delta;
+        hp->health=amount>=hp->health ? -1.0f : hp->health-amount;
+        if (hp->health>0) return RW_OK;
+    } else {
+        float amount=.001f*5.1f*delta;
+        if (amount>hp->build_progress) amount=hp->build_progress;
+        hp->build_progress-=amount;
+        target->paid_build_progress=hp->build_progress;
+        if (target->build_cost) {
+            if (account<0) return account;
+            w->pending.accounts[account].credits+=target->build_cost*(double)amount;
+        }
+        if (hp->build_progress>0) return RW_OK;
+    }
+    if (account<0) return account;
+    /* 退款先把 0.8f 提升为 double，分两笔直接入账。强制移除另退未完成的工厂订单。 */
+    w->pending.accounts[account].credits+=reclaim_price(&target->income)*(double).8f;
+    if (complete && target->build_cost) w->pending.accounts[account].credits+=target->build_cost*(double).8f;
+    uint32_t slot=(uint32_t)(target-w->pending.entries);
+    int32_t status=lifecycle_pending(w,slot,last_group,FORCE_REMOVE_OBJECT);
+    if (status!=RW_OK) return status;
+    if (target->footprint.kind==RW_FOOTPRINT_BUILDING) return notify_frame_building_change(w,target);
+    return RW_OK;
+}
+
+static int32_t work_in_range(rw_world *w, rw_world_entry *e, rw_world_entry *target, float delta,
+                             uint64_t *last_group) {
     rw_builder_state *state=&e->builder;
     rw_health_state *health=&target->health;
     state->working=1;
@@ -4288,6 +4358,7 @@ static int32_t repair_in_range(rw_world *w, rw_world_entry *e, rw_world_entry *t
         return RW_OK;
     }
     state->warmup=30;
+    if (e->orders[e->order_head].reclaim) return reclaim_target(w,e,target,delta,last_group);
     if (health->build_progress<1) return build_target(w,e,target,delta);
     /* 建造者直接修复生命。恰好到达上限时，下一帧才在资格检查处结束。 */
     health->health+=.2f*delta;
@@ -4309,11 +4380,11 @@ static int32_t update_builder_order(rw_world *w, rw_world_entry *e, float delta,
                                     uint64_t *last_group) {
     const rw_order *order=&e->orders[e->order_head];
     uint32_t kind=order->build_kind;
-    float extra=e->builder.working && order->repair_id ? 5.0f : 0.0f;
+    float extra=e->builder.working && order->target_id ? 5.0f : 0.0f;
     e->builder.working=0;
     rw_world_entry *target=NULL;
-    if (order->repair_id) {
-        int32_t slot=find_slot(w,order->repair_id);
+    if (order->target_id) {
+        int32_t slot=find_slot(w,order->target_id);
         if (slot<0) return RW_NOT_FOUND;
         target=&w->pending.entries[slot];
         if (!target->listed || (target->unit.flags&(RW_UNIT_DEAD|RW_UNIT_TRANSPORTED))) {
@@ -4321,12 +4392,13 @@ static int32_t update_builder_order(rw_world *w, rw_world_entry *e, float delta,
             return RW_OK;
         }
         kind=target->income.kind;
-        if (target==e || !target->has_health || (!kind &&
-            (target->footprint.kind!=RW_FOOTPRINT_BUILDING || target->health.build_progress<1))) {
+        int eligible=order->reclaim ? kind && target->unit.team==e->unit.team :
+            kind || (target->footprint.kind==RW_FOOTPRINT_BUILDING && target->health.build_progress>=1);
+        if (target==e || !target->has_health || !eligible) {
             finish_order(e);
             return RW_OK;
         }
-        if (target->health.build_progress>=1 && target->health.health>=target->health.max_health) {
+        if (!order->reclaim && target->health.build_progress>=1 && target->health.health>=target->health.max_health) {
             complete_move(w,e);
             return RW_OK;
         }
@@ -4357,14 +4429,14 @@ static int32_t update_builder_order(rw_world *w, rw_world_entry *e, float delta,
     int32_t result=rw_motion_turn(motion,angle,delta,0,0,&error,&changed);
     if (result!=RW_OK) return result;
     /* 新建允许角差恰为 30 度，施工仅在严格小于 30 度时预热。 */
-    if (target) return rw_abs(error)<30 ? repair_in_range(w,e,target,delta) : RW_OK;
+    if (target) return rw_abs(error)<30 ? work_in_range(w,e,target,delta,last_group) : RW_OK;
     return rw_abs(error)<=30 ? place_building(w,e,last_group) : RW_OK;
 }
 
 static int32_t update_order(rw_world *w, rw_world_entry *e, float delta, rw_order_goal *goal, uint64_t *last_group) {
     e->replan_delay = rw_approach_zero(e->replan_delay,delta);
     if (e->unit.motion.throttle != 0.0f) e->unit.moving_time = rw_approach_zero(e->unit.moving_time,delta);
-    if (!repair_target(e)) e->builder.working=0;
+    if (!work_target(e)) e->builder.working=0;
     if (!e->order_count) return 0;
     e->order_elapsed += delta;
     const rw_order *order=&e->orders[e->order_head];
@@ -4488,7 +4560,7 @@ static int32_t drive_order(rw_world *w, rw_world_entry *e, float delta, int32_t 
     if (e->terrain.ignore_time != 0) return drive_route(w,e,tick,delta,0,destination,0);
     if (!e->incoming) {
         int truncated = e->route && !e->route_cleared && e->route->truncated;
-        float limit=order->repair_id ? (float)goal->radius : 150.0f;
+        float limit=order->target_id ? (float)goal->radius : 150.0f;
         int shifted = rw_abs(e->path_target.x-destination->x) > limit ||
                       rw_abs(e->path_target.y-destination->y) > limit;
         if (shifted && e->replan_delay > 30) e->replan_delay = 30;
@@ -4775,7 +4847,10 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         if (u->flags&RW_UNIT_BUILDER) {
             /* 目标阶段读取前一帧的持续工作位。首次进入姿态和离开姿态的帧都衰减预热。 */
             rw_builder_state *state=&entry->builder;
-            uint32_t sustaining=state->working && repair_target(entry);
+            /* 回收完成帧仍持有订单，已死亡的目标立即停止维持预热。 */
+            uint32_t target_id=work_target(entry);
+            int32_t slot_target=state->working && target_id ? find_slot(world,target_id) : -1;
+            uint32_t sustaining=slot_target>=0 && !world->pending.entries[slot_target].health.dead;
             if (!state->sustaining || !sustaining) state->warmup=rw_approach_zero(state->warmup,1.3f*delta);
             state->sustaining=sustaining;
         }
@@ -5228,8 +5303,9 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
         state_hash_float(hash, entry->orders[index].move.target.x);
         state_hash_float(hash, entry->orders[index].move.target.y);
         state_hash_u32(hash, entry->orders[index].move.path_flags);
-        state_hash_u32(hash, entry->orders[index].repair_id);
+        state_hash_u32(hash, entry->orders[index].target_id);
         state_hash_u32(hash, entry->orders[index].build_kind);
+        state_hash_u32(hash, entry->orders[index].reclaim);
         state_hash_u64(hash, entry->order_groups[index].serial);
         state_hash_u32(hash, entry->order_groups[index].loose);
     }

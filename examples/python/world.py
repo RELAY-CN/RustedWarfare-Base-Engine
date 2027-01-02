@@ -171,5 +171,11 @@ try:
     checked(combat.rw_world_get_health(world, 3, C.byref(health)))
     if (accepted.value, income.level, health.max_health) != (1, 2, 1000):
         raise RuntimeError("Extractor upgrade mismatch")
+    checked(lib.rw_world_command_reclaim(world, 2, 3, 0))
+    checked(lib.rw_world_get_queued_reclaim_target(world, 2, 0, C.byref(target)))
+    for _ in range(1100):
+        checked(lib.rw_world_step(world, 1))
+    if (target.value, lib.rw_world_count(world)) != (3, 2):
+        raise RuntimeError("Extractor reclaim mismatch")
 finally:
     lib.rw_world_destroy(world)

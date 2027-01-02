@@ -200,5 +200,11 @@ fn main() {
         assert_eq!(0, rw_world_get_income(world.0, 3, &mut extractor));
         assert_eq!(0, rw_combat::rw_world_get_health(world.0, 3, &mut target_health));
         assert_eq!((1, 2, 1000.), (accepted, extractor.level, target_health.max_health));
+        assert_eq!(0, rw_world_command_reclaim(world.0, 2, 3, 0));
+        assert_eq!(0, rw_world_get_queued_reclaim_target(world.0, 2, 0, &mut target));
+        for _ in 0..1100 {
+            assert_eq!(0, rw_world_step(world.0, 1.));
+        }
+        assert_eq!((3, 2), (target, rw_world_count(world.0)));
     }
 }

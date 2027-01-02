@@ -200,6 +200,8 @@ unsafe extern "C" {
     pub fn rw_world_get_producer_id(world: *const c_void, id: u32, producer_id: *mut u32) -> i32;
     pub fn rw_world_command_repair(world: *mut c_void, id: u32, target_id: u32, append: u32) -> i32;
     pub fn rw_world_get_queued_repair_target(world: *const c_void, id: u32, index: u32, target_id: *mut u32) -> i32;
+    pub fn rw_world_command_reclaim(world: *mut c_void, id: u32, target_id: u32, append: u32) -> i32;
+    pub fn rw_world_get_queued_reclaim_target(world: *const c_void, id: u32, index: u32, target_id: *mut u32) -> i32;
     pub fn rw_world_get_builder(world: *const c_void, id: u32, state: *mut BuilderState) -> i32;
     pub fn rw_world_set_build_cost(world: *mut c_void, id: u32, credits: u32) -> i32;
     pub fn rw_world_get_build_cost(world: *const c_void, id: u32, credits: *mut u32) -> i32;

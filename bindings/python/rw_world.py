@@ -122,6 +122,8 @@ def load(path):
         "get_producer_id": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
         "command_repair": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32],
         "get_queued_repair_target": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "command_reclaim": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32],
+        "get_queued_reclaim_target": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "get_builder": [C.c_void_p, C.c_uint32, C.POINTER(BuilderState)],
         "set_build_cost": [C.c_void_p, C.c_uint32, C.c_uint32],
         "get_build_cost": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],

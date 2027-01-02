@@ -571,6 +571,60 @@ def placement_step_cases(seed, scenes):
     return lines
 
 
+def reclaim_step_cases(seed, scenes):
+    """同队回收、错误归属、低生命保护、退款和同帧移除。"""
+    rng = random.Random(seed)
+    lines = []
+    for scene in range(scenes):
+        case = scene % 12
+        if case == 11:
+            # 验证新建单位被回收后仍可观察其死亡记录和生产者引用。
+            lines += placement_step_cases(seed + scene, 1)
+            lines += ["reclaim 2 3 0", "dump"]
+        else:
+            kind = (INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER)[case % 3]
+            level = 1 if kind == INCOME_COMMAND_CENTER else 1 + scene // 12 % 3
+            progress = (.25, .8, 1, .5, 1, .125, 1, 1, 1, .225, 1)[case]
+            team = int(case == 8)
+            y = 210 if case == 6 else 150
+            lines.append("new " + hexwords(words(WorldConfig(6, 12, 12, 20, 20, 100, scene))))
+            lines.append("tiles 144" + (" 3 0 0 0 0 0" if case == 6 else " 1 0 0 0 0 0") * 144)
+            for identity in (1, 2):
+                unit = UnitState(id=identity, team=team if identity == 2 else 0, radius=30, mass=3000,
+                                 flags=UnitFlags.ORDERABLE | UnitFlags.ACTIVE, motion=Motion(x=110, y=90, y_scale=1))
+                income = IncomeState(INCOME_COMMAND_CENTER, 1, rng.uniform(-1, 9))
+                health = HealthState(4000, 4000, build_progress=1, last_damage_ms=-9999)
+                area = "-1 -1 1 1 -1 -1 1 2"
+                if identity == 2:
+                    unit.motion.x += rng.uniform(-9, 9)
+                    unit.motion.y = y
+                    income = IncomeState(kind, level, rng.uniform(-1, 9))
+                    health = HealthState(320 if case in (3, 4) else 800, 800, build_progress=progress, last_damage_ms=-9999)
+                    if kind == INCOME_EXTRACTOR:
+                        area = "0 -1 0 0 0 -1 0 0"
+                    elif kind == INCOME_FABRICATOR:
+                        area = "-1 -1 1 1 -1 -1 1 1"
+                lines.append("placedProducer " + hexwords(words(unit) + words(health) + words(income)))
+                lines.append(f"footprint {identity} 41200000 41200000 {area}")
+            lines.append("buildings 0")
+            for owner in range(team + 1):
+                lines.append(f"teamEconomy {owner} " + hexwords(words(TeamEconomy(20000.125, ai_difficulty=scene % 4))))
+            lines.append("incomeMultiplier 3fa00000")
+            lines += [f"unitLimit {owner} 5" for owner in range(team + 1)]
+            lines += [f"paidBuild 2 {bits(progress):08x}", "produceBuilder 1 0",
+                      f"step {bits(499):08x}", f"step {bits(1):08x}"]
+            if case in (5, 9, 10):
+                lines.append("buildCost 2 1200")
+            if case == 7 and level < 3:
+                lines.append(f"upgrade 2 {level + 1} 0")
+            lines += ["reclaim 3 2 0", "dump"]
+            if case == 1:
+                lines += ["repair 3 2 1", "dump"]
+        for delta in (1, 30, 1, 5, 62, 1, .5, 1, 25, 30, 100, 300, 500, 1, 1):
+            lines += [f"step {bits(delta):08x}", "dump"]
+    return lines
+
+
 def building_cases(seed, scenes, targets=False):
     rng = random.Random(seed)
     lines = []
@@ -1061,7 +1115,8 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
              include_events=False, include_transforms=False, include_target_timers=False,
              include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False,
              include_unload=False, include_turrets=False, include_weapons=False, include_flight=False, accounts=(),
-             include_upgrades=False, include_production=False, include_repairs=False, include_placement=False):
+             include_upgrades=False, include_production=False, include_repairs=False, include_placement=False,
+             include_reclaim=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -1266,9 +1321,12 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if not producer.value:
                 continue
             state, ground = ObjectState(), TerrainState()
-            if (lib.rw_world_get_object(world, identity, C.byref(state)) or
-                    terrain.rw_world_get_terrain_state(world, identity, C.byref(ground))):
+            if lib.rw_world_get_object(world, identity, C.byref(state)):
                 raise RuntimeError("Cannot read produced unit")
+            if not state.lifecycle.listed:
+                continue
+            if terrain.rw_world_get_terrain_state(world, identity, C.byref(ground)):
+                raise RuntimeError("Cannot read terrain for produced unit")
             unit = state.unit
             motion = words(unit.motion)
             values += motion[:10] + motion[16:18] + [motion[20], bits(unit.radius), bits(ground.ignore_time),
@@ -1306,6 +1364,10 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
                 if lib.rw_world_get_queued_repair_target(world, identity, i, C.byref(target)):
                     raise RuntimeError("Cannot read repair order")
                 values.append(target.value)
+                if include_reclaim:
+                    if lib.rw_world_get_queued_reclaim_target(world, identity, i, C.byref(target)):
+                        raise RuntimeError("Cannot read reclaim order")
+                    values.append(target.value)
                 if include_placement:
                     kind = C.c_uint32()
                     if lib.rw_world_get_queued_build_kind(world, identity, i, C.byref(kind)):
@@ -1327,7 +1389,7 @@ _ARG_COUNTS = {
     "placedProducer": (C.sizeof(UnitState) + C.sizeof(HealthState) + C.sizeof(IncomeState)) // 4,
     "income": 1 + C.sizeof(IncomeState) // 4, "upgrade": 3,
     "unitLimit": 2, "rally": 3, "clearRally": 1, "produceBuilder": 2,
-    "repair": 3, "buildCost": 2, "clearOrders": 1, "build": 5,
+    "repair": 3, "reclaim": 3, "buildCost": 2, "clearOrders": 1, "build": 5,
     "randomSeed": 1, "combatStats": 1 + C.sizeof(CombatStats) // 4,
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
     "targetEligible": 2, "targetProfile": 1 + C.sizeof(TargetProfile) // 4,
@@ -1394,6 +1456,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
     include_production = False
     include_repairs = False
     include_placement = False
+    include_reclaim = False
     command_results = []
     include_targets = False
     include_attachments = False
@@ -1434,6 +1497,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_production = False
                 include_repairs = False
                 include_placement = False
+                include_reclaim = False
                 command_results.clear()
                 include_targets = False
                 include_attachments = False
@@ -1460,8 +1524,11 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                     status = lib.rw_world_try_produce_builder(world, *arguments, C.byref(accepted))
                     include_production = True
                 command_results.append(accepted.value)
-            elif op == "repair":
-                status = lib.rw_world_command_repair(world, *uint32_args(tokens, index + 1))
+            elif op in ("repair", "reclaim"):
+                command = lib.rw_world_command_repair if op == "repair" else lib.rw_world_command_reclaim
+                status = command(world, *uint32_args(tokens, index + 1))
+                if op == "reclaim":
+                    include_reclaim = include_build = True
                 include_repairs = True
             elif op == "build":
                 identity, kind, append = uint32_args(tokens[:2] + tokens[-1:], index + 1)
@@ -1777,7 +1844,8 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build, include_teams,
                                              include_unload, include_turrets, include_weapons, include_flight, accounts,
-                                             include_upgrades, include_production, include_repairs, include_placement))
+                                             include_upgrades, include_production, include_repairs, include_placement,
+                                             include_reclaim))
                     if command_results:
                         expected[-1] += " " + hexwords(command_results)
                         command_results.clear()
@@ -1838,6 +1906,8 @@ def run(args, output, report):
         lines = repair_step_cases(args.seed, args.scenes)
     elif args.placement_step:
         lines = placement_step_cases(args.seed, args.scenes)
+    elif args.reclaim_step:
+        lines = reclaim_step_cases(args.seed, args.scenes)
     elif args.weapon_step or args.flight_step:
         lines = weapon_step_cases(args.seed, args.scenes, args.flight_step)
     elif args.target_validity_step:
@@ -1905,6 +1975,7 @@ def main():
     parser.add_argument("--production-step", action="store_true", help="Compare command centers, queues and builder spawns")
     parser.add_argument("--repair-step", action="store_true", help="Compare builder orders, construction payments and repairs")
     parser.add_argument("--placement-step", action="store_true", help="Compare building placement, retries and construction")
+    parser.add_argument("--reclaim-step", action="store_true", help="Compare reclamation of buildings, refunds and footprint removal")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1919,7 +1990,7 @@ def main():
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
             args.cargo_unload, args.target_timer_step, args.target_validity_step, args.target_auto_search_step,
             args.turret_step, args.weapon_step, args.flight_step, args.economy_step, args.upgrade_step,
-            args.production_step, args.repair_step, args.placement_step)) > 1:
+            args.production_step, args.repair_step, args.placement_step, args.reclaim_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1943,6 +2014,7 @@ def main():
               "production_step": args.production_step,
               "repair_step": args.repair_step,
               "placement_step": args.placement_step,
+              "reclaim_step": args.reclaim_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

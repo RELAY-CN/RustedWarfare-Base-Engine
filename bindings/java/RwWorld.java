@@ -92,6 +92,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle tryUpgrade,getUpgrade;
     private final MethodHandle setTeamUnitLimit,getTeamPopulation,tryProduceBuilder,setRally,getFactory,getProducerId;
     private final MethodHandle commandRepair,getQueuedRepairTarget,getBuilder,setBuildCost,getBuildCost,getTeamBuildState;
+    private final MethodHandle commandReclaim,getQueuedReclaimTarget;
     private final MethodHandle commandBuild,getQueuedBuildKind,getBuildFailureMs,setMapTiles;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
@@ -174,6 +175,9 @@ public final class RwWorld implements AutoCloseable {
             getProducerId=bind("rw_world_get_producer_id",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             commandRepair=bind("rw_world_command_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
             getQueuedRepairTarget=bind("rw_world_get_queued_repair_target",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
+            commandReclaim=bind("rw_world_command_reclaim",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
+            getQueuedReclaimTarget=bind("rw_world_get_queued_reclaim_target",FunctionDescriptor.of(
                 JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
             getBuilder=bind("rw_world_get_builder",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             setBuildCost=bind("rw_world_set_build_cost",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
@@ -886,9 +890,18 @@ public final class RwWorld implements AutoCloseable {
         int flag = append ? 1 : 0;
         check((int)commandRepair.invokeExact(handle(), id, targetId, flag));
     }
-    /** 读取队列内指定订单的修复目标 ID，普通移动订单返回 0。 */
+    /** 读取队列内指定订单的修复目标 ID，其他订单返回 0。 */
     public void getQueuedRepairTarget(int id, int index, MemorySegment targetId) throws Throwable {
         check((int)getQueuedRepairTarget.invokeExact(handle(), id, index, RwCombat.sized(targetId, JAVA_INT, true)));
+    }
+    /** 回收同队的资源建筑，append 控制追加或替换。 */
+    public void commandReclaim(int id, int targetId, boolean append) throws Throwable {
+        int flag = append ? 1 : 0;
+        check((int)commandReclaim.invokeExact(handle(), id, targetId, flag));
+    }
+    /** 读取队列内指定订单的回收目标 ID，其他订单返回 0。 */
+    public void getQueuedReclaimTarget(int id, int index, MemorySegment targetId) throws Throwable {
+        check((int)getQueuedReclaimTarget.invokeExact(handle(), id, index, RwCombat.sized(targetId, JAVA_INT, true)));
     }
     /** 读取建造者的 {@link #BUILDER_STATE}。 */
     public void getBuilder(int id, MemorySegment state) throws Throwable {

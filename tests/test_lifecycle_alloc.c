@@ -672,6 +672,32 @@ static void repair_rollback(void) {
     REQUIRE(!live_allocations);
 }
 
+static void reclaim_rollback(rw_world *w) {
+    /* 复用刚刚开工的制造仪，触发拆除和未完成升级的两笔退款。 */
+    uint32_t accepted=0;
+    REQUIRE(RW_OK==rw_world_set_build_progress(w,3,1));
+    REQUIRE(RW_OK==rw_world_add_credits(w,0,3000));
+    REQUIRE(RW_OK==rw_world_try_upgrade(w,3,2,0,&accepted) && accepted);
+    REQUIRE(RW_OK==rw_world_command_reclaim(w,1,3,0));
+    REQUIRE(RW_OK==rw_world_step(w,1) && RW_OK==rw_world_step(w,30));
+    uint64_t hash=checked_hash(w);
+    size_t retained=live_allocations;
+    rw_team_economy account;
+    REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account));
+    double expected=account.credits+1500.0*(double).8f+3000;
+    for (size_t nth=1; nth<=RW_MOVE_TYPE_COUNT; ++nth) {
+        fail_at=allocation_calls+nth;
+        int32_t result=rw_world_step(w,800);
+        fail_at=0;
+        REQUIRE(result==RW_ALLOCATION && hash==checked_hash(w) && retained==live_allocations);
+    }
+    REQUIRE(RW_OK==rw_world_step(w,800));
+    REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==expected);
+    REQUIRE(rw_world_count(w)==1 && rw_world_object_count(w)==1);
+    rw_tile_info tile;
+    REQUIRE(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,5,8,&tile) && !tile.blocked);
+}
+
 static void placement_rollback(void) {
     size_t failures=0;
     for (size_t nth=1;; ++nth) {
@@ -715,6 +741,7 @@ static void placement_rollback(void) {
         REQUIRE(RW_OK==rw_world_get_queued_move(w,1,1,&move) && move.target.x==50 && move.target.y==50);
         rw_team_economy account;
         REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==0);
+        if (result==RW_OK) reclaim_rollback(w);
         rw_world_destroy(w);
         REQUIRE(!live_allocations);
         if (result==RW_OK) break;

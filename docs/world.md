@@ -102,9 +102,19 @@
 
 `rw_world_set_build_cost` / `rw_world_get_build_cost` 读写按进度支付的总额，取值 0..INT32_MAX。默认 0 表示没有后续费用。非零时，宿主用 `rw_world_set_paid_build_progress` 装入已支付进度。施工先以 binary32 计算未支付差额，再按提升到 binary64 的 `0.001f` 向下取整分批支付，严格越过完工线时结清余款。支付失败保留本帧之前的进度，`waiting_for_credits` 记录最近一次施工的欠费结果。`rw_world_get_team_build_state` 返回 8 字节计时和短缺标志。同队共用该缓存，在队伍帧末累计步长严格超过 90 时清空。补款后在缓存清空前仍暂停需要支付的施工。
 
+### 回收同队资源建筑
+
+`rw_world_command_reclaim(world, builder_id, target_id, append)` 回收同队矿机、资源制造仪或指挥中心。`append=0` 替换，`append=1` 追加。`rw_world_get_queued_reclaim_target` 返回对应序号的回收目标 ID，其他订单返回 0。执行时检查队伍、目标存活和运输状态，接近、转向与预热沿用修复规则。
+
+订单累计步长小于 100 时，施工进度低于一半且没有分批费用的建筑暂缓拆除。进度达到一半后，生命比例低于一半的建筑也暂缓拆除。已完工建筑每步扣除 `0.2f × 5.1f × delta` 生命，拆完时写为 -1。未完工建筑每步扣除 `0.001f × 5.1f × delta` 进度，扣除量以剩余进度为限。已结算进度同步到新的进度值，分批费用按本次实际撤回的进度返还。
+
+拆除完成时，建筑造价乘以提升为 binary64 的 `0.8f` 入账。随包建筑以当前类型的总价计算，原生三级矿机和制造仪按原版计价方法在一级价格上两次加二级升级费。已完工且设置分批费用的建筑另退该费用的同一比例。未完工厂订单按原价退款。退款直接进入队伍余额，跳过倍率与收入上限。回收通过强制移除清理目标和占地，完成帧仍能查询订单目标，下一帧结束该项。缺少退款账户或地图更新失败时整帧回滚。
+
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 15，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 16，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 16 由修复与回收共用目标 ID，待建类型后写入回收标志。生命周期回放命令 `reclaim` 依次接收建造者 ID、目标 ID 和追加标志，均为十进制。
 
 版本 15 在建造者运行态中记录最近一次开工扣款失败时间，在每条订单的修复目标后记录待建类型。地图的资源位取自物件层。生命周期回放命令 `build` 依次接收建造者 ID、建筑类型、X 和 Y 的十六进制浮点位及追加标志，其他参数用十进制。`placedProducer` 与 `producer` 的输入布局相同，后续通过 `footprint` 装入建筑足迹。
 

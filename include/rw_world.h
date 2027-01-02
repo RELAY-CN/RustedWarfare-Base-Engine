@@ -138,8 +138,12 @@ RW_API int32_t rw_world_get_factory(const rw_world *world, uint32_t id, rw_facto
 RW_API int32_t rw_world_get_producer_id(const rw_world *world, uint32_t id, uint32_t *producer_id);
 /** 对已有建筑下达施工或修复命令，append=0 替换队列，1 追加到已有移动和修复订单后。 */
 RW_API int32_t rw_world_command_repair(rw_world *world, uint32_t builder_id, uint32_t target_id, uint32_t append);
-/** 按队列序号读取修复目标 ID，普通移动订单返回 0。 */
+/** 按队列序号读取修复目标 ID，其他订单返回 0。 */
 RW_API int32_t rw_world_get_queued_repair_target(const rw_world *world, uint32_t id, uint32_t index, uint32_t *target_id);
+/** 回收同队矿机、资源制造仪或指挥中心。append=0 替换队列，1 追加。执行时检查归属。 */
+RW_API int32_t rw_world_command_reclaim(rw_world *world, uint32_t builder_id, uint32_t target_id, uint32_t append);
+/** 按队列序号读取回收目标 ID，其他订单返回 0。 */
+RW_API int32_t rw_world_get_queued_reclaim_target(const rw_world *world, uint32_t id, uint32_t index, uint32_t *target_id);
 /** 返回建造者的运行态。 */
 RW_API int32_t rw_world_get_builder(const rw_world *world, uint32_t id, rw_builder_state *state);
 /** 设置建筑按施工进度支付的总额。0 表示只使用已经结算的初始造价。 */
@@ -265,7 +269,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 15u
+#define RW_WORLD_STATE_HASH_VERSION 16u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**
