@@ -454,7 +454,6 @@ static void placement_115_contract(void) {
         uint32_t kind=i ? RW_INCOME_FABRICATOR_115 : RW_INCOME_EXTRACTOR_115;
         CHECK(RW_OK==rw_world_command_build(w,i+1,kind,&goal,0));
     }
-    uint32_t accepted;
     rw_object_state building;
     rw_tile_info tile;
     for (int frame=1; frame<=2200; ++frame) {
@@ -482,8 +481,67 @@ static void placement_115_contract(void) {
     rw_income_state income;
     CHECK(RW_OK==rw_world_get_income(w,3,&income) && income.kind==RW_INCOME_EXTRACTOR_115 && income.timer==8);
     CHECK(RW_OK==rw_world_get_income(w,5,&income) && income.kind==RW_INCOME_FABRICATOR_115 && income.timer==36);
-    CHECK(RW_OK==rw_world_add_credits(w,0,5000));
-    CHECK(RW_OK==rw_world_try_upgrade(w,3,2,0,&accepted) && !accepted);
+    rw_world_destroy(w);
+}
+
+static void upgrade_115_contract(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={2,16,16,20,20,0,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_team_economy account={.credits=5799.875};
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&account));
+    for (uint32_t i=0; i<2; ++i) {
+        rw_unit_state building=unit(i+1,100);
+        building.flags=RW_UNIT_ACTIVE|RW_UNIT_ORDERABLE;
+        building.team=(int32_t)i;
+        rw_income_state income={i ? RW_INCOME_FABRICATOR_115 : RW_INCOME_EXTRACTOR_115,1,0};
+        rw_health_state health={.max_health=i ? 500.0f : 800.0f,.build_progress=1};
+        health.health=health.max_health-123.375f;
+        CHECK(RW_OK==rw_world_add(w,&building));
+        CHECK(RW_OK==rw_world_set_health(w,i+1,&health));
+        CHECK(RW_OK==rw_world_set_income(w,i+1,&income));
+        CHECK(RW_OK==rw_world_enable_lifecycle(w,i+1,0,1));
+    }
+    uint32_t accepted=0;
+    CHECK(RW_OK==rw_world_try_upgrade(w,1,2,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_upgrade(w,1,2,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==4399.875);
+    CHECK(RW_OK==rw_world_set_build_cost(w,1,250));
+    /* 第二座建筑结算缺账户时，前一座的换型、费用和队列都要恢复。 */
+    uint64_t before=world_hash(w);
+    CHECK(RW_NOT_FOUND==rw_world_step(w,1667) && before==world_hash(w));
+    CHECK(RW_OK==rw_world_set_team_economy(w,1,&account));
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,2,0,&accepted) && !accepted);
+    CHECK(RW_OK==rw_world_add_credits(w,1,.125f));
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,2,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,1667));
+    rw_health_state health;
+    rw_income_state income;
+    uint32_t cost;
+    CHECK(RW_OK==rw_world_get_health(w,1,&health) && health.health==845.78125f && health.max_health==1000);
+    CHECK(RW_OK==rw_world_get_income(w,1,&income) && income.level==2 && income.timer==1627);
+    CHECK(RW_OK==rw_world_get_build_cost(w,1,&cost) && cost==0);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==4411.875);
+    CHECK(RW_OK==rw_world_try_upgrade(w,1,3,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,2269));
+    /* 两次 binary32 累加在名义 3936 步时差一个可表示值，下一步才转型。 */
+    rw_upgrade_state order;
+    CHECK(RW_OK==rw_world_get_upgrade(w,2,&order) && order.target_level==2 && order.progress==0x1.fffffep-1f);
+    CHECK(RW_OK==rw_world_step(w,1));
+    CHECK(RW_OK==rw_world_get_health(w,2,&health) && health.health==753.25f && health.max_health==1000);
+    CHECK(RW_OK==rw_world_get_team_economy(w,1,&account) && account.credits==11);
+    CHECK(RW_OK==rw_world_add_credits(w,1,7500));
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,3,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,3,1,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_team_economy(w,1,&account) && account.credits==7511);
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,3,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,5598));
+    CHECK(RW_OK==rw_world_get_health(w,1,&health) && health.health==1691.5625f && health.max_health==2000);
+    CHECK(RW_OK==rw_world_get_health(w,2,&health) && health.health==1657.15f && health.max_health==2200);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==455.875);
+    CHECK(RW_OK==rw_world_get_team_economy(w,1,&account) && account.credits==25);
+    CHECK(RW_OK==rw_world_get_income(w,2,&income) && income.level==3 && income.kind==RW_INCOME_FABRICATOR_115);
+    CHECK(RW_OK==rw_world_try_upgrade(w,2,3,0,&accepted) && !accepted);
     rw_world_destroy(w);
 }
 
@@ -701,6 +759,7 @@ int main(void) {
     repair_queue_contract();
     placement_contract();
     placement_115_contract();
+    upgrade_115_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;

@@ -182,13 +182,23 @@ fn main() {
         tiles[10 * config.map_height as usize + 7].item.flags = TILE_PRESENT | TILE_RESOURCE;
         assert_eq!(0, rw_world_set_map_tiles(world.0, tiles.as_ptr(), tiles.len() as u32));
         assert_eq!(0, rw_world_add_credits(world.0, 0, 700.));
-        assert_eq!(0, rw_world_command_build(world.0, 2, INCOME_EXTRACTOR, &Vec2 { x: 210., y: 150. }, 0));
+        assert_eq!(0, rw_world_command_build(world.0, 2, INCOME_EXTRACTOR_115, &Vec2 { x: 210., y: 150. }, 0));
         let (mut kind, mut failure) = (0, 0);
         assert_eq!(0, rw_world_get_queued_build_kind(world.0, 2, 0, &mut kind));
         assert_eq!(0, rw_world_step(world.0, 1.));
         assert_eq!(0, rw_world_get_build_failure_ms(world.0, 2, &mut failure));
         assert_eq!(0, rw_world_get_queued_repair_target(world.0, 2, 0, &mut target));
         assert_eq!(0, rw_world_get_producer_id(world.0, target, &mut producer));
-        assert_eq!((INCOME_EXTRACTOR, -9999, 3, 2), (kind, failure, target, producer));
+        assert_eq!((INCOME_EXTRACTOR_115, -9999, 3, 2), (kind, failure, target, producer));
+        for _ in 0..1050 {
+            assert_eq!(0, rw_world_step(world.0, 1.));
+        }
+        assert_eq!(0, rw_world_add_credits(world.0, 0, 1400.));
+        assert_eq!(0, rw_world_try_upgrade(world.0, 3, 2, 0, &mut accepted));
+        assert_eq!(0, rw_world_step(world.0, 1667.));
+        let mut extractor = IncomeState::default();
+        assert_eq!(0, rw_world_get_income(world.0, 3, &mut extractor));
+        assert_eq!(0, rw_combat::rw_world_get_health(world.0, 3, &mut target_health));
+        assert_eq!((1, 2, 1000.), (accepted, extractor.level, target_health.max_health));
     }
 }

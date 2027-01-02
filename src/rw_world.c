@@ -692,20 +692,21 @@ int32_t rw_world_get_income_multiplier(const rw_world *w, float *multiplier) {
 }
 
 typedef struct rw_building_type {
-    float build_rate, period, income[3];
+    float build_rate[3], period, income[3];
     uint32_t cost;
     float health, mass, radius;
     rw_tile_rect area;
     int on_resource;
 } rw_building_type;
 
-/* 原生建筑每 10 帧结算四分之一，1.15 替换类型每 40 帧结算全额。零造价表示无建造者动作。 */
+/* 施工速率已乘目标科技等级系数。随包 fabricatorT3 的 techLevel 仍为 2。
+ * 原生建筑每 10 帧结算四分之一，1.15 替换类型每 40 帧结算全额。零造价表示无建造者动作。 */
 static const rw_building_type building_types[]={
-    [RW_INCOME_EXTRACTOR]={.001f,10,{8,12,18},700,800,3000,18,{0,-1,0,0},1},
-    [RW_INCOME_FABRICATOR]={.0006f,10,{2,7,14},1500,800,3000,25,{-1,-1,1,1},0},
-    [RW_INCOME_COMMAND_CENTER]={.build_rate=.0005f,.period=10,.income={18}},
-    [RW_INCOME_EXTRACTOR_115]={.001f,40,{8},700,800,9000,18,{0,0,0,0},1},
-    [RW_INCOME_FABRICATOR_115]={.0005f,40,{2},2200,500,9000,20,{-1,-1,1,1},0}
+    [RW_INCOME_EXTRACTOR]={{.001f,.0005f,.00025f},10,{8,12,18},700,800,3000,18,{0,-1,0,0},1},
+    [RW_INCOME_FABRICATOR]={{.0006f,.0003f,.00015f},10,{2,7,14},1500,800,3000,25,{-1,-1,1,1},0},
+    [RW_INCOME_COMMAND_CENTER]={.build_rate={.0005f},.period=10,.income={18}},
+    [RW_INCOME_EXTRACTOR_115]={{.001f,.0005f,.00025f},40,{8,12,20},700,800,9000,18,{0,0,0,0},1},
+    [RW_INCOME_FABRICATOR_115]={{.0005f,.0002f,.00015f},40,{2,7,14},2200,500,9000,20,{-1,-1,1,1},0}
 };
 
 int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *income) {
@@ -789,11 +790,14 @@ int32_t rw_world_get_team_population(const rw_world *w, int32_t team, rw_team_po
     return RW_OK;
 }
 
-/* 每种资源建筑在当前等级只有一种订单，排队期间类型和等级固定。 */
+/* 原生订单记录生命增量，随包 convertTo 记录换型后的生命上限。秒数按每秒 60 步换算。 */
 static const struct { double cost; float rate, health; } factory_orders[][2]={
     [RW_INCOME_EXTRACTOR]={{1200,.0006f,200},{2500,.0003f,1000}},
     [RW_INCOME_FABRICATOR]={{3000,.0003f,500},{5000,.0002f,1300}},
-    [RW_INCOME_COMMAND_CENTER]={{500,.002f,0}}
+    [RW_INCOME_COMMAND_CENTER]={{500,.002f,0}},
+    [RW_INCOME_EXTRACTOR_115]={{1400,.0006f,1000},{4000,.0003f,2000}},
+    /* 65.6s 和 93.3s 的原版 binary32 结果。MSVC 严格浮点模式禁止静态初始化时做除法。 */
+    [RW_INCOME_FABRICATOR_115]={{4400,2.5406503e-4f,1000},{7500,1.7863522e-4f,2200}}
 };
 
 static int32_t refund_orders(rw_world *w, rw_world_bank *bank, rw_world_entry *entry, uint32_t count) {
@@ -954,9 +958,17 @@ static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
     order->progress=0;
     order->item_progress=order->count ? -1.0f : 0.0f;
     if (income->kind==RW_INCOME_COMMAND_CENTER) return spawn_builder(w,entry);
-    float bonus=factory_orders[income->kind][tier].health;
-    entry->health.health+=bonus;
-    entry->health.max_health+=bonus;
+    float health=factory_orders[income->kind][tier].health;
+    if (income->kind==RW_INCOME_EXTRACTOR_115 || income->kind==RW_INCOME_FABRICATOR_115) {
+        /* 换型保留受损比例和收入计时。不同造价的目标类型会清空旧的分批费用覆盖。 */
+        float maximum=entry->health.max_health;
+        entry->health.health=maximum==0 ? health : entry->health.health/maximum*health;
+        entry->health.max_health=health;
+        entry->build_cost=0;
+    } else {
+        entry->health.health+=health;
+        entry->health.max_health+=health;
+    }
     if (!rw_valid_health(&entry->health)) return RW_INVALID;
     ++income->level;
     return RW_OK;
@@ -4127,9 +4139,7 @@ static int32_t drive_route(rw_world *w, rw_world_entry *e, int32_t tick, float d
 }
 
 static int32_t build_target(rw_world *w, rw_world_entry *worker, rw_world_entry *target, float delta) {
-    float rate=building_types[target->income.kind].build_rate;
-    if (target->income.level==2) rate*=.5f;
-    if (target->income.level==3) rate*=.25f;
+    float rate=building_types[target->income.kind].build_rate[target->income.level-1];
     float progress=target->health.build_progress+rate*delta;
     if (target->build_cost) {
         /* 先按 float 算出未结算的进度差，再以提升为 double 的 0.001f 分批付款。 */

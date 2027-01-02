@@ -9,7 +9,7 @@ from rw_combat import HealthState, TurretMotion, TurretState
 from rw_lifecycle import load as load_lifecycle
 from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
                       UpgradeState, FactoryState, TeamPopulation, BuilderState, TeamBuildState,
-                      INCOME_EXTRACTOR, INCOME_COMMAND_CENTER)
+                      INCOME_EXTRACTOR, INCOME_EXTRACTOR_115, INCOME_COMMAND_CENTER)
 from rw_terrain import (PATH_LOCKSTEP, TILE_PRESENT, TILE_RESOURCE, MapTile, MoveOrder, MoveStatus,
                         RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load)
 
@@ -153,14 +153,23 @@ try:
     tiles[10 * config.map_height + 7].item.flags = TILE_PRESENT | TILE_RESOURCE
     checked(lib.rw_world_set_map_tiles(world, tiles, len(tiles)))
     checked(lib.rw_world_add_credits(world, 0, 700))
-    checked(lib.rw_world_command_build(world, 2, INCOME_EXTRACTOR, C.byref(Vec2(210, 150)), 0))
+    checked(lib.rw_world_command_build(world, 2, INCOME_EXTRACTOR_115, C.byref(Vec2(210, 150)), 0))
     kind, failure = C.c_uint32(), C.c_int32()
     checked(lib.rw_world_get_queued_build_kind(world, 2, 0, C.byref(kind)))
     checked(lib.rw_world_step(world, 1))
     checked(lib.rw_world_get_build_failure_ms(world, 2, C.byref(failure)))
     checked(lib.rw_world_get_queued_repair_target(world, 2, 0, C.byref(target)))
     checked(lib.rw_world_get_producer_id(world, target.value, C.byref(producer)))
-    if (kind.value, failure.value, target.value, producer.value) != (INCOME_EXTRACTOR, -9999, 3, 2):
+    if (kind.value, failure.value, target.value, producer.value) != (INCOME_EXTRACTOR_115, -9999, 3, 2):
         raise RuntimeError("Extractor placement mismatch")
+    for _ in range(1050):
+        checked(lib.rw_world_step(world, 1))
+    checked(lib.rw_world_add_credits(world, 0, 1400))
+    checked(lib.rw_world_try_upgrade(world, 3, 2, 0, C.byref(accepted)))
+    checked(lib.rw_world_step(world, 1667))
+    checked(lib.rw_world_get_income(world, 3, C.byref(income)))
+    checked(combat.rw_world_get_health(world, 3, C.byref(health)))
+    if (accepted.value, income.level, health.max_health) != (1, 2, 1000):
+        raise RuntimeError("Extractor upgrade mismatch")
 finally:
     lib.rw_world_destroy(world)

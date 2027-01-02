@@ -62,7 +62,7 @@ enum rw_income_kind {
     RW_INCOME_FABRICATOR_115 = 5
 };
 
-/** 资源建筑按自身计时，结算到当时所属的队伍。原生矿机和制造仪等级为 1..3，指挥中心和 1.15 替换类型为 1。 */
+/** 资源建筑按自身计时，结算到当时所属的队伍。矿机和制造仪的 level 为建筑阶级 1..3，指挥中心为 1。 */
 typedef struct rw_income_state {
     uint32_t kind, level;
     float timer;
@@ -118,7 +118,8 @@ RW_API int32_t rw_world_get_income_multiplier(const rw_world *world, float *mult
 RW_API int32_t rw_world_set_income(rw_world *world, uint32_t id, const rw_income_state *income);
 RW_API int32_t rw_world_get_income(const rw_world *world, uint32_t id, rw_income_state *income);
 /** 对已装入生命值的资源建筑购买或取消目标等级 2 或 3 的订单。cancel 取 0 或 1。
- * 按当前队伍实际余额扣款或全额退款。等级不符、订单重复或余额不足返回 RW_OK 和 accepted=0。 */
+ * 按当前队伍实际余额扣款或全额退款。等级不符、订单重复或余额不足返回 RW_OK 和 accepted=0。
+ * 1.15 随包类型完工时按原生命比例换型，并清除旧的分批费用覆盖。 */
 RW_API int32_t rw_world_try_upgrade(rw_world *world, uint32_t id, uint32_t target_level,
                                     uint32_t cancel, uint32_t *accepted);
 /** 读取保留对象的升级状态。 */
