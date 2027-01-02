@@ -627,10 +627,122 @@ static void weapon_frame_rollback(void) {
     printf("Weapon rollback: %u failures, ordered volleys, lethal impact, occupancy and kill notification passed\n",failures);
 }
 
+static int32_t inspect_production_frame(void *context, const rw_object_state *parent) {
+    rw_world *w=context;
+    uint32_t id=0;
+    rw_factory_state factory;
+    rw_team_population population;
+    REQUIRE(parent->unit.id==UINT32_MAX);
+    REQUIRE(rw_world_count(w)==3 && rw_world_object_count(w)==3);
+    REQUIRE(RW_NOT_FOUND==rw_world_id_at(w,3,&id));
+    REQUIRE(RW_NOT_FOUND==rw_world_get_producer_id(w,3,&id));
+    REQUIRE(RW_OK==rw_world_get_factory(w,1,&factory) && factory.count==1);
+    REQUIRE(RW_OK==rw_world_get_team_population(w,0,&population) && population.queued==1);
+    REQUIRE(RW_INVALID==rw_world_try_produce_builder(w,1,1,&id));
+    return RW_NOT_FOUND;
+}
+
+static void production_callback_rollback(void) {
+    /* 出厂后才清舱。回调只可读到帧首状态，失败后换一次缓冲再重试，ID 从 UINT32_MAX 回绕。 */
+    rw_world *w=NULL;
+    rw_world_config cfg={4,32,32,20,20,0,0};
+    REQUIRE(RW_OK==rw_world_create(&cfg,&w));
+    REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=500}));
+    rw_health_state health={.health=100,.max_health=100,.build_progress=1};
+    const uint32_t ids[]={1,UINT32_MAX,2};
+    for (uint32_t i=0; i<3; ++i) {
+        rw_unit_state unit={.id=ids[i],.radius=30,.mass=3000,.flags=RW_UNIT_ACTIVE|RW_UNIT_ORDERABLE,
+            .motion={.x=100+100*(float)i,.y=200,.y_scale=1}};
+        REQUIRE(RW_OK==rw_world_add(w,&unit));
+        REQUIRE(RW_OK==rw_world_set_health(w,unit.id,&health));
+        REQUIRE(RW_OK==rw_world_enable_lifecycle(w,unit.id,i==1 ? RW_DEATH_CLEAR_CARGO : 0,1));
+    }
+    REQUIRE(RW_OK==rw_world_set_income(w,1,&(rw_income_state){RW_INCOME_COMMAND_CENTER,1,0}));
+    uint32_t accepted=0;
+    REQUIRE(RW_OK==rw_world_try_produce_builder(w,1,0,&accepted) && accepted);
+    REQUIRE(RW_OK==rw_world_step(w,499));
+    REQUIRE(RW_OK==rw_world_set_cargo(w,UINT32_MAX,&ids[2],1));
+    REQUIRE(RW_OK==rw_world_set_transport_parent(w,2,UINT32_MAX));
+    REQUIRE(RW_OK==rw_world_set_cargo_condition(w,UINT32_MAX,inspect_production_frame,w));
+    health.health=-1;
+    REQUIRE(RW_OK==rw_world_set_health(w,UINT32_MAX,&health));
+    uint64_t hash=checked_hash(w);
+    size_t retained=live_allocations;
+    REQUIRE(RW_NOT_FOUND==rw_world_step(w,1));
+    REQUIRE(hash==checked_hash(w) && retained==live_allocations);
+    REQUIRE(RW_OK==rw_world_set_cargo_condition(w,UINT32_MAX,NULL,NULL));
+    REQUIRE(RW_OK==rw_world_collide(w,0,w->config.time_ms,w->config.tick));
+    REQUIRE(RW_OK==rw_world_step(w,1));
+    uint32_t producer=0;
+    REQUIRE(RW_OK==rw_world_get_producer_id(w,3,&producer) && producer==1);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+}
+
+static void production_rollback(void) {
+    /* 先填满存储，再移除两个单位。出厂时扩容并在同帧追加两套移动订单。 */
+    size_t failures=0;
+    for (size_t nth=0;;++nth) {
+        rw_world *w=NULL;
+        rw_world_config cfg={4,32,32,20,20,0,0};
+        REQUIRE(RW_OK==rw_world_create(&cfg,&w));
+        REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=1500}));
+        for (uint32_t i=1;i<=4;++i) {
+            rw_unit_state center={.id=i,.radius=30,.mass=3000,.flags=RW_UNIT_ACTIVE|RW_UNIT_ORDERABLE,
+                .motion={.x=100*(float)i,.y=200,.y_scale=1}};
+            REQUIRE(RW_OK==rw_world_add(w,&center));
+            if (i>2) continue;
+            rw_health_state health={.health=4000,.max_health=4000,.build_progress=1};
+            REQUIRE(RW_OK==rw_world_set_health(w,i,&health));
+            REQUIRE(RW_OK==rw_world_set_income(w,i,&(rw_income_state){RW_INCOME_COMMAND_CENTER,1,0}));
+            uint32_t accepted;
+            REQUIRE(RW_OK==rw_world_try_produce_builder(w,i,0,&accepted) && accepted);
+        }
+        REQUIRE(RW_OK==rw_world_step(w,499));
+        uint64_t hash=checked_hash(w);
+        REQUIRE(RW_CAPACITY==rw_world_step(w,1) && hash==checked_hash(w));
+        REQUIRE(RW_OK==rw_world_remove(w,3));
+        if (!nth) {
+            hash=checked_hash(w);
+            REQUIRE(RW_CAPACITY==rw_world_step(w,1) && hash==checked_hash(w));
+        }
+        REQUIRE(RW_OK==rw_world_remove(w,4));
+        hash=checked_hash(w);
+        size_t retained=live_allocations;
+        rw_world_entry *storage=w->current.entries;
+        allocation_calls=0;
+        fail_at=nth;
+        int32_t result=rw_world_step(w,1);
+        fail_at=0;
+        if (result!=RW_OK) {
+            ++failures;
+            REQUIRE(result==RW_ALLOCATION && checked_hash(w)==hash);
+            REQUIRE(retained==live_allocations && storage==w->current.entries && w->storage_capacity==4);
+            REQUIRE(rw_world_count(w)==2 && find_slot(w,5)<0 && find_slot(w,6)<0);
+            REQUIRE(RW_OK==rw_world_collide(w,0,w->config.time_ms,w->config.tick));
+            REQUIRE(RW_OK==rw_world_step(w,1));
+        }
+        REQUIRE(rw_world_count(w)==4);
+        for (uint32_t i=1;i<=2;++i) {
+            uint32_t producer;
+            REQUIRE(RW_OK==rw_world_get_producer_id(w,i+4,&producer) && producer==i);
+            rw_move_status order;
+            REQUIRE(RW_OK==rw_world_get_move(w,i+4,&order) && order.count==1 && order.elapsed==1);
+        }
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (nth && result==RW_OK) break;
+    }
+    REQUIRE(failures>=7);
+    printf("Factory rollback: %zu failures, simultaneous spawns and capacity retry passed\n",failures);
+}
+
 int main(void) {
     frame_route_death();
     turret_frame_rollback();
     weapon_frame_rollback();
+    production_rollback();
+    production_callback_rollback();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

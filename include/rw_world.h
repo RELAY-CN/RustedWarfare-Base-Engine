@@ -70,9 +70,24 @@ typedef struct rw_upgrade_state {
     float progress, item_progress;
 } rw_upgrade_state;
 
+/** 工厂队列、队首进度和出厂集结点。空队列的 item_progress 为 0，新队首为 -1。 */
+typedef struct rw_factory_state {
+    uint32_t count;
+    float progress, item_progress;
+    uint32_t has_rally;
+    rw_vec2 rally;
+} rw_factory_state;
+
+/** occupied 包括已登记的非建筑单位和等待生产的单位。升级订单不占用名额。 */
+typedef struct rw_team_population {
+    uint32_t limit, occupied, queued;
+} rw_team_population;
+
 RW_API uint32_t rw_team_economy_size(void);
 RW_API uint32_t rw_income_state_size(void);
 RW_API uint32_t rw_upgrade_state_size(void);
+RW_API uint32_t rw_factory_state_size(void);
+RW_API uint32_t rw_team_population_size(void);
 /** 装入指定队伍的账户，支持原版 -2、-1 和普通槽 0..99。 */
 RW_API int32_t rw_world_set_team_economy(rw_world *world, int32_t team, const rw_team_economy *economy);
 /** 读取已提交的账户，尚未装入时返回 RW_NOT_FOUND。 */
@@ -89,6 +104,18 @@ RW_API int32_t rw_world_try_upgrade(rw_world *world, uint32_t id, uint32_t targe
                                     uint32_t cancel, uint32_t *accepted);
 /** 读取保留对象的升级状态。 */
 RW_API int32_t rw_world_get_upgrade(const rw_world *world, uint32_t id, rw_upgrade_state *state);
+/** 设置已装入账户的生产上限。默认取世界容量，调低上限保留已接受的订单。 */
+RW_API int32_t rw_world_set_team_unit_limit(rw_world *world, int32_t team, uint32_t limit);
+/** 读取队伍的生产上限、实际占用和排队数量。 */
+RW_API int32_t rw_world_get_team_population(const rw_world *world, int32_t team, rw_team_population *population);
+/** 指挥中心追加建造者订单或取消最后一项。cancel 取 0 或 1，accepted 输出订单是否生效。 */
+RW_API int32_t rw_world_try_produce_builder(rw_world *world, uint32_t id, uint32_t cancel, uint32_t *accepted);
+/** 设置指挥中心的集结点。传 NULL 清除，完工时读取最新设置。 */
+RW_API int32_t rw_world_set_rally(rw_world *world, uint32_t id, const rw_vec2 *point);
+/** 读取已提交的工厂状态。 */
+RW_API int32_t rw_world_get_factory(const rw_world *world, uint32_t id, rw_factory_state *state);
+/** 读取出厂单位的生产者引用，宿主直接加入的单位返回 0。 */
+RW_API int32_t rw_world_get_producer_id(const rw_world *world, uint32_t id, uint32_t *producer_id);
 /** 直接结算有符号资金增量，跳过 AI 和收入倍率，应用原版余额上限。 */
 RW_API int32_t rw_world_add_credits(rw_world *world, int32_t team, float amount);
 /** 原子支付非负费用。余额不足返回 RW_OK 且 paid 为 0，零费用总能支付。 */
@@ -199,7 +226,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 12u
+#define RW_WORLD_STATE_HASH_VERSION 13u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

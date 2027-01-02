@@ -182,14 +182,80 @@ static void upgrade_contract(void) {
     rw_world_destroy(world);
 }
 
+static void production_contract(void) {
+    CHECK(sizeof(rw_factory_state)==rw_factory_state_size() && sizeof(rw_team_population)==rw_team_population_size());
+    rw_world_config cfg={3,32,32,20,20,0,0};
+    rw_world *w=NULL;
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_unit_state center=unit(10,200);
+    center.flags=RW_UNIT_ORDERABLE|RW_UNIT_ACTIVE;
+    center.radius=30;
+    center.motion.y=160;
+    rw_health_state hp={.health=4000,.max_health=4000,.build_progress=1};
+    rw_team_economy account={.credits=1500.25};
+    rw_team_population population;
+    rw_factory_state queue;
+    rw_object_state child;
+    uint32_t accepted=7,producer=0;
+    CHECK(RW_OK==rw_world_add(w,&center));
+    CHECK(RW_OK==rw_world_set_health(w,10,&hp));
+    CHECK(RW_OK==rw_world_enable_lifecycle(w,10,0,1));
+    CHECK(RW_OK==rw_world_set_income(w,10,&(rw_income_state){RW_INCOME_COMMAND_CENTER,1,0}));
+    CHECK(RW_NOT_FOUND==rw_world_try_produce_builder(w,10,0,&accepted) && accepted==7);
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&account));
+    CHECK(RW_OK==rw_world_set_team_unit_limit(w,0,2));
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,0,&accepted) && accepted);
+    uint64_t before=world_hash(w);
+    CHECK(RW_INVALID==rw_world_set_rally(w,10,&(rw_vec2){NAN,2}));
+    CHECK(RW_INVALID==rw_world_try_produce_builder(w,10,2,&accepted));
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,0,&accepted) && !accepted);
+    CHECK(before==world_hash(w));
+    CHECK(RW_OK==rw_world_get_team_population(w,0,&population));
+    CHECK(population.limit==2 && population.occupied==2 && population.queued==2);
+    CHECK(RW_OK==rw_world_step(w,200));
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,1,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_get_factory(w,10,&queue));
+    CHECK(queue.count==1 && queue.progress==.002f*200 && queue.item_progress==queue.progress);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==1004.75);
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_set_rally(w,10,&(rw_vec2){430,440}));
+    CHECK(RW_OK==rw_world_step(w,299) && rw_world_count(w)==1);
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==2);
+    CHECK(RW_OK==rw_world_get_factory(w,10,&queue));
+    CHECK(queue.count==1 && queue.progress==0 && queue.item_progress==-1 && queue.has_rally);
+    CHECK(RW_OK==rw_world_get_producer_id(w,11,&producer) && producer==10);
+    CHECK(RW_OK==rw_world_get_team_population(w,0,&population) && population.occupied==2 && population.queued==1);
+    CHECK(RW_OK==rw_world_get_object(w,11,&child));
+    CHECK(child.lifecycle.team_registered && child.health.health==170 && child.unit.motion.y>165);
+    CHECK(child.move.count==2 && child.move.elapsed==1 && child.unit.motion.throttle==.04f);
+    rw_move_order second;
+    CHECK(RW_OK==rw_world_get_queued_move(w,11,1,&second) && second.target.x==431 && second.target.y==440);
+    CHECK(RW_OK==rw_world_set_rally(w,10,NULL));
+    CHECK(RW_OK==rw_world_kill(w,11));
+    CHECK(RW_OK==rw_world_try_produce_builder(w,10,0,&accepted) && accepted);
+    CHECK(RW_OK==rw_world_step(w,499) && RW_OK==rw_world_step(w,1));
+    CHECK(RW_OK==rw_world_get_object(w,12,&child) && child.move.count==1);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account));
+    double credits=account.credits;
+    CHECK(RW_OK==rw_world_remove_object(w,10));
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==credits+500);
+    CHECK(RW_OK==rw_world_get_producer_id(w,12,&producer) && producer==10);
+    CHECK(RW_OK==rw_world_get_team_population(w,0,&population) && population.occupied==1 && population.queued==0);
+    /* 新单位引用已移除的指挥中心，满存储触发回收后也不能复用其 ID。 */
+    CHECK(RW_OK==rw_world_add(w,&(rw_unit_state){.id=50,.mass=1}));
+    CHECK(RW_INVALID==rw_world_add(w,&center));
+    rw_world_destroy(w);
+}
+
 static void state_hash_contract(void) {
     rw_world_config cfg={4,8,8,20,20,7,9};
     rw_world *a=NULL,*b=NULL;
     CHECK(RW_OK == rw_world_create(&cfg,&a));
     CHECK(RW_OK == rw_world_create(&cfg,&b));
-    /* 独立按 LE 字段拼接的 4328 字节空世界向量，锁定编码版本而非 C 内存布局。 */
+    /* 独立按 LE 字段拼接的 4332 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x2ccd49bd2c921daa) == empty_hash);
+    CHECK(UINT64_C(0x952cddea88bc75ab) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -391,6 +457,7 @@ int main(void) {
     state_hash_contract();
     economy_contract();
     upgrade_contract();
+    production_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;

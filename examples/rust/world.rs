@@ -128,5 +128,34 @@ fn main() {
             assert_eq!(0,rw_world_get(world.0,1,&mut unit,&mut collision));
             println!("{:08x} {:08x} {:08x}",unit.motion.x.to_bits(),unit.motion.y.to_bits(),status.count);
         }
+        drop(world);
+        assert_eq!(size_of::<TeamPopulation>() as u32, rw_team_population_size());
+        assert_eq!(size_of::<FactoryState>() as u32, rw_factory_state_size());
+        assert_eq!(0, rw_world_create(&config, &mut pointer));
+        let world = OwnedWorld(pointer);
+        let center = UnitState { id: 1, radius: 30., mass: 3000., flags: ORDERABLE | ACTIVE,
+            motion: Motion { x: 200., y: 200., y_scale: 1., ..Default::default() }, ..Default::default() };
+        let health = rw_combat::HealthState {
+            health: 4000., max_health: 4000., build_progress: 1., ..Default::default()
+        };
+        let income = IncomeState { kind: INCOME_COMMAND_CENTER, level: 1, timer: 0. };
+        let account = TeamEconomy { credits: 500., ..Default::default() };
+        assert_eq!(0, rw_world_add(world.0, &center));
+        assert_eq!(0, rw_combat::rw_world_set_health(world.0, 1, &health));
+        assert_eq!(0, rw_world_set_income(world.0, 1, &income));
+        assert_eq!(0, rw_world_set_team_economy(world.0, 0, &account));
+        assert_eq!(0, rw_world_set_team_unit_limit(world.0, 0, 1));
+        assert_eq!(0, rw_world_set_rally(world.0, 1, &Vec2 { x: 300., y: 420. }));
+        assert_eq!(0, rw_world_try_produce_builder(world.0, 1, 0, &mut accepted));
+        assert_eq!(0, rw_world_step(world.0, 499.));
+        let (mut factory, mut population) = (FactoryState::default(), TeamPopulation::default());
+        assert_eq!(0, rw_world_get_factory(world.0, 1, &mut factory));
+        assert_eq!(0, rw_world_get_team_population(world.0, 0, &mut population));
+        assert_eq!((1, 1, 1, 1), (accepted, factory.count, population.queued, population.occupied));
+        assert_eq!(0, rw_world_step(world.0, 1.));
+        let (mut producer, mut order) = (0, MoveOrder::default());
+        assert_eq!(0, rw_world_get_producer_id(world.0, 2, &mut producer));
+        assert_eq!(0, rw_world_get_queued_move(world.0, 2, 1, &mut order));
+        assert_eq!((1, 301., 420.), (producer, order.target.x, order.target.y));
     }
 }

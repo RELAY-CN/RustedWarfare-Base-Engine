@@ -27,6 +27,7 @@ from rw_lifecycle import (TransportRules, set_transport_rules, TRANSPORT_ALLOW_N
 from rw_terrain import (Footprint, TileRect, TileCost, MapTile, MoveOrder, TerrainState, MOVE_AIR,
                         MOVE_LAND, MOVE_WATER, load as load_terrain)
 from rw_world import (CollisionState, UnitFlags, UnitState, WorldConfig, TeamEconomy, IncomeState, UpgradeState,
+                      FactoryState, TeamPopulation,
                       INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER)
 
 
@@ -421,6 +422,44 @@ def upgrade_step_cases(seed, scenes):
                 lines += ["upgrade 1 3 0", "dump"]
             if i == 11:
                 lines += ["upgrade 3 3 0", "upgrade 2 3 0", "dump"]
+            lines += [f"step {bits(delta):08x}", "dump"]
+    return lines
+
+
+def production_step_cases(seed, scenes):
+    """指挥中心真实生产，逐帧核对出厂顺序、人口、移动命令、地形计时和余额。"""
+    rng = random.Random(seed)
+    lines = []
+    for scene in range(scenes):
+        lines.append("new " + hexwords(words(WorldConfig(8, 8, 8, 100, 100, 100, scene))))
+        # 水面出厂场景中部分单位在忽略阻挡期间越过水陆边界。
+        water = scene % 5 == 4
+        shore = water and scene % 2
+        ground = [3 if water and (not shore or tile % 8 < 3) else 1 for tile in range(64)]
+        lines.append("tiles 64" + "".join(f" {flags} 0 0 0 0 0" for flags in ground))
+        for identity in (1, 2):
+            motion = Motion(x=identity * 230 + rng.uniform(-20, 20), y=290 if shore else 230 + rng.uniform(-20, 20), y_scale=1)
+            unit = UnitState(id=identity, team=0, radius=30, mass=3000, flags=UnitFlags.ORDERABLE | UnitFlags.ACTIVE,
+                             motion=motion)
+            health = HealthState(health=4000, max_health=4000, build_progress=1, last_damage_ms=-9999)
+            income = IncomeState(INCOME_COMMAND_CENTER, 1, rng.uniform(-1, 10))
+            lines.append("producer " + hexwords(words(unit) + words(health) + words(income)))
+        start = (3500.125, 1500, 1499.875, 499.875, 9000.25)[scene % 5]
+        account = TeamEconomy(start, 700.25, 989, (0, 1, -2)[scene % 3])
+        lines += ["teamEconomy 0 " + hexwords(words(account)), "incomeMultiplier 3f800000",
+                  f"unitLimit 0 {(4, 2, 3, 1, 5)[scene % 5]}", "dump"]
+        rally = hexwords(words(Vec2(rng.uniform(150, 620), rng.uniform(510, 600))))
+        lines += [f"rally 1 {rally}", "produceBuilder 1 0", "produceBuilder 2 0", "produceBuilder 1 0",
+                  "produceBuilder 2 0", "dump"]
+        for i, delta in enumerate((0, 1, 7, 11, 480, 1, .5, 1, 2, 6, 5, 10, 2, 5, 1, 1, 1)):
+            if i == 2:
+                lines += ["produceBuilder 1 1", "produceBuilder 1 0", "dump"]
+            if i == 3:
+                lines += ["unitLimit 0 1", "produceBuilder 1 0", "dump", "unitLimit 0 5"]
+            if i == 4 and scene % 2:
+                lines += ["clearRally 1", f"rally 2 {rally}"]
+            if i == 7:
+                lines += ["produceBuilder 2 1", "produceBuilder 2 1", "dump"]
             lines += [f"step {bits(delta):08x}", "dump"]
     return lines
 
@@ -915,7 +954,7 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
              include_events=False, include_transforms=False, include_target_timers=False,
              include_transport=False, include_cargo=False, include_fall=False, include_build=False, include_teams=False,
              include_unload=False, include_turrets=False, include_weapons=False, include_flight=False, accounts=(),
-             include_upgrades=False):
+             include_upgrades=False, include_production=False):
     ms, tick = C.c_int32(), C.c_int32()
     if lib.rw_world_clock(world, C.byref(ms), C.byref(tick)) != 0:
         raise RuntimeError("Cannot read clock")
@@ -1105,6 +1144,33 @@ def snapshot(lib, world, created, teams, include_targets, terrain, map_cells, in
             if lib.rw_world_get_upgrade(world, identity, C.byref(order)):
                 raise RuntimeError("Cannot read upgrade state")
             values += words(order)
+    if include_production:
+        for team in sorted(accounts):
+            population = TeamPopulation()
+            if lib.rw_world_get_team_population(world, team, C.byref(population)):
+                raise RuntimeError("Cannot read team population")
+            values += words(population)
+        for identity in created:
+            factory, producer = FactoryState(), C.c_uint32()
+            if (lib.rw_world_get_factory(world, identity, C.byref(factory)) or
+                    lib.rw_world_get_producer_id(world, identity, C.byref(producer))):
+                raise RuntimeError("Cannot read factory or producer")
+            values += words(factory) + [producer.value]
+            if not producer.value:
+                continue
+            state, ground = ObjectState(), TerrainState()
+            if (lib.rw_world_get_object(world, identity, C.byref(state)) or
+                    terrain.rw_world_get_terrain_state(world, identity, C.byref(ground))):
+                raise RuntimeError("Cannot read produced unit")
+            unit = state.unit
+            motion = words(unit.motion)
+            values += motion[:10] + motion[16:18] + [motion[20], bits(unit.radius), bits(ground.ignore_time),
+                                                     unit.spawned_ms, unit.next_query_ms, unit.collision_dirty]
+            for i in range(state.move.count):
+                move = MoveOrder()
+                if terrain.rw_world_get_queued_move(world, identity, i, C.byref(move)):
+                    raise RuntimeError("Cannot read factory exit waypoint")
+                values += words(move.target)
     return hexwords([value & 0xffffffff for value in values])
 
 
@@ -1119,6 +1185,7 @@ _ARG_COUNTS = {
     "teamEconomy": 1 + C.sizeof(TeamEconomy) // 4, "incomeMultiplier": 1, "credit": 2, "spend": 3,
     "producer": (C.sizeof(UnitState) + C.sizeof(HealthState) + C.sizeof(IncomeState)) // 4,
     "income": 1 + C.sizeof(IncomeState) // 4, "upgrade": 3,
+    "unitLimit": 2, "rally": 3, "clearRally": 1, "produceBuilder": 2,
     "randomSeed": 1, "combatStats": 1 + C.sizeof(CombatStats) // 4,
     "new": 7, "add": 51, "custom": 51, "fall": 29, "step": 1, "targetTimer": 2, "attackTimer": 2,
     "targetEligible": 2, "targetProfile": 1 + C.sizeof(TargetProfile) // 4,
@@ -1182,6 +1249,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
     expected, origins, created, teams = [], [], [], set()
     accounts = set()
     include_upgrades = False
+    include_production = False
     command_results = []
     include_targets = False
     include_attachments = False
@@ -1219,6 +1287,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 created, teams = [], set()
                 accounts.clear()
                 include_upgrades = False
+                include_production = False
                 command_results.clear()
                 include_targets = False
                 include_attachments = False
@@ -1235,12 +1304,31 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                 include_teams = False
                 include_unload = False
                 map_cells, pending_lifecycle = 0, {}
-            elif op == "upgrade":
-                identity, level, cancel = uint32_args(tokens, index + 1)
+            elif op in ("upgrade", "produceBuilder"):
+                arguments = uint32_args(tokens, index + 1)
                 accepted = C.c_uint32()
-                status = lib.rw_world_try_upgrade(world, identity, level, cancel, C.byref(accepted))
+                if op == "upgrade":
+                    status = lib.rw_world_try_upgrade(world, *arguments, C.byref(accepted))
+                    include_upgrades = True
+                else:
+                    status = lib.rw_world_try_produce_builder(world, *arguments, C.byref(accepted))
+                    include_production = True
                 command_results.append(accepted.value)
-                include_upgrades = True
+            elif op == "unitLimit":
+                team = int(tokens[0])
+                if not -(1 << 31) <= team < 1 << 31:
+                    raise ValueError(f"Team outside int32 at input {index + 1}")
+                limit, = uint32_args(tokens[1:], index + 1)
+                status = lib.rw_world_set_team_unit_limit(world, team, limit)
+                include_production = True
+            elif op in ("rally", "clearRally"):
+                identity, = uint32_args(tokens[:1], index + 1)
+                try:
+                    point = C.byref(decode(tokens[1:], Vec2)) if op == "rally" else None
+                except (ValueError, struct.error) as error:
+                    raise ValueError(f"Invalid rally at input {index + 1}") from error
+                status = lib.rw_world_set_rally(world, identity, point)
+                include_production = True
             elif op in ("teamEconomy", "incomeMultiplier", "credit", "spend", "income"):
                 try:
                     if op == "incomeMultiplier":
@@ -1301,6 +1389,14 @@ def run_commands(lib, terrain, lines, *, on_state=None):
             elif op == "step":
                 delta = struct.unpack("<f", struct.pack("<I", int(tokens[0], 16)))[0]
                 status = lib.rw_world_step(world, delta)
+                if not status and include_production:
+                    known = set(created)
+                    for ordinal in range(lib.rw_world_count(world)):
+                        identity = C.c_uint32()
+                        if lib.rw_world_id_at(world, ordinal, C.byref(identity)):
+                            raise RuntimeError("Cannot enumerate produced units")
+                        if identity.value not in known:
+                            created.append(identity.value)
             elif op == "tiles":
                 map_cells = int(tokens[0])
                 raw = bytes(int(v) & 255 for v in tokens[1:])
@@ -1518,7 +1614,7 @@ def run_commands(lib, terrain, lines, *, on_state=None):
                                              include_attachments, include_events, include_transforms, include_target_timers,
                                              include_transport, include_cargo, include_fall, include_build, include_teams,
                                              include_unload, include_turrets, include_weapons, include_flight, accounts,
-                                             include_upgrades))
+                                             include_upgrades, include_production))
                     if command_results:
                         expected[-1] += " " + hexwords(command_results)
                         command_results.clear()
@@ -1573,6 +1669,8 @@ def run(args, output, report):
         lines = economy_step_cases(args.seed, args.scenes)
     elif args.upgrade_step:
         lines = upgrade_step_cases(args.seed, args.scenes)
+    elif args.production_step:
+        lines = production_step_cases(args.seed, args.scenes)
     elif args.weapon_step or args.flight_step:
         lines = weapon_step_cases(args.seed, args.scenes, args.flight_step)
     elif args.target_validity_step:
@@ -1637,6 +1735,7 @@ def main():
     parser.add_argument("--flight-step", action="store_true", help="Compare acceleration, ballistic flight, retargeting and impacts")
     parser.add_argument("--economy-step", action="store_true", help="Compare resource building income, team balances and payments")
     parser.add_argument("--upgrade-step", action="store_true", help="Compare resource building orders, refunds and upgrades")
+    parser.add_argument("--production-step", action="store_true", help="Compare command centers, queues and builder spawns")
     parser.add_argument("--cargo-death", action="store_true", help="Compare nonempty cargo clearing, death/removal ordering and deferred passenger death")
     parser.add_argument("--cargo-transfer", action="store_true", help="Compare direct cargo entry, removal and paired transport events")
     parser.add_argument("--cargo-load", action="store_true", help="Compare eligibility, slot usage and checked transport entry")
@@ -1650,7 +1749,8 @@ def main():
             args.attachment_transport, args.attachment_cargo, args.attachment_build, args.cargo_death,
             args.health_death, args.death_fall, args.cargo_transfer, args.cargo_load, args.cargo_team,
             args.cargo_unload, args.target_timer_step, args.target_validity_step, args.target_auto_search_step,
-            args.turret_step, args.weapon_step, args.flight_step, args.economy_step, args.upgrade_step)) > 1:
+            args.turret_step, args.weapon_step, args.flight_step, args.economy_step, args.upgrade_step,
+            args.production_step)) > 1:
         parser.error("Choose one lifecycle scenario family")
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / ".local"):
@@ -1671,6 +1771,7 @@ def main():
               "flight_step": args.flight_step,
               "economy_step": args.economy_step,
               "upgrade_step": args.upgrade_step,
+              "production_step": args.production_step,
               "cargo_death": args.cargo_death,
               "cargo_transfer": args.cargo_transfer,
               "cargo_load": args.cargo_load, "cargo_team": args.cargo_team,

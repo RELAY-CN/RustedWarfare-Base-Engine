@@ -145,6 +145,47 @@ public final class World {
                     System.out.printf("%08x %08x %08x%n",RwWorld.word(unit,RwWorld.X),RwWorld.word(unit,RwWorld.Y),RwWorld.word(status,2));
                 }
             }
+            try (var world = new RwWorld(Path.of(args[0]), config)) {
+                var center = arena.allocate(RwWorld.UNIT);
+                RwWorld.putInt(center, RwWorld.ID, 1);
+                RwWorld.putInt(center, RwWorld.FLAGS, RwWorld.ORDERABLE | RwWorld.ACTIVE);
+                RwWorld.putFloat(center, RwWorld.RADIUS, 30);
+                RwWorld.putFloat(center, RwWorld.MASS, 3000);
+                RwWorld.putFloat(center, RwWorld.X, 200);
+                RwWorld.putFloat(center, RwWorld.Y, 200);
+                RwWorld.putFloat(center, RwWorld.Y_SCALE, 1);
+                world.add(center);
+                var health = arena.allocate(RwCombat.HEALTH);
+                RwWorld.putFloat(health, 0, 4000);
+                RwWorld.putFloat(health, 1, 4000);
+                RwWorld.putFloat(health, 7, 1);
+                world.setHealth(1, health);
+                world.setIncome(1, arena.allocateFrom(JAVA_INT, RwWorld.INCOME_COMMAND_CENTER, 1, 0));
+                var economy = arena.allocate(RwWorld.TEAM_ECONOMY);
+                economy.set(JAVA_DOUBLE, 0, 500);
+                world.setTeamEconomy(0, economy);
+                world.setTeamUnitLimit(0, 1);
+                world.setRally(1, arena.allocateFrom(JAVA_FLOAT, 300f, 420f));
+                var accepted = arena.allocate(JAVA_INT);
+                world.tryProduceBuilder(1, false, accepted);
+                world.step(499);
+                var factory = arena.allocate(RwWorld.FACTORY_STATE);
+                var population = arena.allocate(RwWorld.TEAM_POPULATION);
+                world.getFactory(1, factory);
+                world.getTeamPopulation(0, population);
+                if (RwWorld.word(accepted, 0) != 1 || RwWorld.word(factory, 0) != 1 ||
+                    RwWorld.word(population, 1) != 1 || RwWorld.word(population, 2) != 1) {
+                    throw new AssertionError("Builder order mismatch");
+                }
+                world.step(1);
+                var producer = arena.allocate(JAVA_INT);
+                var move = arena.allocate(RwWorld.MOVE_ORDER);
+                world.getProducerId(2, producer);
+                world.getQueuedMove(2, 1, move);
+                if (RwWorld.word(producer, 0) != 1 || move.get(JAVA_FLOAT, 0) != 301 || move.get(JAVA_FLOAT, 4) != 420) {
+                    throw new AssertionError("Builder exit order mismatch");
+                }
+            }
         }
     }
 }

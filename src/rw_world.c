@@ -23,7 +23,8 @@ typedef struct rw_world_entry {
     uint64_t creation_order;
     rw_health_state health;
     rw_income_state income;
-    rw_upgrade_state upgrade;
+    rw_factory_state factory;
+    uint32_t producer_id;
     float paid_build_progress;
     rw_target_state targets;
     rw_target_profile target_profile;
@@ -96,6 +97,7 @@ typedef struct rw_world_bank {
     rw_queued_event *events;
     uint32_t event_count, event_capacity;
     uint64_t last_created;
+    uint32_t last_unit_id;
     rw_projectile_list shots;
     rw_team_economy accounts[TEAM_SLOTS];
 } rw_world_bank;
@@ -108,6 +110,13 @@ struct rw_path_job {
     rw_path_job *next, **link;
 };
 
+/* 帧内扩容先保留旧数组，失败时连同原回收时机一起恢复。数组中的对象资源由事务处理。 */
+typedef struct rw_unit_storage {
+    rw_world_entry *current, *pending;
+    uint32_t *order, *table, *queue;
+    uint32_t capacity, table_size;
+} rw_unit_storage;
+
 /* 帧中规划使用新 tick 和已更新单位的位置。成功后才释放旧代价层与旧路线。 */
 typedef struct rw_path_frame {
     rw_tile_cost *old_layers[RW_MOVE_TYPE_COUNT];
@@ -115,6 +124,8 @@ typedef struct rw_path_frame {
     uint8_t clearance_changes[RW_MOVE_TYPE_COUNT], building_changes[RW_MOVE_TYPE_COUNT];
     int routes_changed, search_index_ready;
     uint32_t next_shot, kept_shots;
+    uint32_t initial_count, initial_used;
+    rw_unit_storage old_storage;
 } rw_path_frame;
 
 struct rw_world {
@@ -125,6 +136,7 @@ struct rw_world {
     int32_t random_seed;
     float income_multiplier;
     uint8_t account_index[TEAM_SLOTS], account_count;
+    uint32_t unit_limits[TEAM_SLOTS];
     uint32_t *order, *table, *queue;
     rw_world_bank current, pending;
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
@@ -143,6 +155,7 @@ static void begin_step(rw_world *w);
 static void commit_step(rw_world *w, int32_t time_ms, int32_t tick);
 static int32_t remove_active_object(rw_world *w, uint32_t slot);
 static int32_t detach_pending(rw_world *w, uint32_t slot);
+static int32_t spawn_builder(rw_world *w, const rw_world_entry *center);
 static void discard_event_changes(rw_world *w);
 static void object_view(const rw_world_entry *entry, rw_object_state *state);
 
@@ -237,6 +250,7 @@ _Static_assert(sizeof(rw_unit_state) == 152, "unit ABI layout");
 _Static_assert(sizeof(rw_collision_state) == 100, "collision ABI layout");
 _Static_assert(sizeof(rw_team_economy)==24 && sizeof(rw_income_state)==12,"economy ABI layout");
 _Static_assert(sizeof(rw_upgrade_state)==12,"upgrade ABI layout");
+_Static_assert(sizeof(rw_factory_state)==24 && sizeof(rw_team_population)==12,"factory ABI layout");
 _Static_assert(sizeof(rw_lifecycle_state) == 24, "lifecycle ABI layout");
 _Static_assert(sizeof(rw_object_state) == 416, "object ABI layout");
 _Static_assert(sizeof(rw_attachment_state) == 28, "attachment ABI layout");
@@ -248,6 +262,8 @@ uint32_t rw_collision_state_size(void) { return (uint32_t)sizeof(rw_collision_st
 uint32_t rw_team_economy_size(void) { return (uint32_t)sizeof(rw_team_economy); }
 uint32_t rw_income_state_size(void) { return (uint32_t)sizeof(rw_income_state); }
 uint32_t rw_upgrade_state_size(void) { return (uint32_t)sizeof(rw_upgrade_state); }
+uint32_t rw_factory_state_size(void) { return (uint32_t)sizeof(rw_factory_state); }
+uint32_t rw_team_population_size(void) { return (uint32_t)sizeof(rw_team_population); }
 uint32_t rw_lifecycle_state_size(void) { return (uint32_t)sizeof(rw_lifecycle_state); }
 uint32_t rw_object_state_size(void) { return (uint32_t)sizeof(rw_object_state); }
 uint32_t rw_attachment_state_size(void) { return (uint32_t)sizeof(rw_attachment_state); }
@@ -303,19 +319,28 @@ static uint32_t hash_id(uint32_t id) {
 
 static int32_t find_slot(const rw_world *world, uint32_t id) {
     if (!id) return -1;
+    /* 帧内生成的单位可参与寻路和碰撞，宿主回调只能读到提交前的对象。 */
+    const rw_world_entry *entries=world->frame && !world->callback_depth ? world->pending.entries : world->current.entries;
     uint32_t index = hash_id(id) & (world->table_size - 1u);
     while (world->table[index]) {
         uint32_t slot = world->table[index] - 1u;
-        if (world->current.entries[slot].unit.id == id) return (int32_t)slot;
+        if (entries[slot].unit.id == id) return (int32_t)slot;
         index = (index + 1u) & (world->table_size - 1u);
     }
     return -1;
 }
 
 static void index_slot(rw_world *w, uint32_t slot) {
-    uint32_t index = hash_id(w->current.entries[slot].unit.id) & (w->table_size - 1u);
+    const rw_world_bank *bank=w->frame ? &w->pending : &w->current;
+    uint32_t index = hash_id(bank->entries[slot].unit.id) & (w->table_size - 1u);
     while (w->table[index]) index = (index + 1u) & (w->table_size - 1u);
     w->table[index] = slot + 1u;
+}
+
+static void rebuild_index(rw_world *w) {
+    const rw_world_bank *bank=w->frame ? &w->pending : &w->current;
+    memset(w->table,0,w->table_size*sizeof(*w->table));
+    for (uint32_t i=0; i<w->used; ++i) if (bank->entries[i].unit.id) index_slot(w,i);
 }
 
 static void mark_reference(rw_world *w, uint32_t id, uint32_t *length) {
@@ -352,10 +377,11 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         mark_reference(w,w->current.events[i].source_id,&length);
     }
     /* 添加中的单位也是根；它可能引用刚从世界移除、尚未回收的对象。 */
-    mark_unit_references(w, incoming, &length);
+    if (incoming) mark_unit_references(w, incoming, &length);
     for (uint32_t i = 0; i < length; ++i) {
         rw_world_entry *e = &w->current.entries[w->queue[i]];
         mark_unit_references(w, &e->unit, &length);
+        mark_reference(w,e->producer_id,&length);
         if (e->has_health) mark_reference(w,e->health.last_attacker_id,&length);
         mark_reference(w,e->targets.attack_target_id,&length);
         mark_reference(w,e->attachment.parent_id,&length);
@@ -371,39 +397,62 @@ static void collect_unreferenced(rw_world *w, const rw_unit_state *incoming) {
         for (uint32_t j = 0; j < RW_NEIGHBOR_CAPACITY; ++j)
             mark_reference(w, e->collision.neighbors.ids[j], &length);
     }
-    memset(w->table, 0, w->table_size * sizeof(*w->table));
     for (uint32_t i = 0; i < w->used; ++i) {
         if (!w->current.entries[i].marked) {
             free_entry_resources(&w->current.entries[i]);
-            w->current.entries[i].unit.id = 0;
+            w->current.entries[i]=(rw_world_entry){0};
         }
-        else index_slot(w, i);
     }
+    rebuild_index(w);
+}
+
+static rw_unit_storage replace_storage(rw_world *w, rw_unit_storage next) {
+    rw_unit_storage previous={w->current.entries,w->pending.entries,w->order,w->table,w->queue,
+                              w->storage_capacity,w->table_size};
+    w->current.entries=next.current;
+    w->pending.entries=next.pending;
+    w->order=next.order;
+    w->table=next.table;
+    w->queue=next.queue;
+    w->storage_capacity=next.capacity;
+    w->table_size=next.table_size;
+    return previous;
+}
+
+static void free_storage(rw_unit_storage buffers) {
+    free(buffers.current); free(buffers.pending);
+    free(buffers.order); free(buffers.table); free(buffers.queue);
 }
 
 static int32_t reserve_slot(rw_world *w, const rw_unit_state *incoming, uint32_t *slot) {
     if (w->used < w->storage_capacity) { *slot = w->used++; return RW_OK; }
-    collect_unreferenced(w, incoming);
+    /* 回收会释放已提交的资源。生产帧将回收推迟到提交成功之后。 */
+    if (!w->frame) collect_unreferenced(w, incoming);
+    const rw_world_bank *bank=w->frame ? &w->pending : &w->current;
     for (uint32_t i = 0; i < w->used; ++i)
-        if (!w->current.entries[i].unit.id) { *slot = i; return RW_OK; }
+        if (!bank->entries[i].unit.id) { *slot = i; return RW_OK; }
     if (w->storage_capacity > UINT32_C(0x10000000)) return RW_ALLOCATION;
     uint32_t capacity = w->storage_capacity * 2u;
     uint32_t table_size = w->table_size * 2u;
     if (SIZE_MAX / capacity < sizeof(rw_world_entry)) return RW_ALLOCATION;
-    rw_world_entry *current = calloc(capacity, sizeof(*current));
-    rw_world_entry *pending = calloc(capacity, sizeof(*pending));
-    uint32_t *table = calloc(table_size, sizeof(*table));
-    uint32_t *queue = calloc(capacity, sizeof(*queue));
-    if (!current || !pending || !table || !queue) {
-        free(current); free(pending); free(table); free(queue);
+    rw_unit_storage next={.capacity=capacity,.table_size=table_size};
+    next.current=calloc(capacity,sizeof(*next.current));
+    next.pending=calloc(capacity,sizeof(*next.pending));
+    next.table=calloc(table_size,sizeof(*next.table));
+    next.queue=calloc(capacity,sizeof(*next.queue));
+    next.order=calloc(capacity,sizeof(*next.order));
+    if (!next.current || !next.pending || !next.table || !next.queue || !next.order) {
+        free_storage(next);
         return RW_ALLOCATION;
     }
-    memcpy(current, w->current.entries, w->used * sizeof(*current));
-    free(w->current.entries); free(w->pending.entries); free(w->table); free(w->queue);
-    w->current.entries = current; w->pending.entries = pending;
-    w->table = table; w->queue = queue;
-    w->storage_capacity = capacity; w->table_size = table_size;
-    for (uint32_t i = 0; i < w->used; ++i) index_slot(w, i);
+    memcpy(next.current,w->current.entries,w->used*sizeof(*next.current));
+    if (w->frame) memcpy(next.pending,w->pending.entries,w->used*sizeof(*next.pending));
+    memcpy(next.order,w->order,w->count*sizeof(*next.order));
+    rw_unit_storage old=replace_storage(w,next);
+    /* 每座工厂每帧至多出厂一个单位，帧首工厂数不超过原容量，一次翻倍足够。 */
+    if (w->frame) w->frame->old_storage=old;
+    else free_storage(old);
+    rebuild_index(w);
     *slot = w->used++;
     return RW_OK;
 }
@@ -485,36 +534,50 @@ void rw_world_destroy(rw_world *world) {
         free(world->layers[i]);
         free(world->groups[i]);
     }
-    free(world->table); free(world->order); free(world->queue);
+    free_storage(replace_storage(world,(rw_unit_storage){0}));
     free(world->ground_flags);
     free(world->current.events);
     free(world->current.shots.items);
-    free(world->current.entries); free(world->pending.entries); free(world);
+    free(world);
 }
 
-int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
-    if (!world || world->callback_depth || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
-    if (world->count == world->config.capacity || world->current.last_created==UINT64_MAX) return RW_CAPACITY;
-    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+static int32_t add_unit(rw_world *world, const rw_unit_state *unit, rw_world_entry **added) {
+    rw_world_bank *bank=world->frame ? &world->pending : &world->current;
+    if (bank->last_created==UINT64_MAX) return RW_CAPACITY;
+    if (world->count>=world->config.capacity) {
+        if (!world->frame) return RW_CAPACITY;
+        /* 本帧死亡的对象要等提交才从 order 中移除，已释放的活单位名额立即生效。 */
+        uint32_t alive=0;
+        for (uint32_t i=0; i<world->count; ++i) alive+=bank->entries[world->order[i]].listed;
+        if (alive>=world->config.capacity) return RW_CAPACITY;
+    }
     uint32_t slot;
     int32_t status = reserve_slot(world, unit, &slot);
     if (status != RW_OK) return status;
-    rw_world_entry *e = &world->current.entries[slot];
-    *e = (rw_world_entry){.unit=*unit, .creation_order=++world->current.last_created,
+    rw_world_entry *e = &bank->entries[slot];
+    *e = (rw_world_entry){.unit=*unit, .creation_order=++bank->last_created,
                           .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
                           .paid_build_progress=1, .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
                           .terrain={.movement_type=RW_MOVE_LAND}, .transport={.slots_needed=1},
                           .unload={.angle=180,.move_distance=70},
                           .previous=-1, .next=-1, .listed=1, .present=1,
-                          .object_previous=world->current.object_tail, .object_next=-1};
-    if (world->current.object_tail < 0) world->current.object_head = (int32_t)slot;
-    else world->current.entries[world->current.object_tail].object_next = (int32_t)slot;
-    world->current.object_tail = (int32_t)slot;
-    ++world->current.object_count;
+                          .object_previous=bank->object_tail, .object_next=-1};
+    if (bank->object_tail < 0) bank->object_head = (int32_t)slot;
+    else bank->entries[bank->object_tail].object_next = (int32_t)slot;
+    bank->object_tail = (int32_t)slot;
+    ++bank->object_count;
+    if (unit->id>bank->last_unit_id) bank->last_unit_id=unit->id;
     index_slot(world, slot);
     world->order[world->count++] = slot;
+    if (added) *added=e;
     /* 新单位先进入世界列表；空间索引在原版对应帧阶段统一更新。 */
     return RW_OK;
+}
+
+int32_t rw_world_add(rw_world *world, const rw_unit_state *unit) {
+    if (!world || world->callback_depth || !valid_unit(unit) || find_slot(world, unit->id) >= 0) return RW_INVALID;
+    if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
+    return add_unit(world,unit,NULL);
 }
 
 int32_t rw_world_set(rw_world *world, const rw_unit_state *unit) {
@@ -556,7 +619,10 @@ int32_t rw_world_remove(rw_world *world, uint32_t id) {
     return remove_active_object(world,(uint32_t)slot);
 }
 
-uint32_t rw_world_count(const rw_world *world) { return world ? world->count : 0; }
+uint32_t rw_world_count(const rw_world *world) {
+    if (!world) return 0;
+    return world->frame ? world->frame->initial_count : world->count;
+}
 
 /* 索引从一开始，零表示尚未装入。帧只复制已配置的队伍，按队号访问和编码。 */
 static int32_t account_slot(const rw_world *w, int32_t team) {
@@ -573,6 +639,7 @@ int32_t rw_world_set_team_economy(rw_world *w, int32_t team, const rw_team_econo
     if (slot==RW_NOT_FOUND) {
         slot=w->account_count++;
         w->account_index[team-FIRST_TEAM]=w->account_count;
+        w->unit_limits[slot]=w->config.capacity;
     }
     w->current.accounts[slot]=*economy;
     return RW_OK;
@@ -609,8 +676,8 @@ int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *inc
     } else if (!(entry->unit.flags&RW_UNIT_ORDERABLE) || !income->level || income->level>3 ||
                (income->kind==RW_INCOME_COMMAND_CENTER && income->level!=1)) return RW_INVALID;
     if (entry->income.kind!=income->kind || entry->income.level!=income->level) {
-        if (entry->upgrade.target_level) return RW_INVALID;
-        entry->upgrade=(rw_upgrade_state){0};
+        if (entry->factory.count) return RW_INVALID;
+        entry->factory=(rw_factory_state){0};
     }
     entry->income=*income;
     return RW_OK;
@@ -650,48 +717,123 @@ int32_t rw_world_try_spend_credits(rw_world *w, int32_t team, double amount, uin
     return RW_OK;
 }
 
-/* 每种资源建筑只允许购买当前等级的下一档，排队期间类型和等级固定。 */
-static const struct { double cost; float rate, health; } upgrades[][2]={
+int32_t rw_world_set_team_unit_limit(rw_world *w, int32_t team, uint32_t limit) {
+    if (!w || w->callback_depth || limit>INT32_MAX) return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot<0) return slot;
+    w->unit_limits[slot]=limit;
+    return RW_OK;
+}
+
+int32_t rw_world_get_team_population(const rw_world *w, int32_t team, rw_team_population *population) {
+    if (!w || !population) return RW_INVALID;
+    int32_t slot=account_slot(w,team);
+    if (slot<0) return slot;
+    uint64_t units=0,queued=0;
+    for (uint32_t i=0; i<w->used; ++i) {
+        const rw_world_entry *entry=&w->current.entries[i];
+        if (entry->unit.team!=team) continue;
+        if (entry->income.kind==RW_INCOME_COMMAND_CENTER) queued+=entry->factory.count;
+        if (entry->team_registered && !entry->income.kind && entry->footprint.kind!=RW_FOOTPRINT_BUILDING) ++units;
+    }
+    if (units+queued>UINT32_MAX) return RW_CAPACITY;
+    *population=(rw_team_population){w->unit_limits[slot],(uint32_t)(units+queued),(uint32_t)queued};
+    return RW_OK;
+}
+
+/* 每种资源建筑在当前等级只有一种订单，排队期间类型和等级固定。 */
+static const struct { double cost; float rate, health; } factory_orders[][2]={
     [RW_INCOME_EXTRACTOR]={{1200,.0006f,200},{2500,.0003f,1000}},
-    [RW_INCOME_FABRICATOR]={{3000,.0003f,500},{5000,.0002f,1300}}
+    [RW_INCOME_FABRICATOR]={{3000,.0003f,500},{5000,.0002f,1300}},
+    [RW_INCOME_COMMAND_CENTER]={{500,.002f,0}}
 };
 
-static int32_t refund_upgrade(rw_world *w, rw_world_bank *bank, rw_world_entry *entry) {
+static int32_t refund_orders(rw_world *w, rw_world_bank *bank, rw_world_entry *entry, uint32_t count) {
     int32_t slot=account_slot(w,entry->unit.team);
     if (slot<0) return slot;
     if (rw_check_float_environment()!=RW_OK) return RW_FLOAT_ENV;
     /* 原版退费直接加回造价，绕过收入倍率和余额上限，工厂进度保留至下个有效帧。 */
-    bank->accounts[slot].credits+=upgrades[entry->income.kind][entry->income.level-1].cost;
-    entry->upgrade.target_level=0;
-    entry->upgrade.item_progress=0;
+    double cost=factory_orders[entry->income.kind][entry->income.level-1].cost;
+    for (uint32_t i=0; i<count; ++i) bank->accounts[slot].credits+=cost;
+    entry->factory.count-=count;
+    if (!entry->factory.count) entry->factory.item_progress=0;
     return RW_OK;
 }
 
-int32_t rw_world_try_upgrade(rw_world *w, uint32_t id, uint32_t target_level,
-                             uint32_t cancel, uint32_t *accepted) {
-    if (!w || w->callback_depth || !accepted || target_level<2 || target_level>3 || cancel>1) return RW_INVALID;
+static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, uint32_t cancel, uint32_t *accepted) {
+    if (!w || w->callback_depth || !accepted || cancel>1) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
     rw_world_entry *entry=&w->current.entries[slot];
     if (!entry->listed || !entry->has_health || entry->health.dead) return RW_NOT_FOUND;
     rw_income_state *income=&entry->income;
-    if ((income->kind!=RW_INCOME_EXTRACTOR && income->kind!=RW_INCOME_FABRICATOR) ||
-        target_level!=income->level+1 || entry->upgrade.target_level!=(cancel ? target_level : 0u)) {
+    rw_factory_state *queue=&entry->factory;
+    int builder=income->kind==RW_INCOME_COMMAND_CENTER;
+    if (income->kind==RW_INCOME_NONE || (cancel && !queue->count) ||
+        (builder ? target_level!=0 : target_level!=income->level+1 || (!cancel && queue->count))) {
         *accepted=0;
         return RW_OK;
     }
     if (cancel) {
-        int32_t result=refund_upgrade(w,&w->current,entry);
+        int32_t result=refund_orders(w,&w->current,entry,1);
         if (result!=RW_OK) return result;
         *accepted=1;
     } else {
-        double cost=upgrades[income->kind][income->level-1].cost;
+        if (builder) {
+            rw_team_population population;
+            int32_t status=rw_world_get_team_population(w,entry->unit.team,&population);
+            if (status!=RW_OK) return status;
+            if (population.occupied>=population.limit) {
+                *accepted=0;
+                return RW_OK;
+            }
+        }
+        double cost=factory_orders[income->kind][income->level-1].cost;
         int32_t result=rw_world_try_spend_credits(w,entry->unit.team,cost,accepted);
         if (result!=RW_OK || !*accepted) return result;
-        entry->upgrade.target_level=target_level;
-        entry->upgrade.item_progress=-1;
+        if (!queue->count) queue->item_progress=-1;
+        ++queue->count;
     }
     if (entry->lifecycle_enabled) entry->team_registered=1;
+    return RW_OK;
+}
+
+int32_t rw_world_try_upgrade(rw_world *w, uint32_t id, uint32_t target_level,
+                             uint32_t cancel, uint32_t *accepted) {
+    if (target_level<2 || target_level>3) return RW_INVALID;
+    return factory_order(w,id,target_level,cancel,accepted);
+}
+
+int32_t rw_world_try_produce_builder(rw_world *w, uint32_t id, uint32_t cancel, uint32_t *accepted) {
+    return factory_order(w,id,0,cancel,accepted);
+}
+
+int32_t rw_world_set_rally(rw_world *w, uint32_t id, const rw_vec2 *point) {
+    if (!w || w->callback_depth || (point && (!rw_finite_game_value(point->x) || !rw_finite_game_value(point->y))))
+        return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    rw_world_entry *entry=&w->current.entries[slot];
+    if (!entry->listed || (entry->unit.flags&RW_UNIT_DEAD)) return RW_NOT_FOUND;
+    if (entry->income.kind!=RW_INCOME_COMMAND_CENTER) return RW_INVALID;
+    entry->factory.has_rally=point!=NULL;
+    entry->factory.rally=point ? *point : (rw_vec2){0};
+    return RW_OK;
+}
+
+int32_t rw_world_get_factory(const rw_world *w, uint32_t id, rw_factory_state *state) {
+    if (!w || !state) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *state=w->current.entries[slot].factory;
+    return RW_OK;
+}
+
+int32_t rw_world_get_producer_id(const rw_world *w, uint32_t id, uint32_t *producer_id) {
+    if (!w || !producer_id) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0) return RW_NOT_FOUND;
+    *producer_id=w->current.entries[slot].producer_id;
     return RW_OK;
 }
 
@@ -699,7 +841,35 @@ int32_t rw_world_get_upgrade(const rw_world *w, uint32_t id, rw_upgrade_state *s
     if (!w || !state) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
-    *state=w->current.entries[slot].upgrade;
+    const rw_world_entry *entry=&w->current.entries[slot];
+    const rw_factory_state *queue=&entry->factory;
+    if (entry->income.kind==RW_INCOME_COMMAND_CENTER) *state=(rw_upgrade_state){0};
+    else *state=(rw_upgrade_state){queue->count ? entry->income.level+1 : 0,queue->progress,queue->item_progress};
+    return RW_OK;
+}
+
+static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
+    rw_income_state *income=&entry->income;
+    rw_factory_state *order=&entry->factory;
+    /* 工厂先推进队首，完工帧按新等级入账。取消后立即重下单从零开始。 */
+    if (!order->count) {
+        order->progress=0;
+        return RW_OK;
+    }
+    uint32_t tier=income->level-1;
+    if (order->item_progress<0) order->progress=0;
+    order->progress+=factory_orders[income->kind][tier].rate*delta;
+    order->item_progress=order->progress;
+    if (order->progress<1) return RW_OK;
+    --order->count;
+    order->progress=0;
+    order->item_progress=order->count ? -1.0f : 0.0f;
+    if (income->kind==RW_INCOME_COMMAND_CENTER) return spawn_builder(w,entry);
+    float bonus=factory_orders[income->kind][tier].health;
+    entry->health.health+=bonus;
+    entry->health.max_health+=bonus;
+    if (!rw_valid_health(&entry->health)) return RW_INVALID;
+    ++income->level;
     return RW_OK;
 }
 
@@ -710,22 +880,6 @@ static int32_t step_income(rw_world *w, rw_world_entry *entry, float delta) {
         [RW_INCOME_COMMAND_CENTER]={18}
     };
     rw_income_state *income=&entry->income;
-    rw_upgrade_state *order=&entry->upgrade;
-    /* 工厂先推进队首，完工帧按新等级入账。取消后立即重下单从零开始。 */
-    if (order->target_level) {
-        uint32_t tier=income->level-1;
-        if (order->item_progress<0) order->progress=0;
-        order->progress+=upgrades[income->kind][tier].rate*delta;
-        order->item_progress=order->progress;
-        if (order->progress>=1) {
-            float bonus=upgrades[income->kind][tier].health;
-            entry->health.health+=bonus;
-            entry->health.max_health+=bonus;
-            if (!rw_valid_health(&entry->health)) return RW_INVALID;
-            income->level=order->target_level;
-            *order=(rw_upgrade_state){0};
-        }
-    } else order->progress=0;
     income->timer+=delta;
     /* 原版每次更新最多结算一个周期，超过的时间留给后续帧。 */
     const float period=10.0f;
@@ -759,7 +913,7 @@ int32_t rw_world_set_health(rw_world *w, uint32_t id, const rw_health_state *sta
     if (state->last_attacker_id && find_slot(w,state->last_attacker_id) < 0) return RW_NOT_FOUND;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     rw_world_entry *e = &w->current.entries[slot];
-    if ((e->lifecycle_enabled || e->upgrade.target_level) && state->dead != e->health.dead) return RW_INVALID;
+    if ((e->lifecycle_enabled || e->factory.count) && state->dead != e->health.dead) return RW_INVALID;
     e->health = *state;
     e->has_health = 1;
     e->unit.flags &= ~(uint32_t)RW_UNIT_DEAD;
@@ -2196,8 +2350,9 @@ static int32_t request_unit_path(rw_world *w, uint32_t id, rw_vec2 target,
                                  const rw_unit_path_options *options, int plan) {
     if (!w || !options || !rw_finite_game_value(target.x) || !rw_finite_game_value(target.y)) return RW_INVALID;
     int32_t slot = find_slot(w,id);
-    if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
+    if (slot < 0) return RW_NOT_FOUND;
     rw_world_entry *e = &(w->frame ? w->pending.entries : w->current.entries)[slot];
+    if (!e->listed) return RW_NOT_FOUND;
     if (!(e->unit.flags & RW_UNIT_ORDERABLE) || options->allow_reverse > 1) return RW_INVALID;
     if (rw_check_float_environment() != RW_OK) return RW_FLOAT_ENV;
     const rw_motion *motion = &e->unit.motion;
@@ -2795,8 +2950,8 @@ static int32_t lifecycle_pending(rw_world *w, uint32_t root, uint64_t *last_grou
         /* 子槽倒序清理完后，父对象才解除自己的挂载。ci() 绕过类型死亡回调。 */
         int32_t result = detach_pending(w,slot);
         if (result != RW_OK) return result;
-        if (e->upgrade.target_level) {
-            result=refund_upgrade(w,&w->pending,e);
+        if (e->factory.count) {
+            result=refund_orders(w,&w->pending,e,e->factory.count);
             if (result!=RW_OK) return result;
         }
         if (slot != root || operation == KILL_OBJECT || operation == FORCE_REMOVE_OBJECT) {
@@ -3243,7 +3398,7 @@ int32_t rw_world_get_terrain_state(const rw_world *w, uint32_t id, rw_terrain_st
 
 int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t *id) {
     if (!world || !id) return RW_INVALID;
-    if (ordinal >= world->count) return RW_NOT_FOUND;
+    if (ordinal >= rw_world_count(world)) return RW_NOT_FOUND;
     *id = world->current.entries[world->order[ordinal]].unit.id;
     return RW_OK;
 }
@@ -3267,6 +3422,7 @@ static void begin_step(rw_world *w) {
     w->pending.event_count = w->current.event_count;
     w->pending.event_capacity = w->current.event_capacity;
     w->pending.last_created = w->current.last_created;
+    w->pending.last_unit_id = w->current.last_unit_id;
     w->pending.shots = w->current.shots;
 }
 
@@ -3958,6 +4114,55 @@ static int32_t over_liquid(const rw_world *w, const rw_motion *motion, int *liqu
     return RW_OK;
 }
 
+static int32_t spawn_builder(rw_world *w, const rw_world_entry *center) {
+    const rw_unit_state *parent=&center->unit;
+    const rw_factory_state *factory=&center->factory;
+    uint32_t id=w->pending.last_unit_id;
+    do {
+        if (++id==0) id=1;
+    } while (find_slot(w,id)>=0);
+    rw_unit_state unit={
+        .id=id,.team=parent->team,.radius=10,.mass=3000,
+        .flags=RW_UNIT_MOBILE|RW_UNIT_ORDERABLE|RW_UNIT_CAN_MOVE|RW_UNIT_COLLIDABLE|RW_UNIT_ACTIVE|RW_UNIT_REFRESH_POSITION,
+        .motion={.x=parent->motion.x,.y=parent->motion.y+5,.heading=90,.acceleration=.04f,
+                 .deceleration=.1f,.y_scale=1,.turn_acceleration=.35f},
+        .spawned_ms=w->frame->time_ms,.next_query_ms=-9999
+    };
+    int liquid;
+    int32_t status=over_liquid(w,&unit.motion,&liquid);
+    if (status!=RW_OK) return status;
+    /* 出厂航点相对工厂中心计算。设置集结点时先短距离驶离，再向集结点右侧一单位移动。 */
+    float distance=parent->radius*(factory->has_rally ? 2.0f : 3.0f);
+    float cosine=rw_cos_deg(unit.motion.heading),sine=rw_sin_deg(unit.motion.heading);
+    rw_move_order exit_order={{parent->motion.x+cosine*distance,parent->motion.y+sine*distance},0};
+    rw_move_order rally={factory->rally,0};
+    if (factory->has_rally) rally.target.x+=1;
+    else {
+        exit_order.target.x-=sine;
+        exit_order.target.y+=cosine;
+    }
+    if (!valid_unit(&unit) || !valid_move_order(&exit_order) || !valid_move_order(&rally)) return RW_INVALID;
+    /* 扩容可能移动两个数组，加入后只使用已保存的值。 */
+    uint32_t producer_id=parent->id,has_rally=factory->has_rally;
+    rw_world_entry *builder;
+    status=add_unit(w,&unit,&builder);
+    if (status!=RW_OK) return status;
+    w->pending.last_unit_id=id;
+    builder->producer_id=producer_id;
+    builder->has_health=builder->lifecycle_enabled=builder->team_registered=1;
+    builder->health=(rw_health_state){.health=170,.max_health=170,.build_progress=1,.last_damage_ms=-9999};
+    builder->death_policy=RW_DEATH_KEEP_WRECK|RW_DEATH_CLEAR_COLLIDABLE;
+    builder->terrain.ignore_time=liquid ? 60.0f : 30.0f;
+    if (distance!=0 || has_rally) {
+        builder->orders=malloc(RW_MOVE_QUEUE_CAPACITY*sizeof(*builder->orders));
+        if (!builder->orders) return RW_ALLOCATION;
+        enable_order_driver(builder);
+        if (distance!=0) append_move(builder,&exit_order,(rw_order_group){0});
+        if (has_rally) append_move(builder,&rally,(rw_order_group){0});
+    }
+    return RW_OK;
+}
+
 static int32_t step_death_fall(rw_world *w, uint32_t slot, float delta, uint64_t *last_group) {
     rw_world_entry *e=&w->pending.entries[slot];
     rw_death_fall_state *fall=&e->fall;
@@ -4091,10 +4296,15 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
     shots->offset=shots->capacity-shots->offset;
     if (shots->count) memcpy(shots->items+shots->offset,shots->items+world->current.shots.offset,
                              shots->count*sizeof(*shots->items));
-    /* 用帧首全对象顺序，确保残骸清舱与后续活单位更新保持创建次序；移除不会截断遍历。 */
-    for (int32_t slot=world->current.object_head; slot>=0; slot=world->current.entries[slot].object_next) {
+    /* 先按帧首全对象链推进，再按生成顺序交错推进新单位和新弹体，各更新一次。 */
+    int32_t original=world->current.object_head;
+    uint32_t added=world->count;
+    while (original>=0 || added<world->count) {
+        int32_t slot=original;
+        if (original>=0) original=world->current.entries[original].object_next;
+        else slot=(int32_t)world->order[added++];
         rw_world_entry *entry = &world->pending.entries[slot];
-        if (world->frame->next_shot<world->current.shots.count) {
+        if (world->frame->next_shot<shots->count) {
             int32_t result=step_projectiles(world,entry->creation_order,delta,last_group);
             if (result!=RW_OK) return result;
         }
@@ -4140,6 +4350,14 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             if (!entry->exclusion.remaining) entry->exclusion.carrier_id=0;
         }
         int32_t result;
+        if (entry->producer_id) {
+            /* 建造者每帧按当前位置读取地形。出厂的忽略阻挡时长只在生成时确定。 */
+            int liquid;
+            result=over_liquid(world,&u->motion,&liquid);
+            if (result!=RW_OK) return result;
+            u->motion.speed=liquid ? .6f : .8f;
+            u->motion.turn_speed=liquid ? 1.7f : 3.8f;
+        }
         if (entry->turret_runtime) {
             result=step_idle_turrets(entry,delta);
             if (result!=RW_OK) return result;
@@ -4198,7 +4416,9 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
         result=update_attachments_pending(world,entry,world->frame->time_ms);
         if (result != RW_OK) return result;
         if (entry->income.kind) {
-            result=step_income(world,entry,delta);
+            result=step_factory(world,entry,delta);
+            if (result!=RW_OK) return result;
+            result=step_income(world,&world->pending.entries[slot],delta);
             if (result!=RW_OK) return result;
         }
     }
@@ -4214,7 +4434,7 @@ int32_t rw_world_step(rw_world *world, float delta) {
     begin_step(world);
     int32_t time_ms = rw_java_int((float)world->config.time_ms + delta * 16.666666f);
     int32_t tick = add_java_int(world->config.tick,1);
-    rw_path_frame frame = {.tick=tick,.time_ms=time_ms};
+    rw_path_frame frame = {.tick=tick,.time_ms=time_ms,.initial_count=world->count,.initial_used=world->used};
     memcpy(frame.refresh_ticks,world->object_refresh_tick,sizeof(frame.refresh_ticks));
     memcpy(frame.clearance_changes,world->clearance_changes,sizeof(frame.clearance_changes));
     memcpy(frame.building_changes,world->building_changes,sizeof(frame.building_changes));
@@ -4249,6 +4469,19 @@ int32_t rw_world_step(rw_world *world, float delta) {
     }
     finish_entry_changes(world,result);
     if (result != RW_OK) {
+        if (world->count!=frame.initial_count) {
+            uint32_t end=world->used;
+            if (frame.old_storage.current) {
+                end=frame.old_storage.capacity;
+                free_storage(replace_storage(world,frame.old_storage));
+            }
+            /* 丢弃的新槽可能随下一个无关事务换入 current，不能留下已释放的订单指针。 */
+            memset(world->pending.entries+frame.initial_used,0,
+                   (size_t)(end-frame.initial_used)*sizeof(*world->pending.entries));
+            world->count=frame.initial_count;
+            world->used=frame.initial_used;
+            rebuild_index(world);
+        }
         if (world->pending.shots.items!=world->current.shots.items) free(world->pending.shots.items);
         world->pending.shots=world->current.shots;
         discard_event_changes(world);
@@ -4260,6 +4493,10 @@ int32_t rw_world_step(rw_world *world, float delta) {
     world->last_group=last_group;
     commit_step(world,time_ms,tick);
     compact_active_order(world);
+    if (frame.old_storage.current) {
+        free_storage(frame.old_storage);
+        collect_unreferenced(world,NULL);
+    }
     finish_path_tick(world,delta);
     return RW_OK;
 }
@@ -4437,9 +4674,13 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
     state_hash_u32(hash,entry->income.kind);
     state_hash_u32(hash,entry->income.level);
     state_hash_float(hash,entry->income.timer);
-    state_hash_u32(hash,entry->upgrade.target_level);
-    state_hash_float(hash,entry->upgrade.progress);
-    state_hash_float(hash,entry->upgrade.item_progress);
+    state_hash_u32(hash,entry->factory.count);
+    state_hash_float(hash,entry->factory.progress);
+    state_hash_float(hash,entry->factory.item_progress);
+    state_hash_u32(hash,entry->factory.has_rally);
+    state_hash_float(hash,entry->factory.rally.x);
+    state_hash_float(hash,entry->factory.rally.y);
+    state_hash_u32(hash,entry->producer_id);
     state_hash_u32(hash, entry->has_health);
     if (entry->has_health) state_hash_health(hash, &entry->health);
     state_hash_float(hash, entry->paid_build_progress);
@@ -4648,6 +4889,7 @@ int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *
     state_hash_job_list(&hash, world->waiting); state_hash_job_list(&hash, world->delivered);
     state_hash_i32(&hash,world->random_seed);
     state_hash_u64(&hash,world->current.last_created);
+    state_hash_u32(&hash,world->current.last_unit_id);
     const rw_projectile_list *shots=&world->current.shots;
     state_hash_u32(&hash,shots->count);
     for (uint32_t i=0; i<shots->count; ++i) {
@@ -4671,6 +4913,7 @@ int32_t rw_world_state_hash(const rw_world *world, uint32_t *hash_lo, uint32_t *
         state_hash_i32(&hash,team);
         state_hash_double(&hash,account->credits); state_hash_double(&hash,account->pending_credits);
         state_hash_i32(&hash,account->pending_ticks); state_hash_i32(&hash,account->ai_difficulty);
+        state_hash_u32(&hash,world->unit_limits[slot]);
     }
     *hash_lo = (uint32_t)hash.value;
     *hash_hi = (uint32_t)(hash.value >> 32);

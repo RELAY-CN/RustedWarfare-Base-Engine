@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
 from rw_combat import HealthState, TurretMotion, TurretState, load as load_combat
 from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
-                      UpgradeState, INCOME_EXTRACTOR)
+                      UpgradeState, FactoryState, TeamPopulation, INCOME_EXTRACTOR, INCOME_COMMAND_CENTER)
 from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
@@ -102,5 +102,31 @@ try:
         checked(lib.rw_world_get_move(world,1,C.byref(order)))
         checked(lib.rw_world_get(world,1,C.byref(unit),C.byref(collision)))
         print(f"{lib.rw_float_bits(unit.motion.x):08x} {lib.rw_float_bits(unit.motion.y):08x} {order.count:08x}")
+finally:
+    lib.rw_world_destroy(world)
+
+# 在空世界观察出厂当帧，集结点会成为第二个移动目标。
+checked(lib.rw_world_create(C.byref(config), C.byref(world)))
+try:
+    center = UnitState(id=1, radius=30, mass=3000, flags=F.ORDERABLE | F.ACTIVE, motion=Motion(x=200, y=200, y_scale=1))
+    checked(lib.rw_world_add(world, C.byref(center)))
+    checked(combat.rw_world_set_health(world, 1, C.byref(HealthState(4000, 4000, build_progress=1))))
+    checked(lib.rw_world_set_income(world, 1, C.byref(IncomeState(INCOME_COMMAND_CENTER, 1))))
+    checked(lib.rw_world_set_team_economy(world, 0, C.byref(TeamEconomy(500))))
+    checked(lib.rw_world_set_team_unit_limit(world, 0, 1))
+    checked(lib.rw_world_set_rally(world, 1, C.byref(Vec2(300, 420))))
+    checked(lib.rw_world_try_produce_builder(world, 1, 0, C.byref(accepted)))
+    checked(lib.rw_world_step(world, 499))
+    factory, population = FactoryState(), TeamPopulation()
+    checked(lib.rw_world_get_factory(world, 1, C.byref(factory)))
+    checked(lib.rw_world_get_team_population(world, 0, C.byref(population)))
+    if (accepted.value, factory.count, population.queued, population.occupied) != (1, 1, 1, 1):
+        raise RuntimeError("Builder order mismatch")
+    checked(lib.rw_world_step(world, 1))
+    producer, move = C.c_uint32(), MoveOrder()
+    checked(lib.rw_world_get_producer_id(world, 2, C.byref(producer)))
+    checked(lib.rw_world_get_queued_move(world, 2, 1, C.byref(move)))
+    if (producer.value, move.target.x, move.target.y) != (1, 301, 420):
+        raise RuntimeError("Builder exit order mismatch")
 finally:
     lib.rw_world_destroy(world)

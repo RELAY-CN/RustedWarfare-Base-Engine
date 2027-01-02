@@ -56,9 +56,21 @@
 
 购买时一次扣款。主动取消、死亡或移除时，当前队伍收到全额退款，直接按 binary64 加回原价。取消后工厂进度在下一次有效更新清零，即时重新下单也从零开始。换队后缺少退款账户时返回 `RW_NOT_FOUND` 并保留订单。整帧中发生的退款、完工和收入均参与回滚。
 
+### 指挥中心生产建造者
+
+为指挥中心装入生命值、`RW_INCOME_COMMAND_CENTER` 一级收入和所属队伍账户后，调用 `rw_world_try_produce_builder(world, id, cancel, &accepted)`。追加一项扣 500，余额或名额不足时返回 `RW_OK` 且 `accepted=0`。`cancel=1` 取消最后一项，按原价退费。队首每次有效更新增加 `0.002f * delta`，单帧最多完工一项。连续使用 `delta=1` 时受 binary32 累加舍入影响，在第 501 帧完工。
+
+`rw_world_get_factory` 返回 24 字节 `rw_factory_state`，含订单数、工厂进度、队首进度、集结点开关和坐标。矿机与资源制造仪共用此状态，`rw_world_get_upgrade` 供宿主读取升级目标和进度。`rw_world_set_rally` 接受 `rw_vec2` 指针，传 `NULL` 清除。完工时以最新设置为准。建造者在指挥中心的 `(x, y+5)` 生成，朝向 90 度。无集结点时向前驶离三倍工厂半径并向左偏移一单位。有集结点时先驶离两倍半径，再前往 `(rally.x+1, rally.y)`。
+
+`rw_world_set_team_unit_limit` 设置已装入账户的生产上限，范围 0..INT32_MAX，初始值取世界容量。`rw_world_get_team_population` 的 12 字节结果中，`occupied` 包括已登记的非建筑单位与排队的建造者，`queued` 只统计排队部分。收入建筑和设置了建筑足迹的单位均按建筑处理。降低上限后原订单继续生产。若出厂时活单位达到世界容量，则 `rw_world_step` 返回 `RW_CAPACITY` 并回滚整帧，腾出名额后可重试。
+
+出厂 ID 从世界记录的最近单位 ID 递增，跳过 0 和保留对象的 ID。宿主加入更大的 ID 会更新分配位置。`rw_world_get_producer_id` 返回生产者 ID，宿主直接加入的单位返回 0。生产者引用参与回收。出厂单位在当帧碰撞前执行首次更新，地面和水面初始忽略阻挡时长分别为 30 和 60。移动速度和转速随当地地形变化。启用地形时请使用 `rw_world_set_map_tiles` 或 TMX 装入地表信息，只有代价层时，读取地图内液体状态会返回 `RW_NOT_FOUND`。
+
 ## 状态哈希
 
-`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 12，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+`rw_world_state_hash(world, &low, &high)` 返回当前已提交世界的 FNV-1a 64 位值，完整值为 `(uint64_t)high << 32 | low`。`rw_world_state_hash_version()` 返回编码版本 13，ABI 仍为 1。标量按固定顺序、little-endian 字节编码，浮点保留 binary32 和 binary64 原始位，因此 +0 与 -0 不合并。失败不写输出。输出不能重叠，回调或进行中事务内调用返回 `RW_INVALID`，排序缓冲分配失败返回 `RW_ALLOCATION`。
+
+版本 13 将升级目标等级改为工厂订单数，在两项进度后写集结点开关、坐标和生产者 ID。全局创建序号后写单位 ID 分配位置，每个账户末尾写生产上限。生命周期命令 `unitLimit` 接收队号和上限，`produceBuilder` 接收指挥中心 ID 和取消标志，`rally` 接收 ID 和两个十六进制坐标原始字，`clearRally` 只接收 ID。
 
 版本 12 在每个对象的收入计时后写入升级目标等级、工厂进度、订单进度。生命周期命令 `upgrade` 依次接收十进制单位 ID、目标等级和取消标志。下一次 `dump` 输出各单位的升级状态和按命令顺序保存的操作结果。
 

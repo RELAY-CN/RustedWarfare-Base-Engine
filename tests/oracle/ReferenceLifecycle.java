@@ -29,6 +29,7 @@ public final class ReferenceLifecycle {
     final IdentityHashMap<Object,Integer> producers=new IdentityHashMap<>();
     final String[] incomeTimers={null,"a","h","e"};
     boolean includeUpgrades;
+    boolean includeProduction;
     final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
@@ -108,6 +109,7 @@ public final class ReferenceLifecycle {
         ammoDefinitions.clear(); targetClasses.clear();
         accounts.clear(); producers.clear();
         includeUpgrades=false;
+        includeProduction=false;
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -152,6 +154,9 @@ public final class ReferenceLifecycle {
             // 跳过素材构造，保留真实建筑的单位帧、工厂队列与收入方法。
             producers.put(u,income[0]);
             income(u,income);
+            if (income[0] == 3) {
+                ReferenceUnits.set(u, "r", 1);
+            }
             Field queue=ReferenceUnits.field(type,"z");
             queue.set(u,queue.getType().getConstructor(ref.orderable).newInstance(u));
             Field mode=ReferenceUnits.field(ref.orderable,ref.apk ? "R":"P");
@@ -284,19 +289,45 @@ public final class ReferenceLifecycle {
         return ReferenceUnits.field(unit.getClass(), name);
     }
 
-    void upgrade(Object unit, int level, boolean cancel) throws Exception {
-        includeUpgrades = true;
-        Field action = upgradeAction(unit, level);
+    void submitOrder(Object unit, Object action, boolean cancel) throws Exception {
         Object queue = ReferenceUnits.get(unit, "z");
         // 工厂的下单入口返回实际入队或取消的订单，失败返回 null。
-        Method submit = queue.getClass().getMethod("a", action.getType(), boolean.class,
+        Method submit = queue.getClass().getMethod("a", Class.forName(ref.prefix + "game.units.a.s"), boolean.class,
             Class.forName("android.graphics.PointF"), ref.unitBase);
-        Object result = submit.invoke(queue, action.get(null), cancel, null, null);
+        Object result = submit.invoke(queue, action, cancel, null, null);
         commandResults.add(result == null ? 0 : 1);
     }
 
+    void unitLimit(int id, int limit) throws Exception {
+        Object cache = ReferenceUnits.get(world.teams.get(id), ref.apk ? "W" : "T");
+        ReferenceUnits.set(cache, "a", limit);
+        if (includeProduction) {
+            return;
+        }
+        includeProduction = true;
+        // 初始化指挥中心的真实动作表和工厂创建单位时读取的下一对象 ID。
+        Class<?> types = Class.forName(ref.prefix + "game.units." + (ref.apk ? "cj" : "ar"));
+        types.getMethod("h").invoke(ReferenceUnits.field(types, "e").get(null));
+        Object net = ReferenceUnits.get(ref.engine, ref.apk ? "bU" : "bX");
+        long last = world.objects.keySet().stream().mapToLong(Integer::toUnsignedLong).max().orElse(0);
+        ReferenceUnits.set(net, "w", last + 1);
+        emptyViewport();
+    }
+
+    void rally(Object unit, Scanner in) throws Exception {
+        Class<?> point = Class.forName("android.graphics.PointF");
+        Object target = null;
+        if (in != null) {
+            int[] xy = ReferenceUnits.read(in, 2);
+            target = point.getConstructor(float.class, float.class).newInstance(
+                Float.intBitsToFloat(xy[0]), Float.intBitsToFloat(xy[1]));
+        }
+        unit.getClass().getMethod("a", point).invoke(unit, target);
+    }
+
     void dumpUpgrade(PrintWriter out, Object unit) throws Exception {
-        Object queue = producers.containsKey(unit) ? ReferenceUnits.get(unit, "z") : null;
+        int kind = producers.getOrDefault(unit, 0);
+        Object queue = kind == 1 || kind == 2 ? ReferenceUnits.get(unit, "z") : null;
         List<?> items = queue == null ? List.of() : (List<?>)ReferenceUnits.get(queue, "c");
         if (items.size() > 1) {
             throw new IllegalStateException("Unexpected resource building queue length");
@@ -319,6 +350,44 @@ public final class ReferenceLifecycle {
         ReferenceUnits.bits(out, target);
         ReferenceUnits.bits(out, queue == null ? 0f : ReferenceUnits.get(queue, "e"));
         ReferenceUnits.bits(out, item == null ? 0f : ReferenceUnits.get(item, "m"));
+    }
+
+    void dumpProduction(PrintWriter out) throws Exception {
+        for (int id : accounts) {
+            Object cache = ReferenceUnits.get(world.teams.get(id), ref.apk ? "W" : "T");
+            for (String key : List.of("a", "b", "e")) {
+                ReferenceUnits.bits(out, ReferenceUnits.get(cache, key));
+            }
+        }
+        for (Object unit : created) {
+            Object queue = producers.containsKey(unit) ? ReferenceUnits.get(unit, "z") : null;
+            List<?> items = queue == null ? List.of() : (List<?>)ReferenceUnits.get(queue, "c");
+            Object rally = queue == null ? null : ReferenceUnits.get(queue, "b");
+            ReferenceUnits.bits(out, items.size());
+            ReferenceUnits.bits(out, queue == null ? 0f : ReferenceUnits.get(queue, "e"));
+            ReferenceUnits.bits(out, items.isEmpty() ? 0f : ReferenceUnits.get(items.get(0), "m"));
+            ReferenceUnits.bits(out, rally != null);
+            ReferenceUnits.bits(out, rally == null ? 0f : ReferenceUnits.get(rally, ref.apk ? "x" : "a"));
+            ReferenceUnits.bits(out, rally == null ? 0f : ReferenceUnits.get(rally, ref.apk ? "y" : "b"));
+            Object producer = baseValue(unit, ref.apk ? "bw" : "bu");
+            ReferenceUnits.bits(out, world.id(producer));
+            if (producer == null) {
+                continue;
+            }
+            for (int field : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 20}) {
+                ReferenceUnits.bits(out, world.raw(baseValue(unit, ref.motionFields[field])));
+            }
+            for (String key : List.of("cj", "cl", "bz", "aL", "cb")) {
+                ReferenceUnits.bits(out, world.raw(worldValue(unit, key)));
+            }
+            Object orders = baseValue(unit, ref.apk ? "Q" : "g");
+            int count = ((Number)baseValue(unit, ref.apk ? "O" : "f")).intValue();
+            for (int i = 0; i < count; i++) {
+                Object order = Array.get(orders, i);
+                ReferenceUnits.bits(out, ReferenceUnits.get(order, "e"));
+                ReferenceUnits.bits(out, ReferenceUnits.get(order, "f"));
+            }
+        }
     }
 
     static double binary64(int[] words,int index) {
@@ -694,11 +763,25 @@ public final class ReferenceLifecycle {
     void step(float delta) throws Exception {
         time((int)((float)world.time+delta*16.666666f));
         world.set(ref.engine,"bx",++world.tick);
+        int before = objects.size();
         for (Object u:new ArrayList<>(objects)) {
             if ((Boolean)ReferenceUnits.get(u,ref.apk ? "el":"ej")) continue;
             ref.unitBase.getMethod("a",float.class).invoke(u,delta);
         }
-        // 本组单位都在首帧前创建。弹体按发射顺序更新，含本帧回调刚加入的弹体。
+        // 工厂在单位更新中登记新对象，原版在碰撞前执行本帧新增对象的第一次更新。
+        if (includeProduction) {
+            for (int i = before; i < objects.size(); i++) {
+                Object child = objects.get(i);
+                int id = ((Number)baseValue(child, ref.apk ? "ej" : "eh")).intValue();
+                if (world.objects.putIfAbsent(id, child) != null) {
+                    throw new IllegalStateException("Duplicate production ID");
+                }
+                world.ids.put(child, id);
+                created.add(child);
+                ref.unitBase.getMethod("a", float.class).invoke(child, delta);
+            }
+        }
+        // 独立的武器场景按发射顺序更新弹体，含本帧回调刚加入的弹体。
         for (Iterator<Shot> it=shots.iterator();it.hasNext();) {
             Object shot=it.next().projectile();
             projectile.getMethod("a",float.class).invoke(shot,delta);
@@ -1072,6 +1155,9 @@ public final class ReferenceLifecycle {
                 dumpUpgrade(out, unit);
             }
         }
+        if (includeProduction) {
+            dumpProduction(out);
+        }
         for (int result:commandResults) ReferenceUnits.bits(out,result);
         commandResults.clear();
         out.println();
@@ -1087,7 +1173,18 @@ public final class ReferenceLifecycle {
                             in.nextInt(),in.nextInt(),op.equals("custom"),null);
                     case "producer" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),0,0,false,ReferenceUnits.read(in,3));
                     case "income" -> income(world.reference(in.nextInt()),ReferenceUnits.read(in,3));
-                    case "upgrade" -> upgrade(world.reference(in.nextInt()), in.nextInt(), in.nextInt() != 0);
+                    case "upgrade" -> {
+                        includeUpgrades = true;
+                        Object unit = world.reference(in.nextInt());
+                        submitOrder(unit, upgradeAction(unit, in.nextInt()).get(null), in.nextInt() != 0);
+                    }
+                    case "unitLimit" -> unitLimit(in.nextInt(), in.nextInt());
+                    case "rally", "clearRally" -> rally(world.reference(in.nextInt()), op.equals("rally") ? in : null);
+                    case "produceBuilder" -> {
+                        Object center = world.reference(in.nextInt());
+                        List<?> actions = (List<?>)center.getClass().getMethod("N").invoke(center);
+                        submitOrder(center, actions.get(1), in.nextInt() != 0);
+                    }
                     case "teamEconomy" -> teamEconomy(in);
                     case "incomeMultiplier" -> incomeMultiplier(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                     case "credit" -> teamBase.getMethod(ref.apk ? "c":"d",float.class)

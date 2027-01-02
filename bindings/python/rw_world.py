@@ -2,7 +2,7 @@
 import ctypes as C
 from enum import IntFlag
 
-from rw_engine import Motion, Neighbors, load as load_engine
+from rw_engine import Motion, Neighbors, Vec2, load as load_engine
 
 
 class UnitFlags(IntFlag):
@@ -42,6 +42,17 @@ class UpgradeState(C.Structure):
     _fields_ = [("target_level", C.c_uint32), ("progress", C.c_float), ("item_progress", C.c_float)]
 
 
+class FactoryState(C.Structure):
+    """生产队列、当前进度与出厂集结点。"""
+    _fields_ = [("count", C.c_uint32), ("progress", C.c_float), ("item_progress", C.c_float),
+                ("has_rally", C.c_uint32), ("rally", Vec2)]
+
+
+class TeamPopulation(C.Structure):
+    """生产上限与占用名额，排队中的单位计入 occupied。"""
+    _fields_ = [("limit", C.c_uint32), ("occupied", C.c_uint32), ("queued", C.c_uint32)]
+
+
 INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
 
 
@@ -66,6 +77,7 @@ def load(path):
     for name, state in [("rw_unit_state_size", UnitState),
                         ("rw_team_economy_size", TeamEconomy), ("rw_income_state_size", IncomeState),
                         ("rw_upgrade_state_size", UpgradeState),
+                        ("rw_factory_state_size", FactoryState), ("rw_team_population_size", TeamPopulation),
                         ("rw_collision_state_size", CollisionState)]:
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -88,6 +100,12 @@ def load(path):
         "get_income": [C.c_void_p, C.c_uint32, C.POINTER(IncomeState)],
         "try_upgrade": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
         "get_upgrade": [C.c_void_p, C.c_uint32, C.POINTER(UpgradeState)],
+        "set_team_unit_limit": [C.c_void_p, C.c_int32, C.c_uint32],
+        "get_team_population": [C.c_void_p, C.c_int32, C.POINTER(TeamPopulation)],
+        "try_produce_builder": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "set_rally": [C.c_void_p, C.c_uint32, C.POINTER(Vec2)],
+        "get_factory": [C.c_void_p, C.c_uint32, C.POINTER(FactoryState)],
+        "get_producer_id": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
         "add_credits": [C.c_void_p, C.c_int32, C.c_float],
         "try_spend_credits": [C.c_void_p, C.c_int32, C.c_double, C.POINTER(C.c_uint32)],
         "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],

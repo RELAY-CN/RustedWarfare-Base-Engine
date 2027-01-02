@@ -28,6 +28,10 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout FOOTPRINT=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,
         MemoryLayout.sequenceLayout(8,JAVA_SHORT));
     public static final MemoryLayout VEC2=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT);
+    /** 队列长度、工厂进度、队首进度、集结点开关与坐标。 */
+    public static final MemoryLayout FACTORY_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT,VEC2);
+    /** 队伍单位上限、已使用名额和排队中单位数。 */
+    public static final MemoryLayout TEAM_POPULATION=MemoryLayout.sequenceLayout(3,JAVA_INT);
     public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
     public static final MemoryLayout PATH_STATE=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout ROUTE_DRIVER=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
@@ -78,6 +82,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setTeamEconomy,getTeamEconomy,setIncomeMultiplier,getIncomeMultiplier;
     private final MethodHandle setIncome,getIncome,addCredits,trySpendCredits;
     private final MethodHandle tryUpgrade,getUpgrade;
+    private final MethodHandle setTeamUnitLimit,getTeamPopulation,tryProduceBuilder,setRally,getFactory,getProducerId;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle setTerrainState,getTerrainState;
@@ -126,6 +131,8 @@ public final class RwWorld implements AutoCloseable {
                 (int)bind("rw_team_economy_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_ECONOMY.byteSize() ||
                 (int)bind("rw_income_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=INCOME_STATE.byteSize() ||
                 (int)bind("rw_upgrade_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UPGRADE_STATE.byteSize() ||
+                (int)bind("rw_factory_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=FACTORY_STATE.byteSize() ||
+                (int)bind("rw_team_population_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_POPULATION.byteSize() ||
                 (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
                 throw new IllegalStateException("Incompatible world ABI");
             add=bind("rw_world_add",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
@@ -146,6 +153,13 @@ public final class RwWorld implements AutoCloseable {
             tryUpgrade=bind("rw_world_try_upgrade",FunctionDescriptor.of(
                 JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT,ADDRESS));
             getUpgrade=bind("rw_world_get_upgrade",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setTeamUnitLimit=bind("rw_world_set_team_unit_limit",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            getTeamPopulation=bind("rw_world_get_team_population",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            tryProduceBuilder=bind("rw_world_try_produce_builder",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
+            setRally=bind("rw_world_set_rally",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getFactory=bind("rw_world_get_factory",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getProducerId=bind("rw_world_get_producer_id",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             addCredits=bind("rw_world_add_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             trySpendCredits=bind("rw_world_try_spend_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_DOUBLE,ADDRESS));
             stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
@@ -809,6 +823,34 @@ public final class RwWorld implements AutoCloseable {
     /** 读取指定建筑的 {@link #UPGRADE_STATE}。 */
     public void getUpgrade(int id, MemorySegment state) throws Throwable {
         check((int)getUpgrade.invokeExact(handle(), id, RwCombat.sized(state, UPGRADE_STATE, true)));
+    }
+    /** 设置生产上限，已入队的订单继续执行。 */
+    public void setTeamUnitLimit(int team, int limit) throws Throwable {
+        check((int)setTeamUnitLimit.invokeExact(handle(), team, limit));
+    }
+    /** 读取队伍的 {@link #TEAM_POPULATION}。 */
+    public void getTeamPopulation(int team, MemorySegment population) throws Throwable {
+        check((int)getTeamPopulation.invokeExact(handle(), team, RwCombat.sized(population, TEAM_POPULATION, true)));
+    }
+    /** 向指挥中心追加或取消一项建造者订单，操作成功时 accepted 为 1。 */
+    public void tryProduceBuilder(int id, boolean cancel, MemorySegment accepted) throws Throwable {
+        int flag = cancel ? 1 : 0;
+        check((int)tryProduceBuilder.invokeExact(handle(), id, flag, RwCombat.sized(accepted, JAVA_INT, true)));
+    }
+    /** 设置指挥中心集结点，传 {@link MemorySegment#NULL} 清除。 */
+    public void setRally(int id, MemorySegment point) throws Throwable {
+        if (!point.equals(MemorySegment.NULL)) {
+            RwCombat.sized(point, VEC2, false);
+        }
+        check((int)setRally.invokeExact(handle(), id, point));
+    }
+    /** 读取单位的 {@link #FACTORY_STATE}。 */
+    public void getFactory(int id, MemorySegment state) throws Throwable {
+        check((int)getFactory.invokeExact(handle(), id, RwCombat.sized(state, FACTORY_STATE, true)));
+    }
+    /** 读取生产单位的工厂 ID，宿主直接加入的单位返回 0。 */
+    public void getProducerId(int id, MemorySegment producer) throws Throwable {
+        check((int)getProducerId.invokeExact(handle(), id, RwCombat.sized(producer, JAVA_INT, true)));
     }
     /** 直接调整余额，增量跳过收入倍率。 */
     public void addCredits(int team,float amount) throws Throwable {

@@ -108,6 +108,7 @@ class ReplayWorldTest(unittest.TestCase):
                  ("state_hash_version", 9, "状态哈希版本"),
                  ("state_hash_version", 10, "状态哈希版本"),
                  ("state_hash_version", 11, "状态哈希版本"),
+                 ("state_hash_version", 12, "状态哈希版本"),
                  ("state_hash_version", 99, "状态哈希版本"),
                  ("state_checks", [], "state_checks"),
                  ("state_checks", [{"input_line": 1, "substep": 1, "hash": "0" * 16}], "未覆盖"),
@@ -181,13 +182,14 @@ class ReplayWorldTest(unittest.TestCase):
     def test_lifecycle_round_trip_tracks_every_command_and_scene(self):
         from compare_lifecycle import (build_cases, cargo_load_cases, cargo_team_cases,
                                        cargo_transfer_cases, event_cases, run_c, target_auto_search_cases,
-                                       turret_step_cases, weapon_step_cases, economy_step_cases, upgrade_step_cases)
+                                       turret_step_cases, weapon_step_cases, economy_step_cases, upgrade_step_cases,
+                                       production_step_cases)
         library = self._library()
         transfer = cargo_transfer_cases(115, 1)
         lines = build_cases(115, 2) + event_cases(115, 1) + transfer + cargo_load_cases(115, 2)
         lines += cargo_team_cases(115, 2) + target_auto_search_cases(115, 16) + turret_step_cases(115, 12)
         lines += weapon_step_cases(115, 16) + weapon_step_cases(115, 16, flight=True)
-        lines += economy_step_cases(115, 7) + upgrade_step_cases(115, 8) + transfer
+        lines += economy_step_cases(115, 7) + upgrade_step_cases(115, 8) + production_step_cases(115, 5) + transfer
         with tempfile.TemporaryDirectory() as directory:
             commands = Path(directory) / "commands.txt"
             output = Path(directory) / "record.json"
@@ -213,7 +215,7 @@ class ReplayWorldTest(unittest.TestCase):
         index = lines.index("attachmentKeepTeam 1 3 0 1 0")
         self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
         for command in ("turretRuntime", "randomSeed", "combatStats", "weapons", "ammo", "teamEconomy", "income",
-                        "credit", "upgrade"):
+                        "credit", "upgrade", "unitLimit", "produceBuilder", "rally", "clearRally"):
             index = next(i for i, line in enumerate(lines) if line.startswith(command + " "))
             self.assertNotEqual(checks[index-1]["hash"], checks[index]["hash"])
 
@@ -282,6 +284,8 @@ class ReplayWorldTest(unittest.TestCase):
                             "ammo 1 1 0", "ammo 4294967297 0", "ammo 1 -1",
                             "income 4294967297 1 1 0", "producer 1 2", "teamEconomy 0 0 0 0 0 0",
                             "upgrade 1 2", "upgrade 4294967297 2 0", "upgrade 1 4294967298 0", "upgrade 1 2 -1",
+                            "unitLimit 4294967297 5", "unitLimit 0 -1", "produceBuilder 1", "produceBuilder 4294967297 0",
+                            "rally 1 100000000 0", "rally 1 0", "clearRally -1",
                             "credit 4294967297 0", "spend 1 0 100000000", "incomeMultiplier 100000000",
                             "targetProfile 1 0 0", "targetProfile 4294967297 0 0 0 0 0 0",
                             "targetProfile 1 100000000 0 0 0 0 0", "attachmentKeepTeam 1 2 1", "attachmentKeepTeam 1 1 4294967297",
