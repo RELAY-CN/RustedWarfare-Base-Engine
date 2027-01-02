@@ -5,6 +5,8 @@ mod rw_engine;
 mod rw_world;
 #[path = "../../bindings/rust/rw_combat.rs"]
 mod rw_combat;
+#[path = "../../bindings/rust/rw_lifecycle.rs"]
+mod rw_lifecycle;
 use rw_engine::Motion;
 use rw_world::*;
 use rw_combat::{TurretMotion, TurretState};
@@ -157,5 +159,24 @@ fn main() {
         assert_eq!(0, rw_world_get_producer_id(world.0, 2, &mut producer));
         assert_eq!(0, rw_world_get_queued_move(world.0, 2, 1, &mut order));
         assert_eq!((1, 301., 420.), (producer, order.target.x, order.target.y));
+        assert_eq!(size_of::<BuilderState>() as u32, rw_builder_state_size());
+        assert_eq!(size_of::<TeamBuildState>() as u32, rw_team_build_state_size());
+        let mut target_health = rw_combat::HealthState { health: 3999., build_progress: 0.99975, ..health };
+        assert_eq!(0, rw_combat::rw_world_set_health(world.0, 1, &target_health));
+        assert_eq!(0, rw_lifecycle::rw_world_set_paid_build_progress(world.0, 1, target_health.build_progress));
+        assert_eq!(0, rw_world_set_build_cost(world.0, 1, 1200));
+        assert_eq!(0, rw_world_command_repair(world.0, 2, 1, 0));
+        for _ in 0..80 {
+            assert_eq!(0, rw_world_step(world.0, 1.));
+        }
+        let (mut builder, mut resources) = (BuilderState::default(), TeamBuildState::default());
+        let (mut target, mut cost) = (0, 0);
+        assert_eq!(0, rw_world_get_builder(world.0, 2, &mut builder));
+        assert_eq!(0, rw_world_get_team_build_state(world.0, 0, &mut resources));
+        assert_eq!(0, rw_world_get_build_cost(world.0, 1, &mut cost));
+        assert_eq!(0, rw_world_get_queued_repair_target(world.0, 2, 0, &mut target));
+        assert_eq!(0, rw_combat::rw_world_get_health(world.0, 1, &mut target_health));
+        assert_eq!((1, 1200, 30., 81., 1.), (target, cost, builder.warmup, resources.timer, target_health.build_progress));
+        assert!(target_health.health > 3999. && target_health.health < 4000.);
     }
 }

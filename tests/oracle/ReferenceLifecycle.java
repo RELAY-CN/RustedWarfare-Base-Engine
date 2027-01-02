@@ -30,6 +30,7 @@ public final class ReferenceLifecycle {
     final String[] incomeTimers={null,"a","h","e"};
     boolean includeUpgrades;
     boolean includeProduction;
+    boolean includeRepairs;
     final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
@@ -110,6 +111,7 @@ public final class ReferenceLifecycle {
         accounts.clear(); producers.clear();
         includeUpgrades=false;
         includeProduction=false;
+        includeRepairs=false;
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -323,6 +325,50 @@ public final class ReferenceLifecycle {
                 Float.intBitsToFloat(xy[0]), Float.intBitsToFloat(xy[1]));
         }
         unit.getClass().getMethod("a", point).invoke(unit, target);
+    }
+
+    void repair(Object builder, Object target, boolean append) throws Exception {
+        if (!append) {
+            ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(builder);
+        }
+        // 使用原版队列分配订单并绑定目标，实际施工由建造者的完整单位帧触发。
+        Object order = ref.orderable.getMethod(ref.apk ? "an" : "ap").invoke(builder);
+        order.getClass().getMethod("b", ref.unitBase).invoke(order, target);
+        includeRepairs = true;
+    }
+
+    void buildCost(Object target, int amount) throws Exception {
+        Class<?> price = Class.forName(ref.prefix + "game.units.custom.d.b");
+        Object cost = amount == 0 ? null : price.getMethod("a", int.class).invoke(null, amount);
+        ReferenceUnits.field(ref.unitBase, ref.apk ? "bA" : "by").set(target, cost);
+        includeRepairs = true;
+    }
+
+    void dumpRepairs(PrintWriter out) throws Exception {
+        for (int id : accounts) {
+            Object team = world.teams.get(id);
+            Object cache = ReferenceUnits.get(team, ref.apk ? "ap" : "am");
+            ReferenceUnits.bits(out, ReferenceUnits.get(team, ref.apk ? "aq" : "an"));
+            ReferenceUnits.bits(out, !((List<?>)ReferenceUnits.get(cache, "a")).isEmpty());
+        }
+        Class<?> builder = Class.forName(ref.prefix + "game.units.e.b");
+        for (Object unit : created) {
+            Object price = baseValue(unit, ref.apk ? "bA" : "by");
+            ReferenceUnits.bits(out, price == null ? 0 : ReferenceUnits.get(price, "b"));
+            if (!builder.isInstance(unit)) {
+                continue;
+            }
+            Object turret = Array.get(baseValue(unit, ref.apk ? "cN" : "cL"), 0);
+            ReferenceUnits.bits(out, ReferenceUnits.get(turret, "f"));
+            for (String field : (ref.apk ? "f aP aQ X q" : "h aN aO V s").split(" ")) {
+                ReferenceUnits.bits(out, baseValue(unit, field));
+            }
+            Object orders = baseValue(unit, ref.apk ? "Q" : "g");
+            int count = (int)baseValue(unit, ref.apk ? "O" : "f");
+            for (int i = 0; i < count; i++) {
+                ReferenceUnits.bits(out, world.id(ReferenceUnits.get(Array.get(orders, i), "h")));
+            }
+        }
     }
 
     void dumpUpgrade(PrintWriter out, Object unit) throws Exception {
@@ -697,7 +743,9 @@ public final class ReferenceLifecycle {
         for (String field:(ref.apk ? "bJ bN bO":"bM bQ bR").split(" "))
             ReferenceUnits.set(ref.engine,field,ReferenceUnits.UNSAFE.allocateInstance(
                 ReferenceUnits.field(ref.engineBase,field).getType()));
-        ReferenceUnits.set(ref.engine,ref.apk ? "cM":"cP",Class.forName("android.graphics.RectF").getConstructor().newInstance());
+        for (String field : ref.apk ? List.of("cM", "cJ") : List.of("cP", "cM")) {
+            ReferenceUnits.set(ref.engine, field, Class.forName("android.graphics.RectF").getConstructor().newInstance());
+        }
     }
 
     void layers(Scanner in) throws Exception {
@@ -1158,6 +1206,9 @@ public final class ReferenceLifecycle {
         if (includeProduction) {
             dumpProduction(out);
         }
+        if (includeRepairs) {
+            dumpRepairs(out);
+        }
         for (int result:commandResults) ReferenceUnits.bits(out,result);
         commandResults.clear();
         out.println();
@@ -1185,6 +1236,9 @@ public final class ReferenceLifecycle {
                         List<?> actions = (List<?>)center.getClass().getMethod("N").invoke(center);
                         submitOrder(center, actions.get(1), in.nextInt() != 0);
                     }
+                    case "buildCost" -> buildCost(world.reference(in.nextInt()), in.nextInt());
+                    case "repair" -> repair(world.reference(in.nextInt()), world.reference(in.nextInt()), in.nextInt() != 0);
+                    case "clearOrders" -> ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(world.reference(in.nextInt()));
                     case "teamEconomy" -> teamEconomy(in);
                     case "incomeMultiplier" -> incomeMultiplier(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));
                     case "credit" -> teamBase.getMethod(ref.apk ? "c":"d",float.class)

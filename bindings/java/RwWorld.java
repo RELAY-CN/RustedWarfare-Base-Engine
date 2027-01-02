@@ -7,7 +7,7 @@ import static java.lang.foreign.ValueLayout.*;
 public final class RwWorld implements AutoCloseable {
     public static final int MOBILE=1, ORDERABLE=2, CAN_MOVE=4, COLLIDABLE=8,
         AIRBORNE=16, SUBMERGED=32, TRANSPORTED=64, DEAD=128, MOVING=256,
-        ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048, AUTO_TARGET=4096;
+        ATTACHED=512, ACTIVE=1024, REFRESH_POSITION=2048, AUTO_TARGET=4096, BUILDER=8192;
     public static final MemoryLayout CONFIG=MemoryLayout.sequenceLayout(7,JAVA_INT);
     /** 实际余额、预计资金、预计资金计数和 AI 收入难度。 */
     public static final MemoryLayout TEAM_ECONOMY=MemoryLayout.structLayout(JAVA_DOUBLE,JAVA_DOUBLE,JAVA_INT,JAVA_INT);
@@ -32,6 +32,10 @@ public final class RwWorld implements AutoCloseable {
     public static final MemoryLayout FACTORY_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT,VEC2);
     /** 队伍单位上限、已使用名额和排队中单位数。 */
     public static final MemoryLayout TEAM_POPULATION=MemoryLayout.sequenceLayout(3,JAVA_INT);
+    /** 预热、工作姿态、持续工作位与上次施工的欠费结果。 */
+    public static final MemoryLayout BUILDER_STATE=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_INT,JAVA_INT,JAVA_INT);
+    /** 同队资源短缺缓存的清理计时和欠费标志。 */
+    public static final MemoryLayout TEAM_BUILD_STATE=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout PATH_OPTIONS=MemoryLayout.sequenceLayout(5,JAVA_INT);
     public static final MemoryLayout PATH_STATE=MemoryLayout.structLayout(VEC2,JAVA_INT,JAVA_INT,JAVA_INT,JAVA_INT);
     public static final MemoryLayout ROUTE_DRIVER=MemoryLayout.structLayout(JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
@@ -83,6 +87,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle setIncome,getIncome,addCredits,trySpendCredits;
     private final MethodHandle tryUpgrade,getUpgrade;
     private final MethodHandle setTeamUnitLimit,getTeamPopulation,tryProduceBuilder,setRally,getFactory,getProducerId;
+    private final MethodHandle commandRepair,getQueuedRepairTarget,getBuilder,setBuildCost,getBuildCost,getTeamBuildState;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle setTerrainState,getTerrainState;
@@ -133,6 +138,8 @@ public final class RwWorld implements AutoCloseable {
                 (int)bind("rw_upgrade_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=UPGRADE_STATE.byteSize() ||
                 (int)bind("rw_factory_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=FACTORY_STATE.byteSize() ||
                 (int)bind("rw_team_population_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_POPULATION.byteSize() ||
+                (int)bind("rw_builder_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=BUILDER_STATE.byteSize() ||
+                (int)bind("rw_team_build_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=TEAM_BUILD_STATE.byteSize() ||
                 (int)bind("rw_collision_state_size",FunctionDescriptor.of(JAVA_INT)).invokeExact()!=COLLISION.byteSize())
                 throw new IllegalStateException("Incompatible world ABI");
             add=bind("rw_world_add",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS));
@@ -160,6 +167,13 @@ public final class RwWorld implements AutoCloseable {
             setRally=bind("rw_world_set_rally",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             getFactory=bind("rw_world_get_factory",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             getProducerId=bind("rw_world_get_producer_id",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            commandRepair=bind("rw_world_command_repair",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,JAVA_INT));
+            getQueuedRepairTarget=bind("rw_world_get_queued_repair_target",FunctionDescriptor.of(
+                JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
+            getBuilder=bind("rw_world_get_builder",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setBuildCost=bind("rw_world_set_build_cost",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
+            getBuildCost=bind("rw_world_get_build_cost",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            getTeamBuildState=bind("rw_world_get_team_build_state",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             addCredits=bind("rw_world_add_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             trySpendCredits=bind("rw_world_try_spend_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_DOUBLE,ADDRESS));
             stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
@@ -851,6 +865,31 @@ public final class RwWorld implements AutoCloseable {
     /** 读取生产单位的工厂 ID，宿主直接加入的单位返回 0。 */
     public void getProducerId(int id, MemorySegment producer) throws Throwable {
         check((int)getProducerId.invokeExact(handle(), id, RwCombat.sized(producer, JAVA_INT, true)));
+    }
+    /** 给建造者下达施工或修复命令，append 控制追加或替换。 */
+    public void commandRepair(int id, int targetId, boolean append) throws Throwable {
+        int flag = append ? 1 : 0;
+        check((int)commandRepair.invokeExact(handle(), id, targetId, flag));
+    }
+    /** 读取队列内指定订单的修复目标 ID，普通移动订单返回 0。 */
+    public void getQueuedRepairTarget(int id, int index, MemorySegment targetId) throws Throwable {
+        check((int)getQueuedRepairTarget.invokeExact(handle(), id, index, RwCombat.sized(targetId, JAVA_INT, true)));
+    }
+    /** 读取建造者的 {@link #BUILDER_STATE}。 */
+    public void getBuilder(int id, MemorySegment state) throws Throwable {
+        check((int)getBuilder.invokeExact(handle(), id, RwCombat.sized(state, BUILDER_STATE, true)));
+    }
+    /** 设置按施工进度支付的总额，0 关闭分批支付。 */
+    public void setBuildCost(int id, int credits) throws Throwable {
+        check((int)setBuildCost.invokeExact(handle(), id, credits));
+    }
+    /** 读取目标建筑的分批支付总额。 */
+    public void getBuildCost(int id, MemorySegment credits) throws Throwable {
+        check((int)getBuildCost.invokeExact(handle(), id, RwCombat.sized(credits, JAVA_INT, true)));
+    }
+    /** 读取队伍的 {@link #TEAM_BUILD_STATE}。 */
+    public void getTeamBuildState(int team, MemorySegment state) throws Throwable {
+        check((int)getTeamBuildState.invokeExact(handle(), team, RwCombat.sized(state, TEAM_BUILD_STATE, true)));
     }
     /** 直接调整余额，增量跳过收入倍率。 */
     public void addCredits(int team,float amount) throws Throwable {

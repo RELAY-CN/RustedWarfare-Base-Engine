@@ -5,13 +5,15 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from rw_engine import Motion
-from rw_combat import HealthState, TurretMotion, TurretState, load as load_combat
+from rw_combat import HealthState, TurretMotion, TurretState
+from rw_lifecycle import load as load_lifecycle
 from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
-                      UpgradeState, FactoryState, TeamPopulation, INCOME_EXTRACTOR, INCOME_COMMAND_CENTER)
+                      UpgradeState, FactoryState, TeamPopulation, BuilderState, TeamBuildState,
+                      INCOME_EXTRACTOR, INCOME_COMMAND_CENTER)
 from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
 
 lib = load(sys.argv[1])
-combat = load_combat(sys.argv[1])
+combat = load_lifecycle(sys.argv[1])
 world = C.c_void_p()
 def checked(status):
     if status != 0: raise RuntimeError(f"World status {status}")
@@ -128,5 +130,23 @@ try:
     checked(lib.rw_world_get_queued_move(world, 2, 1, C.byref(move)))
     if (producer.value, move.target.x, move.target.y) != (1, 301, 420):
         raise RuntimeError("Builder exit order mismatch")
+    # 用现有建筑的未完工快照替换目标状态，验证转身、施工结算及后续修复。
+    health = HealthState(3999, 4000, build_progress=.99975)
+    checked(combat.rw_world_set_health(world, 1, C.byref(health)))
+    checked(combat.rw_world_set_paid_build_progress(world, 1, health.build_progress))
+    checked(lib.rw_world_set_build_cost(world, 1, 1200))
+    checked(lib.rw_world_command_repair(world, 2, 1, 0))
+    for _ in range(80):
+        checked(lib.rw_world_step(world, 1))
+    builder, resources = BuilderState(), TeamBuildState()
+    target, cost = C.c_uint32(), C.c_uint32()
+    checked(lib.rw_world_get_builder(world, 2, C.byref(builder)))
+    checked(lib.rw_world_get_team_build_state(world, 0, C.byref(resources)))
+    checked(lib.rw_world_get_build_cost(world, 1, C.byref(cost)))
+    checked(lib.rw_world_get_queued_repair_target(world, 2, 0, C.byref(target)))
+    checked(combat.rw_world_get_health(world, 1, C.byref(health)))
+    if ((target.value, cost.value, builder.warmup, resources.timer, health.build_progress) != (1, 1200, 30, 81, 1)
+            or not 3999 < health.health < 4000):
+        raise RuntimeError("Builder repair mismatch")
 finally:
     lib.rw_world_destroy(world)

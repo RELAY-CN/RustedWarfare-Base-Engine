@@ -627,6 +627,51 @@ static void weapon_frame_rollback(void) {
     printf("Weapon rollback: %u failures, ordered volleys, lethal impact, occupancy and kill notification passed\n",failures);
 }
 
+static void repair_rollback(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={3,32,32,20,20,0,0};
+    REQUIRE(RW_OK==rw_world_create(&cfg,&w));
+    rw_unit_state builder={.id=1,.mass=3000,.flags=RW_UNIT_ORDERABLE|RW_UNIT_MOBILE|RW_UNIT_ACTIVE|RW_UNIT_BUILDER,
+        .motion={.x=100,.y=100,.y_scale=1}};
+    rw_unit_state mine={.id=2,.team=1,.mass=3000,.flags=RW_UNIT_ORDERABLE,.motion={.x=150,.y=100,.y_scale=1}};
+    REQUIRE(RW_OK==rw_world_add(w,&builder));
+    REQUIRE(RW_OK==rw_world_add(w,&mine));
+    REQUIRE(RW_OK==rw_world_set_health(w,2,&(rw_health_state){.health=100,.max_health=100,.build_progress=.9995f}));
+    REQUIRE(RW_OK==rw_world_enable_lifecycle(w,2,0,0));
+    REQUIRE(RW_OK==rw_world_set_paid_build_progress(w,2,.9995f));
+    REQUIRE(RW_OK==rw_world_set_build_cost(w,2,1200));
+    REQUIRE(RW_OK==rw_world_set_income(w,2,&(rw_income_state){RW_INCOME_EXTRACTOR,1,9}));
+    REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=100}));
+    uint64_t before=checked_hash(w);
+    fail_at=allocation_calls+1;
+    REQUIRE(RW_ALLOCATION==rw_world_command_repair(w,1,2,0));
+    fail_at=0;
+    REQUIRE(before==checked_hash(w));
+    REQUIRE(RW_OK==rw_world_command_repair(w,1,2,0));
+    REQUIRE(RW_OK==rw_world_step(w,1) && RW_OK==rw_world_step(w,30));
+    /* 施工先扣建造者资金并完工，后序建筑同帧结算收入失败，整帧回滚。 */
+    before=checked_hash(w);
+    REQUIRE(RW_NOT_FOUND==rw_world_step(w,1) && before==checked_hash(w));
+    REQUIRE(RW_OK==rw_world_set_team_economy(w,1,&(rw_team_economy){0}));
+    REQUIRE(RW_OK==rw_world_step(w,1));
+    rw_team_economy account;
+    REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==100-1200.0*(1-.9995f));
+    REQUIRE(RW_OK==rw_world_get_team_economy(w,1,&account) && account.credits==2);
+    /* 追加命令仍引用被移除目标，扩容回收时不能复用其 ID。 */
+    REQUIRE(RW_OK==rw_world_queue_move(w,1,&(rw_move_order){{100,120},0}));
+    REQUIRE(RW_OK==rw_world_command_repair(w,1,2,1));
+    REQUIRE(RW_OK==rw_world_step(w,1));
+    REQUIRE(RW_OK==rw_world_remove(w,2));
+    for (uint32_t id=3; id<=4; ++id) {
+        REQUIRE(RW_OK==rw_world_add(w,&(rw_unit_state){.id=id,.mass=1}));
+    }
+    uint32_t target=0;
+    REQUIRE(RW_OK==rw_world_get_queued_repair_target(w,1,1,&target) && target==2);
+    REQUIRE(find_slot(w,2)>=0);
+    rw_world_destroy(w);
+    REQUIRE(!live_allocations);
+}
+
 static int32_t inspect_production_frame(void *context, const rw_object_state *parent) {
     rw_world *w=context;
     uint32_t id=0;
@@ -743,6 +788,7 @@ int main(void) {
     weapon_frame_rollback();
     production_rollback();
     production_callback_rollback();
+    repair_rollback();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

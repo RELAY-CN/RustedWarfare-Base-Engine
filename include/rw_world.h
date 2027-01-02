@@ -29,7 +29,9 @@ enum rw_unit_flags {
     /* 新建可下令单位首次有效更新时刷新所在格；载入旧单位按保存状态设置。 */
     RW_UNIT_REFRESH_POSITION = 1u << 11,
     /* 宿主按原版目标阶段资格设置该位。搜索和重选还需装入 rw_target_profile。 */
-    RW_UNIT_AUTO_TARGET = 1u << 12
+    RW_UNIT_AUTO_TARGET = 1u << 12,
+    /* 陆地建造者，按当前地形更新速度和转速。由指挥中心生成或在 add 时指定。 */
+    RW_UNIT_BUILDER = 1u << 13
 };
 
 /**
@@ -83,11 +85,25 @@ typedef struct rw_team_population {
     uint32_t limit, occupied, queued;
 } rw_team_population;
 
+/** 建造者的预热、当帧工作姿态、跨帧保持预热标志及上次施工的欠费结果。 */
+typedef struct rw_builder_state {
+    float warmup;
+    uint32_t working, sustaining, waiting_for_credits;
+} rw_builder_state;
+
+/** 同队施工共用的资源短缺缓存。timer 严格超过 90 时清空。 */
+typedef struct rw_team_build_state {
+    float timer;
+    uint32_t credits_short;
+} rw_team_build_state;
+
 RW_API uint32_t rw_team_economy_size(void);
 RW_API uint32_t rw_income_state_size(void);
 RW_API uint32_t rw_upgrade_state_size(void);
 RW_API uint32_t rw_factory_state_size(void);
 RW_API uint32_t rw_team_population_size(void);
+RW_API uint32_t rw_builder_state_size(void);
+RW_API uint32_t rw_team_build_state_size(void);
 /** 装入指定队伍的账户，支持原版 -2、-1 和普通槽 0..99。 */
 RW_API int32_t rw_world_set_team_economy(rw_world *world, int32_t team, const rw_team_economy *economy);
 /** 读取已提交的账户，尚未装入时返回 RW_NOT_FOUND。 */
@@ -116,6 +132,17 @@ RW_API int32_t rw_world_set_rally(rw_world *world, uint32_t id, const rw_vec2 *p
 RW_API int32_t rw_world_get_factory(const rw_world *world, uint32_t id, rw_factory_state *state);
 /** 读取出厂单位的生产者引用，宿主直接加入的单位返回 0。 */
 RW_API int32_t rw_world_get_producer_id(const rw_world *world, uint32_t id, uint32_t *producer_id);
+/** 对已有建筑下达施工或修复命令，append=0 替换队列，1 追加到已有移动和修复订单后。 */
+RW_API int32_t rw_world_command_repair(rw_world *world, uint32_t builder_id, uint32_t target_id, uint32_t append);
+/** 按队列序号读取修复目标 ID，普通移动订单返回 0。 */
+RW_API int32_t rw_world_get_queued_repair_target(const rw_world *world, uint32_t id, uint32_t index, uint32_t *target_id);
+/** 返回建造者的运行态。 */
+RW_API int32_t rw_world_get_builder(const rw_world *world, uint32_t id, rw_builder_state *state);
+/** 设置建筑按施工进度支付的总额。0 表示只使用已经结算的初始造价。 */
+RW_API int32_t rw_world_set_build_cost(rw_world *world, uint32_t id, uint32_t credits);
+RW_API int32_t rw_world_get_build_cost(const rw_world *world, uint32_t id, uint32_t *credits);
+/** 读取指定账户的施工资源短缺状态。 */
+RW_API int32_t rw_world_get_team_build_state(const rw_world *world, int32_t team, rw_team_build_state *state);
 /** 直接结算有符号资金增量，跳过 AI 和收入倍率，应用原版余额上限。 */
 RW_API int32_t rw_world_add_credits(rw_world *world, int32_t team, float amount);
 /** 原子支付非负费用。余额不足返回 RW_OK 且 paid 为 0，零费用总能支付。 */
@@ -226,7 +253,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 13u
+#define RW_WORLD_STATE_HASH_VERSION 14u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

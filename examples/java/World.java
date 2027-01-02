@@ -185,6 +185,30 @@ public final class World {
                 if (RwWorld.word(producer, 0) != 1 || move.get(JAVA_FLOAT, 0) != 301 || move.get(JAVA_FLOAT, 4) != 420) {
                     throw new AssertionError("Builder exit order mismatch");
                 }
+                RwWorld.putFloat(health, 0, 3999);
+                RwWorld.putFloat(health, 7, .99975f);
+                world.setHealth(1, health);
+                world.setPaidBuildProgress(1, .99975f);
+                world.setBuildCost(1, 1200);
+                world.commandRepair(2, 1, false);
+                for (int i = 0; i < 80; i++) {
+                    world.step(1);
+                }
+                var builder = arena.allocate(RwWorld.BUILDER_STATE);
+                var resources = arena.allocate(RwWorld.TEAM_BUILD_STATE);
+                var target = arena.allocate(JAVA_INT);
+                var cost = arena.allocate(JAVA_INT);
+                world.getBuilder(2, builder);
+                world.getTeamBuildState(0, resources);
+                world.getBuildCost(1, cost);
+                world.getQueuedRepairTarget(2, 0, target);
+                world.getHealth(1, health);
+                float repaired = health.get(JAVA_FLOAT, 0);
+                if (target.get(JAVA_INT, 0) != 1 || cost.get(JAVA_INT, 0) != 1200 || builder.get(JAVA_FLOAT, 0) != 30 ||
+                    resources.get(JAVA_FLOAT, 0) != 81 || health.getAtIndex(JAVA_FLOAT, 7) != 1 ||
+                    !(repaired > 3999 && repaired < 4000)) {
+                    throw new AssertionError("Builder repair mismatch");
+                }
             }
         }
     }

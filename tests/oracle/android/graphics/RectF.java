@@ -14,4 +14,8 @@ public class RectF {
     public boolean contains(float x, float y) {
         return left < right && top < bottom && x >= left && x < right && y >= top && y < bottom;
     }
+
+    public static boolean intersects(RectF a, RectF b) {
+        return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }
 }

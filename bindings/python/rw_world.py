@@ -19,6 +19,7 @@ class UnitFlags(IntFlag):
     ACTIVE = 1 << 10
     REFRESH_POSITION = 1 << 11
     AUTO_TARGET = 1 << 12
+    BUILDER = 1 << 13
 
 
 class WorldConfig(C.Structure):
@@ -53,6 +54,17 @@ class TeamPopulation(C.Structure):
     _fields_ = [("limit", C.c_uint32), ("occupied", C.c_uint32), ("queued", C.c_uint32)]
 
 
+class BuilderState(C.Structure):
+    """预热、工作姿态、持续工作位与上次施工的欠费结果。"""
+    _fields_ = [("warmup", C.c_float), ("working", C.c_uint32), ("sustaining", C.c_uint32),
+                ("waiting_for_credits", C.c_uint32)]
+
+
+class TeamBuildState(C.Structure):
+    """同队共享的资源短缺缓存和清理计时。"""
+    _fields_ = [("timer", C.c_float), ("credits_short", C.c_uint32)]
+
+
 INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
 
 
@@ -78,6 +90,7 @@ def load(path):
                         ("rw_team_economy_size", TeamEconomy), ("rw_income_state_size", IncomeState),
                         ("rw_upgrade_state_size", UpgradeState),
                         ("rw_factory_state_size", FactoryState), ("rw_team_population_size", TeamPopulation),
+                        ("rw_builder_state_size", BuilderState), ("rw_team_build_state_size", TeamBuildState),
                         ("rw_collision_state_size", CollisionState)]:
         function = getattr(lib, name)
         function.argtypes, function.restype = [], C.c_uint32
@@ -106,6 +119,12 @@ def load(path):
         "set_rally": [C.c_void_p, C.c_uint32, C.POINTER(Vec2)],
         "get_factory": [C.c_void_p, C.c_uint32, C.POINTER(FactoryState)],
         "get_producer_id": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
+        "command_repair": [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32],
+        "get_queued_repair_target": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "get_builder": [C.c_void_p, C.c_uint32, C.POINTER(BuilderState)],
+        "set_build_cost": [C.c_void_p, C.c_uint32, C.c_uint32],
+        "get_build_cost": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
+        "get_team_build_state": [C.c_void_p, C.c_int32, C.POINTER(TeamBuildState)],
         "add_credits": [C.c_void_p, C.c_int32, C.c_float],
         "try_spend_credits": [C.c_void_p, C.c_int32, C.c_double, C.POINTER(C.c_uint32)],
         "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],

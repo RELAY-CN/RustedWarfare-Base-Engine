@@ -16,6 +16,7 @@ pub const ATTACHED: u32 = 1 << 9;
 pub const ACTIVE: u32 = 1 << 10;
 pub const REFRESH_POSITION: u32 = 1 << 11;
 pub const AUTO_TARGET: u32 = 1 << 12;
+pub const BUILDER: u32 = 1 << 13;
 pub const MOVE_NONE: i32 = 0;
 pub const MOVE_LAND: i32 = 1;
 pub const MOVE_BUILDING: i32 = 2;
@@ -63,6 +64,16 @@ pub struct FactoryState {
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct TeamPopulation { pub limit: u32, pub occupied: u32, pub queued: u32 }
+
+/// 预热、工作姿态、持续工作位与上次施工的欠费结果。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct BuilderState { pub warmup: f32, pub working: u32, pub sustaining: u32, pub waiting_for_credits: u32 }
+
+/// 同队共享的资源短缺缓存和清理计时。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TeamBuildState { pub timer: f32, pub credits_short: u32 }
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -157,6 +168,8 @@ unsafe extern "C" {
     pub fn rw_upgrade_state_size() -> u32;
     pub fn rw_factory_state_size() -> u32;
     pub fn rw_team_population_size() -> u32;
+    pub fn rw_builder_state_size() -> u32;
+    pub fn rw_team_build_state_size() -> u32;
     pub fn rw_world_set_team_economy(world: *mut c_void, team: i32, state: *const TeamEconomy) -> i32;
     pub fn rw_world_get_team_economy(world: *const c_void, team: i32, state: *mut TeamEconomy) -> i32;
     pub fn rw_world_set_income_multiplier(world: *mut c_void, multiplier: f32) -> i32;
@@ -171,6 +184,12 @@ unsafe extern "C" {
     pub fn rw_world_set_rally(world: *mut c_void, id: u32, point: *const Vec2) -> i32;
     pub fn rw_world_get_factory(world: *const c_void, id: u32, state: *mut FactoryState) -> i32;
     pub fn rw_world_get_producer_id(world: *const c_void, id: u32, producer_id: *mut u32) -> i32;
+    pub fn rw_world_command_repair(world: *mut c_void, id: u32, target_id: u32, append: u32) -> i32;
+    pub fn rw_world_get_queued_repair_target(world: *const c_void, id: u32, index: u32, target_id: *mut u32) -> i32;
+    pub fn rw_world_get_builder(world: *const c_void, id: u32, state: *mut BuilderState) -> i32;
+    pub fn rw_world_set_build_cost(world: *mut c_void, id: u32, credits: u32) -> i32;
+    pub fn rw_world_get_build_cost(world: *const c_void, id: u32, credits: *mut u32) -> i32;
+    pub fn rw_world_get_team_build_state(world: *const c_void, team: i32, state: *mut TeamBuildState) -> i32;
     pub fn rw_world_add_credits(world: *mut c_void, team: i32, amount: f32) -> i32;
     pub fn rw_world_try_spend_credits(world: *mut c_void, team: i32, amount: f64, paid: *mut u32) -> i32;
     pub fn rw_world_create(config: *const WorldConfig, world: *mut *mut c_void) -> i32;
