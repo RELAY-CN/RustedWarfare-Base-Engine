@@ -21,7 +21,7 @@ typedef struct rw_unit_route {
 /* 订单共用一条队列。修复命令的实际坐标每帧从目标读取。 */
 typedef struct rw_order {
     rw_move_order move;
-    uint32_t repair_id;
+    uint32_t repair_id, build_kind;
 } rw_order;
 
 typedef struct rw_world_entry {
@@ -33,6 +33,7 @@ typedef struct rw_world_entry {
     uint32_t producer_id;
     rw_builder_state builder;
     uint32_t build_cost;
+    int32_t build_failure_ms;
     float paid_build_progress;
     rw_target_state targets;
     rw_target_profile target_profile;
@@ -464,7 +465,7 @@ static int32_t reserve_slot(rw_world *w, const rw_unit_state *incoming, uint32_t
     if (w->frame) memcpy(next.pending,w->pending.entries,w->used*sizeof(*next.pending));
     memcpy(next.order,w->order,w->count*sizeof(*next.order));
     rw_unit_storage old=replace_storage(w,next);
-    /* 每座工厂每帧至多出厂一个单位，帧首工厂数不超过原容量，一次翻倍足够。 */
+    /* 每个帧首单位至多创建一个对象，新单位首帧没有生产订单，一次翻倍足够。 */
     if (w->frame) w->frame->old_storage=old;
     else free_storage(old);
     rebuild_index(w);
@@ -556,6 +557,15 @@ void rw_world_destroy(rw_world *world) {
     free(world);
 }
 
+static uint32_t next_unit_id(rw_world *world) {
+    uint32_t id=world->pending.last_unit_id;
+    do {
+        if (++id==0) id=1;
+    } while (find_slot(world,id)>=0);
+    world->pending.last_unit_id=id;
+    return id;
+}
+
 static int32_t add_unit(rw_world *world, const rw_unit_state *unit, rw_world_entry **added) {
     rw_world_bank *bank=world->frame ? &world->pending : &world->current;
     if (bank->last_created==UINT64_MAX) return RW_CAPACITY;
@@ -572,7 +582,8 @@ static int32_t add_unit(rw_world *world, const rw_unit_state *unit, rw_world_ent
     rw_world_entry *e = &bank->entries[slot];
     *e = (rw_world_entry){.unit=*unit, .creation_order=++bank->last_created,
                           .collision={.layer=1, .cell_x=-1, .cell_y=-1, .cell_team=-99},
-                          .paid_build_progress=1, .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
+                          .paid_build_progress=1, .build_failure_ms=-9999,
+                          .attachment={.slot=-1,.attached_ms=-9999,.collidable_on_detach=1},
                           .terrain={.movement_type=RW_MOVE_LAND}, .transport={.slots_needed=1},
                           .unload={.angle=180,.move_distance=70},
                           .previous=-1, .next=-1, .listed=1, .present=1,
@@ -680,9 +691,26 @@ int32_t rw_world_get_income_multiplier(const rw_world *w, float *multiplier) {
     return RW_OK;
 }
 
+typedef struct rw_building_type {
+    float build_rate, period, income[3];
+    uint32_t cost;
+    float health, mass, radius;
+    rw_tile_rect area;
+    int on_resource;
+} rw_building_type;
+
+/* 原生建筑每 10 帧结算四分之一，1.15 替换类型每 40 帧结算全额。零造价表示无建造者动作。 */
+static const rw_building_type building_types[]={
+    [RW_INCOME_EXTRACTOR]={.001f,10,{8,12,18},700,800,3000,18,{0,-1,0,0},1},
+    [RW_INCOME_FABRICATOR]={.0006f,10,{2,7,14},1500,800,3000,25,{-1,-1,1,1},0},
+    [RW_INCOME_COMMAND_CENTER]={.build_rate=.0005f,.period=10,.income={18}},
+    [RW_INCOME_EXTRACTOR_115]={.001f,40,{8},700,800,9000,18,{0,0,0,0},1},
+    [RW_INCOME_FABRICATOR_115]={.0005f,40,{2},2200,500,9000,20,{-1,-1,1,1},0}
+};
+
 int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *income) {
     if (!w || w->callback_depth || !income || !rw_finite_game_value(income->timer) ||
-        income->kind>RW_INCOME_COMMAND_CENTER) return RW_INVALID;
+        income->kind>=sizeof(building_types)/sizeof(*building_types)) return RW_INVALID;
     int32_t slot=find_slot(w,id);
     if (slot<0) return RW_NOT_FOUND;
     rw_world_entry *entry=&w->current.entries[slot];
@@ -690,7 +718,7 @@ int32_t rw_world_set_income(rw_world *w, uint32_t id, const rw_income_state *inc
         if (income->level || income->timer!=0.0f) return RW_INVALID;
     } else if (!(entry->unit.flags&RW_UNIT_ORDERABLE) || (entry->unit.flags&RW_UNIT_BUILDER) ||
                !income->level || income->level>3 ||
-               (income->kind==RW_INCOME_COMMAND_CENTER && income->level!=1)) return RW_INVALID;
+               !building_types[income->kind].income[income->level-1]) return RW_INVALID;
     if (entry->income.kind!=income->kind || entry->income.level!=income->level) {
         if (entry->factory.count) return RW_INVALID;
         entry->factory=(rw_factory_state){0};
@@ -789,7 +817,8 @@ static int32_t factory_order(rw_world *w, uint32_t id, uint32_t target_level, ui
     rw_income_state *income=&entry->income;
     rw_factory_state *queue=&entry->factory;
     int builder=income->kind==RW_INCOME_COMMAND_CENTER;
-    if (income->kind==RW_INCOME_NONE || (cancel && !queue->count) ||
+    if (income->kind==RW_INCOME_NONE || income->kind>=sizeof(factory_orders)/sizeof(*factory_orders) ||
+        (cancel && !queue->count) ||
         (builder ? target_level!=0 : target_level!=income->level+1 || (!cancel && queue->count))) {
         *accepted=0;
         return RW_OK;
@@ -865,6 +894,14 @@ int32_t rw_world_get_builder(const rw_world *w, uint32_t id, rw_builder_state *s
     return RW_OK;
 }
 
+int32_t rw_world_get_build_failure_ms(const rw_world *w, uint32_t id, int32_t *time_ms) {
+    if (!w || !time_ms) return RW_INVALID;
+    int32_t slot=find_slot(w,id);
+    if (slot<0 || !(w->current.entries[slot].unit.flags&RW_UNIT_BUILDER)) return RW_NOT_FOUND;
+    *time_ms=w->current.entries[slot].build_failure_ms;
+    return RW_OK;
+}
+
 int32_t rw_world_set_build_cost(rw_world *w, uint32_t id, uint32_t credits) {
     if (!w || w->callback_depth || credits>INT32_MAX) return RW_INVALID;
     int32_t slot=find_slot(w,id);
@@ -926,22 +963,18 @@ static int32_t step_factory(rw_world *w, rw_world_entry *entry, float delta) {
 }
 
 static int32_t step_income(rw_world *w, rw_world_entry *entry, float delta) {
-    static const float rates[][3]={
-        [RW_INCOME_EXTRACTOR]={8,12,18},
-        [RW_INCOME_FABRICATOR]={2,7,14},
-        [RW_INCOME_COMMAND_CENTER]={18}
-    };
     rw_income_state *income=&entry->income;
+    const rw_building_type *type=&building_types[income->kind];
     income->timer+=delta;
     /* 原版每次更新最多结算一个周期，超过的时间留给后续帧。 */
-    const float period=10.0f;
+    float period=type->period;
     if (income->timer<=period-0.1f) return RW_OK;
     income->timer-=period;
     if (!rw_finite_game_value(income->timer)) return RW_INVALID;
     int32_t slot=account_slot(w,entry->unit.team);
     if (slot<0) return slot;
     rw_team_economy *account=&w->pending.accounts[slot];
-    float amount=rates[income->kind][income->level-1]*(period/40.0f);
+    float amount=type->income[income->level-1]*(period/40.0f);
     int32_t difficulty=account->ai_difficulty;
     if (difficulty) {
         float factor=1.0f+(float)difficulty*(difficulty>0 ? 0.4f:0.3f);
@@ -2168,7 +2201,11 @@ int32_t rw_world_set_map_tiles(rw_world *w, const rw_map_tile *tiles, uint32_t c
         SIZE_MAX / count < sizeof(rw_tile_cost)) return RW_INVALID;
     uint8_t *ground=malloc(count);
     if (!ground) return RW_ALLOCATION;
-    for (uint32_t i=0; i<count; ++i) ground[i]=tiles[i].ground.flags;
+    for (uint32_t i=0; i<count; ++i) {
+        /* 原版选址只查询物件层的资源点。地表的同名位与通行代价均不能替代它。 */
+        ground[i]=tiles[i].ground.flags & ~(uint8_t)RW_TILE_RESOURCE;
+        if (tiles[i].item.flags&RW_TILE_PRESENT) ground[i]|=tiles[i].item.flags&RW_TILE_RESOURCE;
+    }
     rw_tile_cost *layers[RW_MOVE_TYPE_COUNT];
     for (int32_t i = 0; i < RW_MOVE_TYPE_COUNT; ++i) {
         layers[i] = malloc((size_t)count * sizeof(*layers[i]));
@@ -2505,12 +2542,24 @@ static void append_order(rw_world_entry *e, rw_order order, rw_order_group group
     ++e->order_count;
 }
 
+static int32_t copy_orders(rw_world_entry *e) {
+    rw_order *copy=malloc(RW_MOVE_QUEUE_CAPACITY*sizeof(*copy));
+    if (!copy) return RW_ALLOCATION;
+    if (e->orders) memcpy(copy,e->orders,RW_MOVE_QUEUE_CAPACITY*sizeof(*copy));
+    e->orders=copy;
+    return RW_OK;
+}
+
+static int is_move_order(const rw_order *order) {
+    return !order->repair_id && !order->build_kind;
+}
+
 static int32_t queue_order(rw_world *w, uint32_t id, rw_order order, uint32_t append) {
     int32_t slot = find_slot(w,id);
     if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
     rw_world_entry *e = &w->current.entries[slot];
     if (!(e->unit.flags & RW_UNIT_ORDERABLE)) return RW_INVALID;
-    if (order.repair_id && !(e->unit.flags&RW_UNIT_BUILDER)) return RW_INVALID;
+    if (!is_move_order(&order) && !(e->unit.flags&RW_UNIT_BUILDER)) return RW_INVALID;
     if (append && e->order_count == RW_MOVE_QUEUE_CAPACITY) return RW_CAPACITY;
     /* 替换订单会重编跟随者，提前分配以便任一步失败时保留旧队列。 */
     rw_order *orders=e->orders;
@@ -2537,12 +2586,23 @@ int32_t rw_world_queue_move(rw_world *w, uint32_t id, const rw_move_order *order
     return queue_order(w,id,(rw_order){.move=*order},1);
 }
 
+static rw_order repair_order(uint32_t target_id) {
+    /* 原版目标型订单的原始坐标由重置入口写为 (2,2)，目标引用决定实际位置。 */
+    return (rw_order){.move.target={2,2},.repair_id=target_id};
+}
+
 int32_t rw_world_command_repair(rw_world *w, uint32_t id, uint32_t target_id, uint32_t append) {
     if (!w || w->callback_depth || append>1 || !target_id) return RW_INVALID;
     int32_t target=find_slot(w,target_id);
     if (target<0 || !w->current.entries[target].listed) return RW_NOT_FOUND;
-    /* 原版目标型订单的原始坐标由重置入口写为 (2,2)，目标引用决定实际位置。 */
-    return queue_order(w,id,(rw_order){.move.target={2,2},.repair_id=target_id},append);
+    return queue_order(w,id,repair_order(target_id),append);
+}
+
+int32_t rw_world_command_build(rw_world *w, uint32_t id, uint32_t kind, const rw_vec2 *point, uint32_t append) {
+    if (!w || w->callback_depth || !point || append>1 ||
+        kind>=sizeof(building_types)/sizeof(*building_types) || !building_types[kind].cost ||
+        !rw_finite_game_value(point->x) || !rw_finite_game_value(point->y)) return RW_INVALID;
+    return queue_order(w,id,(rw_order){.move.target=*point,.build_kind=kind},append);
 }
 
 static uint32_t repair_target(const rw_world_entry *e) {
@@ -2562,6 +2622,14 @@ int32_t rw_world_get_queued_repair_target(const rw_world *w, uint32_t id, uint32
     const rw_order *order=queued_order(w,id,index);
     if (!order) return RW_NOT_FOUND;
     *target_id=order->repair_id;
+    return RW_OK;
+}
+
+int32_t rw_world_get_queued_build_kind(const rw_world *w, uint32_t id, uint32_t index, uint32_t *kind) {
+    if (!w || !kind) return RW_INVALID;
+    const rw_order *order=queued_order(w,id,index);
+    if (!order) return RW_NOT_FOUND;
+    *kind=order->build_kind;
     return RW_OK;
 }
 
@@ -2620,8 +2688,8 @@ int32_t rw_world_form_moves(rw_world *w, const uint32_t *ids, uint32_t count, ui
     for (uint32_t i = 0; i < count; ++i) {
         int32_t slot = find_slot(w,ids[i]);
         if (slot < 0 || !w->current.entries[slot].listed) return RW_NOT_FOUND;
-        if (w->queue[slot] || !w->current.entries[slot].order_count || repair_target(&w->current.entries[slot]))
-            return RW_INVALID;
+        const rw_world_entry *e=&w->current.entries[slot];
+        if (w->queue[slot] || !e->order_count || !is_move_order(&e->orders[e->order_head])) return RW_INVALID;
         w->queue[slot] = 1;
     }
     begin_step(w);
@@ -3382,10 +3450,8 @@ int32_t rw_world_command_move(rw_world *w, const uint32_t *ids, uint32_t count,
     for (uint32_t i=0; i<count; ++i) {
         rw_world_entry *e = &w->pending.entries[find_slot(w,ids[i])];
         if (e->unit.flags & RW_UNIT_DEAD) continue;
-        rw_order *copy = malloc(RW_MOVE_QUEUE_CAPACITY*sizeof(*copy));
-        if (!copy) { result = RW_ALLOCATION; break; }
-        if (e->orders) memcpy(copy,e->orders,RW_MOVE_QUEUE_CAPACITY*sizeof(*copy));
-        e->orders = copy;
+        result=copy_orders(e);
+        if (result!=RW_OK) break;
     }
     /* 原版逐遍读取当时的领队标记，不能在开始时把名单固定分成两组。 */
     for (uint32_t pass=0; pass<2 && result==RW_OK; ++pass) {
@@ -3397,7 +3463,7 @@ int32_t rw_world_command_move(rw_world *w, const uint32_t *ids, uint32_t count,
                 if (result != RW_OK) break;
             } else if ((flags & RW_COMMAND_MERGE_TAIL) && e->order_count) {
                 const rw_order *tail=&e->orders[(e->order_head+e->order_count-1)%RW_MOVE_QUEUE_CAPACITY];
-                if (!tail->repair_id && rw_abs(order->target.x-tail->move.target.x)<=3 &&
+                if (is_move_order(tail) && rw_abs(order->target.x-tail->move.target.x)<=3 &&
                     rw_abs(order->target.y-tail->move.target.y)<=3) {
                     if (e->order_count == 1) finish_order(e);
                     else --e->order_count;
@@ -3965,7 +4031,7 @@ static int matching_orders(const rw_world_entry *a, const rw_world_entry *b, uin
     if (a->order_count <= index || b->order_count <= index) return 0;
     const rw_order *p=&a->orders[(a->order_head+index)%RW_MOVE_QUEUE_CAPACITY];
     const rw_order *q=&b->orders[(b->order_head+index)%RW_MOVE_QUEUE_CAPACITY];
-    return p->repair_id==q->repair_id && rw_abs(p->move.target.x-q->move.target.x)<=1 &&
+    return p->repair_id==q->repair_id && p->build_kind==q->build_kind && rw_abs(p->move.target.x-q->move.target.x)<=1 &&
            rw_abs(p->move.target.y-q->move.target.y)<=1;
 }
 
@@ -4053,17 +4119,15 @@ static int32_t drive_route(rw_world *w, rw_world_entry *e, int32_t tick, float d
         u->formation_age = 0;
         if (count == 1) {
             u->moving_time = e->formation.follow_lag = 0;
-            if (e->order_count && !repair_target(e) && !route->truncated && !u->leader_id) complete_move(w,e);
+            if (e->order_count && is_move_order(&e->orders[e->order_head]) && !route->truncated && !u->leader_id)
+                complete_move(w,e);
         }
     }
     return RW_OK;
 }
 
 static int32_t build_target(rw_world *w, rw_world_entry *worker, rw_world_entry *target, float delta) {
-    static const float rates[]={
-        [RW_INCOME_EXTRACTOR]=.001f, [RW_INCOME_FABRICATOR]=.0006f, [RW_INCOME_COMMAND_CENTER]=.0005f
-    };
-    float rate=rates[target->income.kind];
+    float rate=building_types[target->income.kind].build_rate;
     if (target->income.level==2) rate*=.5f;
     if (target->income.level==3) rate*=.25f;
     float progress=target->health.build_progress+rate*delta;
@@ -4103,46 +4167,111 @@ static int over_water(const rw_world *w, rw_grid_point cell) {
     return w->layers[RW_MOVE_OVER_CLIFF][index].terrain==-1 && w->layers[RW_MOVE_WATER][index].terrain!=-1;
 }
 
-static int32_t update_repair(rw_world *w, rw_world_entry *e, rw_world_entry *target, float delta,
-                             rw_vec2 *destination, int32_t *goal_radius) {
-    rw_builder_state *state=&e->builder;
-    rw_health_state *health=&target->health;
-    float extra=state->working ? 5.0f : 0.0f;
-    state->working=0;
-    if (!target->listed || (target->unit.flags&(RW_UNIT_DEAD|RW_UNIT_TRANSPORTED))) {
-        complete_move(w,e);
-        return RW_OK;
+/* 矿机只要求中心资源点；制造仪逐格检查放置层和资源点。 */
+static int valid_build_site(const rw_world *w, const rw_building_type *type, rw_grid_point cell) {
+    if (type->on_resource) {
+        return cell.x>=0 && cell.y>=0 && cell.x<w->config.map_width && cell.y<w->config.map_height &&
+            (w->ground_flags[(size_t)cell.x*(size_t)w->config.map_height+(size_t)cell.y]&RW_TILE_RESOURCE);
     }
-    if (target==e || !target->has_health || (!target->income.kind &&
-        (target->footprint.kind!=RW_FOOTPRINT_BUILDING || health->build_progress<1))) {
-        finish_order(e);
-        return RW_OK;
+    rw_tile_rect area=type->area;
+    for (int32_t x=cell.x+area.left; x<=cell.x+area.right; ++x) {
+        for (int32_t y=cell.y+area.top; y<=cell.y+area.bottom; ++y) {
+            if (rw_terrain_sample(&w->config,w->layers[RW_MOVE_BUILDING],RW_MOVE_BUILDING,x,y).blocked) return 0;
+            if (w->ground_flags[(size_t)x*(size_t)w->config.map_height+(size_t)y]&RW_TILE_RESOURCE) return 0;
+        }
     }
-    if (health->build_progress>=1 && health->health>=health->max_health) {
-        complete_move(w,e);
-        return RW_OK;
+    return 1;
+}
+
+static int32_t clear_site_wrecks(rw_world *w, const rw_world_entry *building, uint64_t *last_group) {
+    const rw_unit_footprint *fp=&building->footprint;
+    float x=building->unit.motion.x-fp->anchor_x,y=building->unit.motion.y-fp->anchor_y;
+    float left=x+(float)(fp->placement.left*w->config.tile_width)-10;
+    float top=y+(float)(fp->placement.top*w->config.tile_height)-10;
+    float right=x+(float)(fp->placement.right*w->config.tile_width)+10;
+    float bottom=y+(float)(fp->placement.bottom*w->config.tile_height)+10;
+    /* 按原版全对象表的快照遍历，移除残骸不能截断后续对象。 */
+    for (int32_t i=w->current.object_head; i>=0; i=w->current.entries[i].object_next) {
+        const rw_world_entry *e=&w->pending.entries[i];
+        const rw_unit_state *u=&e->unit;
+        if (!e->present || e->listed || !(u->flags&RW_UNIT_DEAD) || !(u->flags&RW_UNIT_ORDERABLE)) continue;
+        if (u->motion.x+u->radius<=left || u->motion.x-u->radius>=right ||
+            u->motion.y+u->radius<=top || u->motion.y-u->radius>=bottom) continue;
+        int32_t status=lifecycle_pending(w,(uint32_t)i,last_group,REMOVE_OBJECT);
+        if (status!=RW_OK) return status;
     }
-    const rw_motion *position=&target->unit.motion;
-    rw_motion *motion=&e->unit.motion;
-    float range=85;
-    if (target->income.kind==RW_INCOME_EXTRACTOR && w->terrain_enabled) {
-        rw_grid_point cell=rw_terrain_grid(&w->config,(rw_vec2){motion->x,motion->y},0);
-        if (over_water(w,cell)) range+=110;
+    return RW_OK;
+}
+
+static int32_t place_building(rw_world *w, rw_world_entry *worker, uint64_t *last_group) {
+    if (!w->ground_flags) return RW_NOT_FOUND;
+    const rw_order *order=&worker->orders[worker->order_head];
+    uint32_t kind=order->build_kind;
+    const rw_building_type *type=&building_types[kind];
+    float ax=(float)(w->config.tile_width/2),ay=(float)(w->config.tile_height/2);
+    rw_vec2 raw={order->move.target.x-ax+1,order->move.target.y-ay+1};
+    rw_grid_point cell=rw_terrain_grid(&w->config,raw,0);
+    float x=(float)(cell.x*w->config.tile_width)+ax,y=(float)(cell.y*w->config.tile_height)+ay;
+    /* 原版先构造临时建筑再检查选址及费用。正常拒绝消耗 ID，事务失败则回滚。 */
+    uint32_t id=next_unit_id(w),existing=0;
+    int blocked=!valid_build_site(w,type,cell);
+    for (uint32_t i=0; i<w->count; ++i) {
+        const rw_world_entry *other=&w->pending.entries[w->order[i]];
+        if (!other->listed || (other->unit.flags&RW_UNIT_DEAD) ||
+            (!other->income.kind && other->footprint.kind!=RW_FOOTPRINT_BUILDING)) continue;
+        float distance=rw_distance_sq(x,y,other->unit.motion.x,other->unit.motion.y);
+        if (distance<81) blocked=1;
+        float reach=type->radius+other->unit.radius;
+        if (!existing && other->unit.team==worker->unit.team && other->income.kind==kind && distance<reach*reach)
+            existing=other->unit.id;
     }
-    if (rw_distance_sq(motion->x,motion->y,position->x,position->y)>(range+extra)*(range+extra)) {
-        if (!(e->unit.flags&RW_UNIT_CAN_MOVE)) {
-            finish_order(e);
+    if (blocked) {
+        if (!existing) {
+            finish_order(worker);
             return RW_OK;
         }
-        *destination=(rw_vec2){position->x,position->y};
-        *goal_radius=(int32_t)((range-41)/((float)w->config.tile_width*1.414f));
-        if (e->replan_delay>90) e->replan_delay=90;
-        return 1;
+        id=existing;
+    } else {
+        int32_t account=account_slot(w,worker->unit.team);
+        if (account<0) return account;
+        if (!spend_credits(&w->pending.accounts[account],type->cost)) {
+            worker->build_failure_ms=w->frame->time_ms;
+            if (worker->order_elapsed>=1000) finish_order(worker);
+            return RW_OK;
+        }
+        rw_unit_state unit={.id=id,.team=worker->unit.team,.flags=RW_UNIT_ORDERABLE|RW_UNIT_REFRESH_POSITION,
+            .mass=type->mass,.radius=type->radius,
+            .motion={.x=x,.y=y,.heading=-90,.y_scale=1},.spawned_ms=w->frame->time_ms,.next_query_ms=-9999};
+        uint32_t worker_slot=(uint32_t)(worker-w->pending.entries);
+        rw_world_entry *building;
+        int32_t status=add_unit(w,&unit,&building);
+        if (status!=RW_OK) return status;
+        worker=&w->pending.entries[worker_slot];
+        building->producer_id=worker->unit.id;
+        building->has_health=building->lifecycle_enabled=building->team_registered=1;
+        building->health=(rw_health_state){.health=type->health,.max_health=type->health,.last_damage_ms=-9999};
+        building->paid_build_progress=0;
+        building->income=(rw_income_state){kind,1,0};
+        building->terrain.movement_type=RW_MOVE_NONE;
+        building->footprint=(rw_unit_footprint){RW_FOOTPRINT_BUILDING,ax,ay,type->area,type->area};
+        building->death_policy=RW_DEATH_BUILDING|(type->on_resource ? 0u : RW_DEATH_KEEP_WRECK);
+        status=clear_site_wrecks(w,building,last_group);
+        if (status!=RW_OK) return status;
+        status=notify_frame_building_change(w,building);
+        if (status!=RW_OK) return status;
     }
-    float error,angle=rw_bearing(motion->x,motion->y,position->x,position->y);
-    uint32_t changed;
-    int32_t result=rw_motion_turn(motion,angle,delta,0,0,&error,&changed);
-    if (result!=RW_OK || rw_abs(error)>=30) return result;
+    /* 原位转换队首，保留已经等待的订单时间。写入前复制，避免污染已提交队列。 */
+    int32_t status=copy_orders(worker);
+    if (status!=RW_OK) return status;
+    worker->orders[worker->order_head]=repair_order(id);
+    worker->build_failure_ms=-9999;
+    clear_waypoints(worker);
+    return RW_OK;
+}
+
+static int32_t repair_in_range(rw_world *w, rw_world_entry *e, rw_world_entry *target, float delta) {
+    rw_builder_state *state=&e->builder;
+    rw_health_state *health=&target->health;
     state->working=1;
     if (state->warmup<30) {
         state->warmup+=delta;
@@ -4161,21 +4290,77 @@ static int32_t update_repair(rw_world *w, rw_world_entry *e, rw_world_entry *tar
     return RW_OK;
 }
 
-static int32_t update_order(rw_world *w, rw_world_entry *e, float delta, rw_vec2 *destination, int32_t *goal_radius) {
+typedef struct rw_order_goal {
+    rw_vec2 point;
+    int32_t radius;
+} rw_order_goal;
+
+static int32_t update_builder_order(rw_world *w, rw_world_entry *e, float delta, rw_order_goal *goal,
+                                    uint64_t *last_group) {
+    const rw_order *order=&e->orders[e->order_head];
+    uint32_t kind=order->build_kind;
+    float extra=e->builder.working && order->repair_id ? 5.0f : 0.0f;
+    e->builder.working=0;
+    rw_world_entry *target=NULL;
+    if (order->repair_id) {
+        int32_t slot=find_slot(w,order->repair_id);
+        if (slot<0) return RW_NOT_FOUND;
+        target=&w->pending.entries[slot];
+        if (!target->listed || (target->unit.flags&(RW_UNIT_DEAD|RW_UNIT_TRANSPORTED))) {
+            complete_move(w,e);
+            return RW_OK;
+        }
+        kind=target->income.kind;
+        if (target==e || !target->has_health || (!kind &&
+            (target->footprint.kind!=RW_FOOTPRINT_BUILDING || target->health.build_progress<1))) {
+            finish_order(e);
+            return RW_OK;
+        }
+        if (target->health.build_progress>=1 && target->health.health>=target->health.max_health) {
+            complete_move(w,e);
+            return RW_OK;
+        }
+        goal->point=(rw_vec2){target->unit.motion.x,target->unit.motion.y};
+    }
+    rw_motion *motion=&e->unit.motion;
+    float range=85;
+    /* 仅原生矿机的 ar.a 在水面增加距离，随包 extractorT1 的类型方法返回 0。 */
+    if (kind==RW_INCOME_EXTRACTOR && w->terrain_enabled) {
+        rw_grid_point cell=rw_terrain_grid(&w->config,(rw_vec2){motion->x,motion->y},0);
+        if (over_water(w,cell)) range+=110;
+    }
+    if (rw_distance_sq(motion->x,motion->y,goal->point.x,goal->point.y)>(range+extra)*(range+extra)) {
+        if (!(e->unit.flags&RW_UNIT_CAN_MOVE) || (!target && e->single_node_count>3)) {
+            finish_order(e);
+            return RW_OK;
+        }
+        goal->radius=(int32_t)((range-41)/((float)w->config.tile_width*1.414f));
+        if (e->replan_delay>90) e->replan_delay=90;
+        return 1;
+    }
+    /* 初始费用不足后，原版在超过 200 毫秒或时钟倒退超过 1000 毫秒时再试。 */
+    int32_t now=w->frame->time_ms;
+    if (!target && now<=add_java_int(e->build_failure_ms,200) && now>=add_java_int(e->build_failure_ms,-1000))
+        return RW_OK;
+    float error,angle=rw_bearing(motion->x,motion->y,goal->point.x,goal->point.y);
+    uint32_t changed;
+    int32_t result=rw_motion_turn(motion,angle,delta,0,0,&error,&changed);
+    if (result!=RW_OK) return result;
+    /* 新建允许角差恰为 30 度，施工仅在严格小于 30 度时预热。 */
+    if (target) return rw_abs(error)<30 ? repair_in_range(w,e,target,delta) : RW_OK;
+    return rw_abs(error)<=30 ? place_building(w,e,last_group) : RW_OK;
+}
+
+static int32_t update_order(rw_world *w, rw_world_entry *e, float delta, rw_order_goal *goal, uint64_t *last_group) {
     e->replan_delay = rw_approach_zero(e->replan_delay,delta);
     if (e->unit.motion.throttle != 0.0f) e->unit.moving_time = rw_approach_zero(e->unit.moving_time,delta);
-    uint32_t target_id=repair_target(e);
-    if (!target_id) e->builder.working=0;
+    if (!repair_target(e)) e->builder.working=0;
     if (!e->order_count) return 0;
     e->order_elapsed += delta;
-    if (target_id) {
-        int32_t slot=find_slot(w,target_id);
-        if (slot<0) return RW_NOT_FOUND;
-        return update_repair(w,e,&w->pending.entries[slot],delta,destination,goal_radius);
-    }
-    rw_vec2 target = e->orders[e->order_head].move.target;
-    *destination=target;
-    float distance = rw_distance_sq(e->unit.motion.x,e->unit.motion.y,target.x,target.y);
+    const rw_order *order=&e->orders[e->order_head];
+    goal->point=order->move.target;
+    if (!is_move_order(order)) return update_builder_order(w,e,delta,goal,last_group);
+    float distance = rw_distance_sq(e->unit.motion.x,e->unit.motion.y,goal->point.x,goal->point.y);
     if (distance < 1681.0f) e->near_time += delta;
     float radius = e->near_time > 340.0f ? 36.0f : e->near_time > 240.0f ? 16.0f : 7.0f;
     if (distance >= radius*radius && (e->unit.flags & RW_UNIT_CAN_MOVE)) return 1;
@@ -4271,18 +4456,18 @@ static int32_t drive_follower(rw_world *w, rw_world_entry *e, rw_world_entry *le
     return drive_route(w,e,tick,delta,0,&target,flags);
 }
 
-static int32_t drive_order(rw_world *w, rw_world_entry *e, float delta, int32_t tick,
-                           const rw_vec2 *destination, int32_t goal_radius) {
+static int32_t drive_order(rw_world *w, rw_world_entry *e, float delta, int32_t tick, const rw_order_goal *goal) {
     int have_point = e->route && e->route_index < e->route->count;
     if (e->unit.leader_id) {
         int32_t slot = find_slot(w,e->unit.leader_id);
         rw_world_entry *leader = slot < 0 ? NULL : &w->pending.entries[slot];
         if (!leader || !leader->listed || (leader->unit.flags & (RW_UNIT_DEAD|RW_UNIT_TRANSPORTED)) ||
             !(leader->unit.flags & RW_UNIT_ACTIVE)) e->unit.leader_id = 0;
-        else if (destination && (!leader->order_count || matching_orders(e,leader,0)))
+        else if (goal && (!leader->order_count || matching_orders(e,leader,0)))
             return drive_follower(w,e,leader,delta,tick);
     }
-    if (!destination) return drive_route(w,e,tick,delta,0,NULL,0);
+    if (!goal) return drive_route(w,e,tick,delta,0,NULL,0);
+    const rw_vec2 *destination=&goal->point;
     if (e->unit.leader_priority && e->formation.size > 1 && have_point && e->route->count-e->route_index >= 2) {
         float limit = e->unit.motion.speed > 0.5f ? 150.0f : 300.0f;
         /* 编队人数保留分组时的值；实际跟随者离队后不能继续刷新领队计时。 */
@@ -4293,13 +4478,13 @@ static int32_t drive_order(rw_world *w, rw_world_entry *e, float delta, int32_t 
     if (e->terrain.ignore_time != 0) return drive_route(w,e,tick,delta,0,destination,0);
     if (!e->incoming) {
         int truncated = e->route && !e->route_cleared && e->route->truncated;
-        float limit=order->repair_id ? (float)goal_radius : 150.0f;
+        float limit=order->repair_id ? (float)goal->radius : 150.0f;
         int shifted = rw_abs(e->path_target.x-destination->x) > limit ||
                       rw_abs(e->path_target.y-destination->y) > limit;
         if (shifted && e->replan_delay > 30) e->replan_delay = 30;
         if ((!have_point && (e->replan_delay == 0 || (truncated && e->replan_delay < 450))) ||
             (shifted && e->replan_delay == 0)) {
-            rw_unit_path_options options = {.flags=order->move.path_flags,.goal_radius=goal_radius,.allow_reverse=e->driver.reverse_speed>0.95f,
+            rw_unit_path_options options = {.flags=order->move.path_flags,.goal_radius=goal->radius,.allow_reverse=e->driver.reverse_speed>0.95f,
                 .prefer_clearance=e->unit.leader_priority && e->formation.size > 1};
             e->replan_delay = 500;
             int32_t result = request_unit_path(w,e->unit.id,*destination,&options,1);
@@ -4329,12 +4514,8 @@ static int32_t over_liquid(const rw_world *w, const rw_motion *motion, int *liqu
 static int32_t spawn_builder(rw_world *w, const rw_world_entry *center) {
     const rw_unit_state *parent=&center->unit;
     const rw_factory_state *factory=&center->factory;
-    uint32_t id=w->pending.last_unit_id;
-    do {
-        if (++id==0) id=1;
-    } while (find_slot(w,id)>=0);
     rw_unit_state unit={
-        .id=id,.team=parent->team,.radius=10,.mass=3000,
+        .id=next_unit_id(w),.team=parent->team,.radius=10,.mass=3000,
         .flags=RW_UNIT_MOBILE|RW_UNIT_ORDERABLE|RW_UNIT_CAN_MOVE|RW_UNIT_COLLIDABLE|RW_UNIT_ACTIVE|
                RW_UNIT_REFRESH_POSITION|RW_UNIT_BUILDER,
         .motion={.x=parent->motion.x,.y=parent->motion.y+5,.heading=90,.acceleration=.04f,
@@ -4360,7 +4541,6 @@ static int32_t spawn_builder(rw_world *w, const rw_world_entry *center) {
     rw_world_entry *builder;
     status=add_unit(w,&unit,&builder);
     if (status!=RW_OK) return status;
-    w->pending.last_unit_id=id;
     builder->producer_id=producer_id;
     builder->has_health=builder->lifecycle_enabled=builder->team_registered=1;
     builder->health=(rw_health_state){.health=170,.max_health=170,.build_progress=1,.last_damage_ms=-9999};
@@ -4576,10 +4756,12 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             if (result!=RW_OK) return result;
         }
         if (entry->driving && u->motion.turn_lock>0) u->motion.turn_lock=rw_approach_zero(u->motion.turn_lock,delta);
-        rw_vec2 destination={0};
-        int32_t goal_radius=0;
-        int32_t moving=entry->order_control ? update_order(world,entry,delta,&destination,&goal_radius) : 0;
+        rw_order_goal goal={0};
+        int32_t moving=entry->order_control ? update_order(world,entry,delta,&goal,last_group) : 0;
         if (moving<0) return moving;
+        /* 建造指令可能扩容，后续阶段须从新数组重新取得建造者。 */
+        entry=&world->pending.entries[slot];
+        u=&entry->unit;
         if (u->flags&RW_UNIT_BUILDER) {
             /* 目标阶段读取前一帧的持续工作位。首次进入姿态和离开姿态的帧都衰减预热。 */
             rw_builder_state *state=&entry->builder;
@@ -4607,7 +4789,7 @@ static int32_t step_units(rw_world *world, float delta, int32_t tick, uint64_t *
             world->frame->routes_changed = 1;
         }
         if (entry->driving) {
-            result = entry->order_control ? drive_order(world,entry,delta,tick,moving ? &destination : NULL,goal_radius) :
+            result = entry->order_control ? drive_order(world,entry,delta,tick,moving ? &goal : NULL) :
                                             drive_route(world,entry,tick,delta,1,NULL,0);
             if (result != RW_OK) return result;
         }
@@ -4913,6 +5095,7 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
         state_hash_u32(hash,entry->builder.working);
         state_hash_u32(hash,entry->builder.sustaining);
         state_hash_u32(hash,entry->builder.waiting_for_credits);
+        state_hash_i32(hash,entry->build_failure_ms);
     }
     state_hash_u32(hash, entry->has_health);
     if (entry->has_health) state_hash_health(hash, &entry->health);
@@ -5036,6 +5219,7 @@ static void state_hash_entry(rw_state_hasher *hash, const rw_world_entry *entry)
         state_hash_float(hash, entry->orders[index].move.target.y);
         state_hash_u32(hash, entry->orders[index].move.path_flags);
         state_hash_u32(hash, entry->orders[index].repair_id);
+        state_hash_u32(hash, entry->orders[index].build_kind);
         state_hash_u64(hash, entry->order_groups[index].serial);
         state_hash_u32(hash, entry->order_groups[index].loose);
     }

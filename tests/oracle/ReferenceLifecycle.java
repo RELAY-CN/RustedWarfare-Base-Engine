@@ -31,6 +31,8 @@ public final class ReferenceLifecycle {
     boolean includeUpgrades;
     boolean includeProduction;
     boolean includeRepairs;
+    boolean includePlacement;
+    final List<Object> buildTypes = new ArrayList<>();
     final String[] combatFields, projectileFields;
     boolean includeTransport;
     boolean includeBuild;
@@ -112,6 +114,7 @@ public final class ReferenceLifecycle {
         includeUpgrades=false;
         includeProduction=false;
         includeRepairs=false;
+        includePlacement=false;
         ReferenceUnits.set(ref.engine,ref.apk ? "bG":"bJ",0);
         includeTransport=false;
         includeBuild=false;
@@ -327,14 +330,51 @@ public final class ReferenceLifecycle {
         unit.getClass().getMethod("a", point).invoke(unit, target);
     }
 
-    void repair(Object builder, Object target, boolean append) throws Exception {
+    Object builderOrder(Object builder, boolean append) throws Exception {
         if (!append) {
             ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(builder);
         }
-        // 使用原版队列分配订单并绑定目标，实际施工由建造者的完整单位帧触发。
-        Object order = ref.orderable.getMethod(ref.apk ? "an" : "ap").invoke(builder);
-        order.getClass().getMethod("b", ref.unitBase).invoke(order, target);
         includeRepairs = true;
+        return ref.orderable.getMethod(ref.apk ? "an" : "ap").invoke(builder);
+    }
+
+    @SuppressWarnings("unchecked")
+    void prepareBuildingTypes() throws Exception {
+        // 原版建造入口查询类型原型与建造者动作表。仅装入这两个建筑，省去全游戏素材初始化。
+        Class<?> types = Class.forName(ref.prefix + "game.units." + (ref.apk ? "cj" : "ar"));
+        Class<?> fabricator = Class.forName(ref.prefix + "game.units.d." + (ref.apk ? "m" : "h"));
+        Field image = ReferenceUnits.field(fabricator, "a");
+        image.set(null, ReferenceUnits.UNSAFE.allocateInstance(image.getType()));
+        ReferenceUnits.field(types, "ae").set(null, new ArrayList<>());
+        types.getMethod("h").invoke(ReferenceUnits.field(types, "h").get(null));
+        for (int kind : new int[]{1, 2}) {
+            Object type = ReferenceUnits.field(types, kind == 1 ? "a" : "J").get(null);
+            types.getMethod("h").invoke(type);
+            Class<?> building = kind == 1 ? Class.forName(ref.prefix + "game.units.d." + (ref.apk ? "j" : "g")) : fabricator;
+            ReferenceMath.verifySource(building, world.referenceJar);
+            Object prototype = building.getConstructor(boolean.class).newInstance(true);
+            for (String field : (ref.apk ? "bH bI bJ" : "bF bG bH").split(" ")) {
+                Map<Object, Object> cache = (Map<Object, Object>)ReferenceUnits.field(ref.unitBase, field).get(null);
+                cache.put(type, prototype);
+            }
+            buildTypes.add(type);
+        }
+    }
+
+    void build(Scanner in) throws Exception {
+        Object builder = world.reference(in.nextInt());
+        int kind = in.nextInt();
+        int[] point = ReferenceUnits.read(in, 2);
+        if (buildTypes.isEmpty()) {
+            prepareBuildingTypes();
+        }
+        Object type = buildTypes.get(kind - 1);
+        Class<?> definition = Class.forName(ref.prefix + "game.units." + (ref.apk ? "el" : "as"));
+        Object order = builderOrder(builder, in.nextInt() != 0);
+        order.getClass().getMethod("a", float.class, float.class, definition, int.class).invoke(order,
+            Float.intBitsToFloat(point[0]), Float.intBitsToFloat(point[1]), type, 1);
+        includePlacement = true;
+        includeBuild = true;
     }
 
     void buildCost(Object target, int amount) throws Exception {
@@ -365,8 +405,15 @@ public final class ReferenceLifecycle {
             }
             Object orders = baseValue(unit, ref.apk ? "Q" : "g");
             int count = (int)baseValue(unit, ref.apk ? "O" : "f");
+            if (includePlacement) {
+                ReferenceUnits.bits(out, baseValue(unit, ref.apk ? "S" : "Q"));
+            }
             for (int i = 0; i < count; i++) {
-                ReferenceUnits.bits(out, world.id(ReferenceUnits.get(Array.get(orders, i), "h")));
+                Object order = Array.get(orders, i);
+                ReferenceUnits.bits(out, world.id(ReferenceUnits.get(order, "h")));
+                if (includePlacement) {
+                    ReferenceUnits.bits(out, buildTypes.indexOf(ReferenceUnits.get(order, "b")) + 1);
+                }
             }
         }
     }
@@ -785,7 +832,7 @@ public final class ReferenceLifecycle {
         world.pathEngine=mapper.path;
         ReferenceUnits.set(ref.engine,ref.apk ? "bR":"bU",world.pathEngine);
         Object costs=ReferenceUnits.get(world.pathEngine,"v");
-        for (var pair:Map.of("y",1,"A",4,"C",5,"D",6,"E",7).entrySet())
+        for (var pair:Map.of("y",1,"z",2,"A",4,"C",5,"D",6,"E",7).entrySet())
             ReferenceUnits.set(world.pathEngine,pair.getKey(),Array.get(costs,pair.getValue()));
     }
 
@@ -811,21 +858,26 @@ public final class ReferenceLifecycle {
     void step(float delta) throws Exception {
         time((int)((float)world.time+delta*16.666666f));
         world.set(ref.engine,"bx",++world.tick);
-        int before = objects.size();
         for (Object u:new ArrayList<>(objects)) {
             if ((Boolean)ReferenceUnits.get(u,ref.apk ? "el":"ej")) continue;
             ref.unitBase.getMethod("a",float.class).invoke(u,delta);
         }
-        // 工厂在单位更新中登记新对象，原版在碰撞前执行本帧新增对象的第一次更新。
+        // 工厂和建造者在单位更新中登记新对象，原版在碰撞前执行新增对象的第一次更新。
         if (includeProduction) {
-            for (int i = before; i < objects.size(); i++) {
-                Object child = objects.get(i);
+            // 清理占地内的残骸会缩短列表，按对象身份识别新单位。
+            for (Object child : new ArrayList<>(objects)) {
+                if (world.ids.containsKey(child)) continue;
                 int id = ((Number)baseValue(child, ref.apk ? "ej" : "eh")).intValue();
                 if (world.objects.putIfAbsent(id, child) != null) {
                     throw new IllegalStateException("Duplicate production ID");
                 }
                 world.ids.put(child, id);
                 created.add(child);
+                if (includePlacement) {
+                    Object type = ref.unitBase.getMethod(ref.apk ? "q" : "r").invoke(child);
+                    int kind = buildTypes.indexOf(type) + 1;
+                    if (kind != 0) producers.put(child, kind);
+                }
                 ref.unitBase.getMethod("a", float.class).invoke(child, delta);
             }
         }
@@ -844,8 +896,15 @@ public final class ReferenceLifecycle {
     void footprint(Scanner in) throws Exception {
         Object u=world.reference(in.nextInt());
         int[] anchor=ReferenceUnits.read(in,2);
-        ReferenceUnits.set(u,"anchorX",Float.intBitsToFloat(anchor[0]));
-        ReferenceUnits.set(u,"anchorY",Float.intBitsToFloat(anchor[1]));
+        if (producers.containsKey(u)) {
+            float x=(float)ref.unitBase.getMethod(ref.apk ? "cB" : "cZ").invoke(u);
+            float y=(float)ref.unitBase.getMethod(ref.apk ? "cC" : "da").invoke(u);
+            if (x!=Float.intBitsToFloat(anchor[0]) || y!=Float.intBitsToFloat(anchor[1]))
+                throw new IllegalArgumentException("Building anchor mismatch");
+        } else {
+            ReferenceUnits.set(u,"anchorX",Float.intBitsToFloat(anchor[0]));
+            ReferenceUnits.set(u,"anchorY",Float.intBitsToFloat(anchor[1]));
+        }
         Class<?> rect=Class.forName("android.graphics.Rect");
         for (String name:new String[]{"n","o"}) {
             Object r=rect.getConstructor().newInstance();
@@ -1222,7 +1281,7 @@ public final class ReferenceLifecycle {
                     case "new" -> create(ReferenceUnits.read(in,7));
                     case "add", "custom" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),
                             in.nextInt(),in.nextInt(),op.equals("custom"),null);
-                    case "producer" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),0,0,false,ReferenceUnits.read(in,3));
+                    case "producer", "placedProducer" -> add(ReferenceUnits.read(in,38),ReferenceUnits.read(in,11),0,0,false,ReferenceUnits.read(in,3));
                     case "income" -> income(world.reference(in.nextInt()),ReferenceUnits.read(in,3));
                     case "upgrade" -> {
                         includeUpgrades = true;
@@ -1237,7 +1296,13 @@ public final class ReferenceLifecycle {
                         submitOrder(center, actions.get(1), in.nextInt() != 0);
                     }
                     case "buildCost" -> buildCost(world.reference(in.nextInt()), in.nextInt());
-                    case "repair" -> repair(world.reference(in.nextInt()), world.reference(in.nextInt()), in.nextInt() != 0);
+                    case "repair" -> {
+                        Object builder = world.reference(in.nextInt());
+                        Object target = world.reference(in.nextInt());
+                        Object order = builderOrder(builder, in.nextInt() != 0);
+                        order.getClass().getMethod("b", ref.unitBase).invoke(order, target);
+                    }
+                    case "build" -> build(in);
                     case "clearOrders" -> ref.orderable.getMethod(ref.apk ? "at" : "az").invoke(world.reference(in.nextInt()));
                     case "teamEconomy" -> teamEconomy(in);
                     case "incomeMultiplier" -> incomeMultiplier(Float.intBitsToFloat(ReferenceUnits.read(in,1)[0]));

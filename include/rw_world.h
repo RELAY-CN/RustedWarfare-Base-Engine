@@ -56,10 +56,13 @@ enum rw_income_kind {
     RW_INCOME_NONE = 0,
     RW_INCOME_EXTRACTOR = 1,
     RW_INCOME_FABRICATOR = 2,
-    RW_INCOME_COMMAND_CENTER = 3
+    RW_INCOME_COMMAND_CENTER = 3,
+    /* 1.15 随包单位表替换了两个同名原生类型，保留原有编号供裸类型和旧输入使用。 */
+    RW_INCOME_EXTRACTOR_115 = 4,
+    RW_INCOME_FABRICATOR_115 = 5
 };
 
-/** 资源建筑按自身计时，结算到当时所属的队伍。矿机和制造仪等级为 1..3，指挥中心为 1。 */
+/** 资源建筑按自身计时，结算到当时所属的队伍。原生矿机和制造仪等级为 1..3，指挥中心和 1.15 替换类型为 1。 */
 typedef struct rw_income_state {
     uint32_t kind, level;
     float timer;
@@ -143,6 +146,14 @@ RW_API int32_t rw_world_set_build_cost(rw_world *world, uint32_t id, uint32_t cr
 RW_API int32_t rw_world_get_build_cost(const rw_world *world, uint32_t id, uint32_t *credits);
 /** 读取指定账户的施工资源短缺状态。 */
 RW_API int32_t rw_world_get_team_build_state(const rw_world *world, int32_t team, rw_team_build_state *state);
+/** 在目标坐标新建一级矿机或资源制造仪。1.15 默认动作表用带 _115 的 rw_income_kind。
+ * append 为 0 或 1。选址时需要通过 rw_world_set_map_tiles 提供物件层。 */
+RW_API int32_t rw_world_command_build(rw_world *world, uint32_t builder_id, uint32_t kind,
+                                      const rw_vec2 *point, uint32_t append);
+/** 读取指定订单的待建类型，其他订单返回 0。原始目标坐标由 rw_world_get_queued_move 返回。 */
+RW_API int32_t rw_world_get_queued_build_kind(const rw_world *world, uint32_t id, uint32_t index, uint32_t *kind);
+/** 读取建造者最近一次初始扣款失败的世界时间，初始和成功开工后为 -9999。 */
+RW_API int32_t rw_world_get_build_failure_ms(const rw_world *world, uint32_t id, int32_t *time_ms);
 /** 直接结算有符号资金增量，跳过 AI 和收入倍率，应用原版余额上限。 */
 RW_API int32_t rw_world_add_credits(rw_world *world, int32_t team, float amount);
 /** 原子支付非负费用。余额不足返回 RW_OK 且 paid 为 0，零费用总能支付。 */
@@ -253,7 +264,7 @@ RW_API int32_t rw_world_id_at(const rw_world *world, uint32_t ordinal, uint32_t 
  */
 RW_API int32_t rw_world_clock(const rw_world *world, int32_t *time_ms, int32_t *tick);
 
-#define RW_WORLD_STATE_HASH_VERSION 14u
+#define RW_WORLD_STATE_HASH_VERSION 15u
 /** @return 状态哈希编码版本；独立于结构布局的 ABI 版本。 */
 RW_API uint32_t rw_world_state_hash_version(void);
 /**

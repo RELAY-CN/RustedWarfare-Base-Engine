@@ -11,6 +11,17 @@ public class RectF {
         this.bottom = bottom;
     }
 
+    public void set(Rect source) {
+        set(source.left, source.top, source.right, source.bottom);
+    }
+
+    public void offset(float dx, float dy) {
+        left += dx;
+        top += dy;
+        right += dx;
+        bottom += dy;
+    }
+
     public boolean contains(float x, float y) {
         return left < right && top < bottom && x >= left && x < right && y >= top && y < bottom;
     }

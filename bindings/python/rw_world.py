@@ -66,6 +66,7 @@ class TeamBuildState(C.Structure):
 
 
 INCOME_NONE, INCOME_EXTRACTOR, INCOME_FABRICATOR, INCOME_COMMAND_CENTER = range(4)
+INCOME_EXTRACTOR_115, INCOME_FABRICATOR_115 = 4, 5
 
 
 class UnitState(C.Structure):
@@ -125,6 +126,9 @@ def load(path):
         "set_build_cost": [C.c_void_p, C.c_uint32, C.c_uint32],
         "get_build_cost": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)],
         "get_team_build_state": [C.c_void_p, C.c_int32, C.POINTER(TeamBuildState)],
+        "command_build": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(Vec2), C.c_uint32],
+        "get_queued_build_kind": [C.c_void_p, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32)],
+        "get_build_failure_ms": [C.c_void_p, C.c_uint32, C.POINTER(C.c_int32)],
         "add_credits": [C.c_void_p, C.c_int32, C.c_float],
         "try_spend_credits": [C.c_void_p, C.c_int32, C.c_double, C.POINTER(C.c_uint32)],
         "collide": [C.c_void_p, C.c_float, C.c_int32, C.c_int32],

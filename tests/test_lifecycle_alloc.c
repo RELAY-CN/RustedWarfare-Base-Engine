@@ -672,6 +672,57 @@ static void repair_rollback(void) {
     REQUIRE(!live_allocations);
 }
 
+static void placement_rollback(void) {
+    size_t failures=0;
+    for (size_t nth=1;; ++nth) {
+        rw_world *w=NULL;
+        rw_world_config cfg={2,12,12,20,20,100,0};
+        REQUIRE(RW_OK==rw_world_create(&cfg,&w));
+        rw_map_tile tiles[144]={0};
+        for (size_t i=0; i<144; ++i) tiles[i].ground.flags=RW_TILE_PRESENT;
+        REQUIRE(RW_OK==rw_world_set_map_tiles(w,tiles,144));
+        REQUIRE(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=1500}));
+        rw_unit_state builder={.id=1,.mass=3000,.flags=RW_UNIT_ORDERABLE|RW_UNIT_MOBILE|RW_UNIT_ACTIVE|RW_UNIT_BUILDER,
+            .motion={.x=110,.y=110,.heading=90,.y_scale=1}};
+        rw_unit_state wreck={.id=2,.mass=3000,.radius=10,.flags=RW_UNIT_ORDERABLE,
+            .motion={.x=110,.y=170,.y_scale=1}};
+        REQUIRE(RW_OK==rw_world_add(w,&builder));
+        REQUIRE(RW_OK==rw_world_add(w,&wreck));
+        REQUIRE(RW_OK==rw_world_set_health(w,2,&(rw_health_state){.health=50,.max_health=50,.build_progress=1}));
+        REQUIRE(RW_OK==rw_world_enable_lifecycle(w,2,RW_DEATH_KEEP_WRECK,1));
+        REQUIRE(RW_OK==rw_world_kill(w,2) && rw_world_object_count(w)==2);
+        REQUIRE(RW_OK==rw_world_command_build(w,1,RW_INCOME_FABRICATOR,&(rw_vec2){110,170},0));
+        REQUIRE(RW_OK==rw_world_queue_move(w,1,&(rw_move_order){{50,50},0}));
+        uint64_t hash=checked_hash(w);
+        size_t retained=live_allocations;
+        allocation_calls=0;
+        fail_at=nth;
+        int32_t result=rw_world_step(w,1);
+        fail_at=0;
+        uint32_t value;
+        if (result!=RW_OK) {
+            ++failures;
+            REQUIRE(result==RW_ALLOCATION && hash==checked_hash(w));
+            REQUIRE(retained==live_allocations && w->storage_capacity==2);
+            REQUIRE(RW_OK==rw_world_get_queued_build_kind(w,1,0,&value) && value==RW_INCOME_FABRICATOR);
+            REQUIRE(RW_OK==rw_world_collide(w,0,100,0));
+            REQUIRE(RW_OK==rw_world_step(w,1));
+        }
+        /* 原有残骸被清掉，场上只保留建造者和新建筑；施工转换必须保留队尾移动。 */
+        REQUIRE(rw_world_object_count(w)==2 && rw_world_count(w)==2);
+        REQUIRE(RW_OK==rw_world_get_queued_repair_target(w,1,0,&value) && value==3);
+        rw_move_order move;
+        REQUIRE(RW_OK==rw_world_get_queued_move(w,1,1,&move) && move.target.x==50 && move.target.y==50);
+        rw_team_economy account;
+        REQUIRE(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==0);
+        rw_world_destroy(w);
+        REQUIRE(!live_allocations);
+        if (result==RW_OK) break;
+    }
+    REQUIRE(failures>=14);
+    printf("Placement rollback: %zu failures, wreck removal, footprint and queued orders passed\n",failures);
+}
+
 static int32_t inspect_production_frame(void *context, const rw_object_state *parent) {
     rw_world *w=context;
     uint32_t id=0;
@@ -789,6 +840,7 @@ int main(void) {
     production_rollback();
     production_callback_rollback();
     repair_rollback();
+    placement_rollback();
     unsigned failures=0;
     for (unsigned mode=0;mode<4;++mode) for (size_t nth=1;;++nth) {
         fail_at=0;

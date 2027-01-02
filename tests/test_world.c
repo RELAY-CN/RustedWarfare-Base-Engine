@@ -87,6 +87,7 @@ static void economy_contract(void) {
     CHECK(RW_INVALID==rw_world_set_income_multiplier(world,-1));
     CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){RW_INCOME_COMMAND_CENTER,2,0}));
     CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){RW_INCOME_EXTRACTOR,0,0}));
+    CHECK(RW_INVALID==rw_world_set_income(world,1,&(rw_income_state){UINT32_MAX,1,0}));
     team.pending_credits=NAN;
     CHECK(RW_INVALID==rw_world_set_team_economy(world,0,&team) && before==world_hash(world));
     rw_world_destroy(world);
@@ -355,6 +356,137 @@ static void repair_queue_contract(void) {
     rw_world_destroy(w);
 }
 
+static void placement_contract(void) {
+    rw_world *w=NULL;
+    rw_world_config cfg={5,16,16,20,20,100,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_unit_state builder=unit(1,150);
+    builder.motion.y=150;
+    builder.motion.heading=90;
+    builder.motion.turn_acceleration=.35f;
+    builder.flags|=RW_UNIT_BUILDER;
+    CHECK(RW_OK==rw_world_add(w,&builder));
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&(rw_team_economy){.credits=699.875}));
+    rw_vec2 target={159,218};
+    CHECK(RW_INVALID==rw_world_command_build(w,1,RW_INCOME_COMMAND_CENTER,&target,0));
+    CHECK(RW_INVALID==rw_world_command_build(w,1,UINT32_MAX,&target,0));
+    CHECK(RW_INVALID==rw_world_command_build(w,1,RW_INCOME_EXTRACTOR,&(rw_vec2){NAN,0},0));
+    CHECK(RW_INVALID==rw_world_command_build(w,1,RW_INCOME_EXTRACTOR,&target,2));
+    CHECK(RW_OK==rw_world_command_build(w,1,RW_INCOME_EXTRACTOR,&target,0));
+    uint64_t before=world_hash(w);
+    CHECK(RW_NOT_FOUND==rw_world_step(w,1) && before==world_hash(w));
+    rw_map_tile tiles[256]={0};
+    for (unsigned i=0; i<256; ++i) tiles[i].ground.flags=RW_TILE_PRESENT;
+    CHECK(RW_OK==rw_world_set_map_tiles(w,tiles,256));
+    tiles[7*16+10].item.flags=RW_TILE_PRESENT|RW_TILE_RESOURCE;
+    before=world_hash(w);
+    CHECK(RW_OK==rw_world_set_map_tiles(w,tiles,256) && before!=world_hash(w));
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==1);
+    int32_t failure;
+    uint32_t kind=0,id=0;
+    CHECK(RW_OK==rw_world_get_build_failure_ms(w,1,&failure) && failure==116);
+    CHECK(RW_OK==rw_world_get_queued_build_kind(w,1,0,&kind) && kind==RW_INCOME_EXTRACTOR);
+    CHECK(RW_OK==rw_world_add_credits(w,0,.125f));
+    /* 触及 200 毫秒时仍暂停。下一帧重试，失败时创建过的临时建筑已经占用 ID 2。 */
+    CHECK(RW_OK==rw_world_step(w,12) && rw_world_count(w)==1);
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==2);
+    CHECK(RW_OK==rw_world_get_build_failure_ms(w,1,&failure) && failure==-9999);
+    CHECK(RW_OK==rw_world_get_queued_build_kind(w,1,0,&kind) && !kind);
+    CHECK(RW_OK==rw_world_get_queued_repair_target(w,1,0,&id) && id==3);
+    CHECK(RW_OK==rw_world_get_producer_id(w,3,&id) && id==1);
+    rw_object_state mine;
+    CHECK(RW_OK==rw_world_get_object(w,3,&mine));
+    CHECK(mine.unit.motion.x==150 && mine.unit.motion.y==210 && mine.unit.motion.heading==-90);
+    CHECK(mine.unit.radius==18 && mine.health.health==800 && !mine.health.build_progress && mine.lifecycle.team_registered);
+    CHECK((mine.unit.flags&RW_UNIT_REFRESH_POSITION) && !mine.unit.motion.moved);
+    rw_team_economy account;
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==0);
+    rw_tile_info tile;
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_BUILDING,7,9,&tile) && tile.blocked);
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_BUILDING,7,10,&tile) && tile.blocked);
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_BUILDING,6,10,&tile) && !tile.blocked);
+    /* 同队同种建筑占用该位置时接管施工，保留原订单计时并且不重复收费。 */
+    CHECK(RW_OK==rw_world_command_build(w,1,RW_INCOME_EXTRACTOR,&target,0));
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==2);
+    CHECK(RW_OK==rw_world_get_queued_repair_target(w,1,0,&id) && id==3);
+    CHECK(RW_OK==rw_world_step(w,1) && RW_OK==rw_world_step(w,30) && RW_OK==rw_world_step(w,1000));
+    CHECK(RW_OK==rw_world_get_object(w,3,&mine) && mine.health.build_progress==1);
+    CHECK(!(mine.unit.flags&RW_UNIT_REFRESH_POSITION) && mine.unit.motion.moved);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==2);
+    CHECK(RW_OK==rw_world_kill(w,3));
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_BUILDING,7,9,&tile) && !tile.blocked);
+    CHECK(RW_OK==rw_world_add_credits(w,0,1500));
+    CHECK(RW_OK==rw_world_command_build(w,1,RW_INCOME_FABRICATOR,&target,0));
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==1);
+    CHECK(RW_NOT_FOUND==rw_world_get_queued_build_kind(w,1,0,&kind));
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==1502);
+    tiles[7*16+10].item.flags=0;
+    CHECK(RW_OK==rw_world_set_map_tiles(w,tiles,256));
+    CHECK(RW_OK==rw_world_command_build(w,1,RW_INCOME_FABRICATOR,&target,0));
+    CHECK(RW_OK==rw_world_step(w,1) && rw_world_count(w)==2);
+    CHECK(RW_OK==rw_world_get_queued_repair_target(w,1,0,&id) && id==6);
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_BUILDING,6,9,&tile) && tile.blocked);
+    CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,8,11,&tile) && tile.blocked);
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==2);
+    rw_world_destroy(w);
+}
+
+static void placement_115_contract(void) {
+    /* 复现 HPS 房间的两条真实动作，缩小地图并保留相对位置、订单先后和逐帧增量。 */
+    rw_world *w=NULL;
+    rw_world_config cfg={4,24,16,20,20,100,0};
+    CHECK(RW_OK==rw_world_create(&cfg,&w));
+    rw_map_tile tiles[384]={0};
+    for (unsigned i=0; i<384; ++i) tiles[i].ground.flags=RW_TILE_PRESENT;
+    tiles[6*16+10].item.flags=RW_TILE_PRESENT|RW_TILE_RESOURCE;
+    tiles[18*16+10].ground.flags|=RW_TILE_RESOURCE;
+    CHECK(RW_OK==rw_world_set_map_tiles(w,tiles,384));
+    rw_team_economy account={.credits=2000.125};
+    CHECK(RW_OK==rw_world_set_team_economy(w,0,&account));
+    for (uint32_t i=0; i<2; ++i) {
+        rw_unit_state builder=unit(i+1,i ? 370.0f : 130.0f);
+        builder.flags|=RW_UNIT_BUILDER;
+        builder.motion.y=150;
+        builder.motion.heading=90;
+        builder.motion.turn_acceleration=.35f;
+        CHECK(RW_OK==rw_world_add(w,&builder));
+        rw_vec2 goal={builder.motion.x+1.25f,210.25f};
+        uint32_t kind=i ? RW_INCOME_FABRICATOR_115 : RW_INCOME_EXTRACTOR_115;
+        CHECK(RW_OK==rw_world_command_build(w,i+1,kind,&goal,0));
+    }
+    uint32_t accepted;
+    rw_object_state building;
+    rw_tile_info tile;
+    for (int frame=1; frame<=2200; ++frame) {
+        if (frame==11) CHECK(RW_OK==rw_world_add_credits(w,0,1000));
+        CHECK(RW_OK==rw_world_step(w,1));
+        CHECK(rw_world_count(w)==(frame<14 ? 3u : 4u));
+        if (frame==1) {
+            CHECK(RW_OK==rw_world_get_object(w,3,&building));
+            CHECK(building.unit.mass==9000 && building.unit.radius==18 && building.health.health==800);
+            CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,6,9,&tile) && !tile.blocked);
+            CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,6,10,&tile) && tile.blocked);
+        }
+        if (frame==14) {
+            CHECK(RW_OK==rw_world_get_object(w,5,&building));
+            CHECK(building.unit.mass==9000 && building.unit.radius==20 && building.health.health==500);
+            CHECK(RW_OK==rw_world_tile_info(w,RW_MOVE_LAND,19,11,&tile) && tile.blocked);
+            CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==100.125);
+        }
+        if (frame==1032 || frame==1033 || frame==2044 || frame==2045) {
+            CHECK(RW_OK==rw_world_get_object(w,frame<2000 ? 3 : 5,&building));
+            CHECK((building.health.build_progress==1)==(frame==1033 || frame==2045));
+        }
+    }
+    CHECK(RW_OK==rw_world_get_team_economy(w,0,&account) && account.credits==338.125);
+    rw_income_state income;
+    CHECK(RW_OK==rw_world_get_income(w,3,&income) && income.kind==RW_INCOME_EXTRACTOR_115 && income.timer==8);
+    CHECK(RW_OK==rw_world_get_income(w,5,&income) && income.kind==RW_INCOME_FABRICATOR_115 && income.timer==36);
+    CHECK(RW_OK==rw_world_add_credits(w,0,5000));
+    CHECK(RW_OK==rw_world_try_upgrade(w,3,2,0,&accepted) && !accepted);
+    rw_world_destroy(w);
+}
+
 static void state_hash_contract(void) {
     rw_world_config cfg={4,8,8,20,20,7,9};
     rw_world *a=NULL,*b=NULL;
@@ -362,7 +494,7 @@ static void state_hash_contract(void) {
     CHECK(RW_OK == rw_world_create(&cfg,&b));
     /* 独立按 LE 字段拼接的 4332 字节空世界向量，锁定编码版本而非 C 内存布局。 */
     uint64_t empty_hash=world_hash(a);
-    CHECK(UINT64_C(0x851849224bacaddc) == empty_hash);
+    CHECK(UINT64_C(0xd730d51c45bbfe0d) == empty_hash);
     CHECK(RW_WORLD_STATE_HASH_VERSION == rw_world_state_hash_version());
     CHECK(world_hash(a) == world_hash(b));
     uint32_t low=123,high=456;
@@ -567,6 +699,8 @@ int main(void) {
     production_contract();
     repair_contract();
     repair_queue_contract();
+    placement_contract();
+    placement_115_contract();
     rw_world_config cfg = {.capacity=2, .map_width=128, .map_height=128, .tile_width=20,
                            .tile_height=20, .tick=INT32_MAX};
     rw_world *world = NULL;

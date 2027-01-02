@@ -42,6 +42,8 @@ pub const INCOME_NONE: u32 = 0;
 pub const INCOME_EXTRACTOR: u32 = 1;
 pub const INCOME_FABRICATOR: u32 = 2;
 pub const INCOME_COMMAND_CENTER: u32 = 3;
+pub const INCOME_EXTRACTOR_115: u32 = 4;
+pub const INCOME_FABRICATOR_115: u32 = 5;
 
 /// 资源建筑种类、等级和当前周期累计时间。
 #[repr(C)]
@@ -106,6 +108,18 @@ pub struct MoveStatus {
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct TileCost { pub terrain: i8, pub building: i8, pub object: i8, pub clearance: i8 }
+
+pub const TILE_PRESENT: u8 = 1;
+pub const TILE_RESOURCE: u8 = 64;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TileProperties { pub flags: u8, pub cost: i8 }
+
+/// 列主序地图中的一个地表格、物件格和覆盖格。
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct MapTile { pub ground: TileProperties, pub item: TileProperties, pub override_tile: TileProperties }
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -190,6 +204,9 @@ unsafe extern "C" {
     pub fn rw_world_set_build_cost(world: *mut c_void, id: u32, credits: u32) -> i32;
     pub fn rw_world_get_build_cost(world: *const c_void, id: u32, credits: *mut u32) -> i32;
     pub fn rw_world_get_team_build_state(world: *const c_void, team: i32, state: *mut TeamBuildState) -> i32;
+    pub fn rw_world_command_build(world: *mut c_void, id: u32, kind: u32, point: *const Vec2, append: u32) -> i32;
+    pub fn rw_world_get_queued_build_kind(world: *const c_void, id: u32, index: u32, kind: *mut u32) -> i32;
+    pub fn rw_world_get_build_failure_ms(world: *const c_void, id: u32, time_ms: *mut i32) -> i32;
     pub fn rw_world_add_credits(world: *mut c_void, team: i32, amount: f32) -> i32;
     pub fn rw_world_try_spend_credits(world: *mut c_void, team: i32, amount: f64, paid: *mut u32) -> i32;
     pub fn rw_world_create(config: *const WorldConfig, world: *mut *mut c_void) -> i32;
@@ -206,6 +223,7 @@ unsafe extern "C" {
     pub fn rw_world_collide(world: *mut c_void, delta: f32, time_ms: i32, tick: i32) -> i32;
     pub fn rw_world_step(world: *mut c_void, delta: f32) -> i32;
     pub fn rw_world_set_cost_layer(world: *mut c_void, kind: i32, cells: *const TileCost, count: u32) -> i32;
+    pub fn rw_world_set_map_tiles(world: *mut c_void, tiles: *const MapTile, count: u32) -> i32;
     pub fn rw_world_get_cost_layer(world: *const c_void, kind: i32, cells: *mut TileCost, count: u32) -> i32;
     pub fn rw_world_set_terrain_state(world: *mut c_void, id: u32, state: *const TerrainState) -> i32;
     pub fn rw_world_get_terrain_state(world: *const c_void, id: u32, state: *mut TerrainState) -> i32;

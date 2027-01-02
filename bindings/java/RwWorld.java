@@ -16,6 +16,7 @@ public final class RwWorld implements AutoCloseable {
     /** 目标等级、工厂进度、队首进度。 */
     public static final MemoryLayout UPGRADE_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT);
     public static final int INCOME_NONE=0, INCOME_EXTRACTOR=1, INCOME_FABRICATOR=2, INCOME_COMMAND_CENTER=3;
+    public static final int INCOME_EXTRACTOR_115=4, INCOME_FABRICATOR_115=5;
     public static final MemoryLayout UNIT=MemoryLayout.sequenceLayout(38,JAVA_INT);
     public static final MemoryLayout COLLISION=MemoryLayout.sequenceLayout(25,JAVA_INT);
     public static final int MOVE_NONE=0, MOVE_LAND=1, MOVE_BUILDING=2, MOVE_AIR=3, MOVE_WATER=4,
@@ -23,6 +24,9 @@ public final class RwWorld implements AutoCloseable {
     public static final int PATH_LOCKSTEP=1, UNIT_PATH_CAPACITY=120;
     public static final int COMMAND_APPEND=1, COMMAND_MERGE_TAIL=2, COMMAND_LOOSE=4;
     public static final MemoryLayout TILE_COST=MemoryLayout.sequenceLayout(4,JAVA_BYTE);
+    /** 地表、物件、覆盖三层，各包含一个标志字节和一个有符号代价字节。 */
+    public static final MemoryLayout MAP_TILE=MemoryLayout.sequenceLayout(6,JAVA_BYTE);
+    public static final byte TILE_PRESENT=1, TILE_RESOURCE=64;
     /** 依次为移动类型、忽略地形时间、受阻时间和连续畅通步数。 */
     public static final MemoryLayout TERRAIN_STATE=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,JAVA_INT);
     public static final MemoryLayout FOOTPRINT=MemoryLayout.structLayout(JAVA_INT,JAVA_FLOAT,JAVA_FLOAT,
@@ -88,6 +92,7 @@ public final class RwWorld implements AutoCloseable {
     private final MethodHandle tryUpgrade,getUpgrade;
     private final MethodHandle setTeamUnitLimit,getTeamPopulation,tryProduceBuilder,setRally,getFactory,getProducerId;
     private final MethodHandle commandRepair,getQueuedRepairTarget,getBuilder,setBuildCost,getBuildCost,getTeamBuildState;
+    private final MethodHandle commandBuild,getQueuedBuildKind,getBuildFailureMs,setMapTiles;
     private final MethodHandle setCostLayer,queueUnitPath,planUnitPath,getUnitPath,setRouteDriver;
     private final MethodHandle setFootprint,rebuildBuildings,getCostLayer;
     private final MethodHandle setTerrainState,getTerrainState;
@@ -174,6 +179,10 @@ public final class RwWorld implements AutoCloseable {
             setBuildCost=bind("rw_world_set_build_cost",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT));
             getBuildCost=bind("rw_world_get_build_cost",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
             getTeamBuildState=bind("rw_world_get_team_build_state",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            commandBuild=bind("rw_world_command_build",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS,JAVA_INT));
+            getQueuedBuildKind=bind("rw_world_get_queued_build_kind",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_INT,ADDRESS));
+            getBuildFailureMs=bind("rw_world_get_build_failure_ms",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,ADDRESS));
+            setMapTiles=bind("rw_world_set_map_tiles",FunctionDescriptor.of(JAVA_INT,ADDRESS,ADDRESS,JAVA_INT));
             addCredits=bind("rw_world_add_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_FLOAT));
             trySpendCredits=bind("rw_world_try_spend_credits",FunctionDescriptor.of(JAVA_INT,ADDRESS,JAVA_INT,JAVA_DOUBLE,ADDRESS));
             stateHashVersion=bind("rw_world_state_hash_version",FunctionDescriptor.of(JAVA_INT));
@@ -316,6 +325,12 @@ public final class RwWorld implements AutoCloseable {
         ++lifecycleCalls;
         try { check((int)step.invokeExact(pointer,delta)); }
         finally { --lifecycleCalls; }
+    }
+    /** 以列主序装入完整地图，保留选址需要的物件层资源点。 */
+    public void setMapTiles(MemorySegment cells) throws Throwable {
+        if (cells.byteSize() % MAP_TILE.byteSize() != 0) throw new IllegalArgumentException("Partial map tile");
+        int count = Math.toIntExact(cells.byteSize() / MAP_TILE.byteSize());
+        check((int)setMapTiles.invokeExact(handle(), cells, count));
     }
     public void setCostLayer(int type,MemorySegment cells) throws Throwable {
         if (cells.byteSize()%TILE_COST.byteSize()!=0) throw new IllegalArgumentException("Partial tile");
@@ -890,6 +905,19 @@ public final class RwWorld implements AutoCloseable {
     /** 读取队伍的 {@link #TEAM_BUILD_STATE}。 */
     public void getTeamBuildState(int team, MemorySegment state) throws Throwable {
         check((int)getTeamBuildState.invokeExact(handle(), team, RwCombat.sized(state, TEAM_BUILD_STATE, true)));
+    }
+    /** 在世界坐标处建造矿机或资源制造仪，append 控制追加或替换。 */
+    public void commandBuild(int id, int kind, MemorySegment point, boolean append) throws Throwable {
+        int flag = append ? 1 : 0;
+        check((int)commandBuild.invokeExact(handle(), id, kind, RwCombat.sized(point, VEC2, false), flag));
+    }
+    /** 读取队列中指定订单的待建类型，其他订单返回 0。 */
+    public void getQueuedBuildKind(int id, int index, MemorySegment kind) throws Throwable {
+        check((int)getQueuedBuildKind.invokeExact(handle(), id, index, RwCombat.sized(kind, JAVA_INT, true)));
+    }
+    /** 读取建造者最近一次开工扣费失败的时间，初始和成功开工后为 -9999。 */
+    public void getBuildFailureMs(int id, MemorySegment timeMs) throws Throwable {
+        check((int)getBuildFailureMs.invokeExact(handle(), id, RwCombat.sized(timeMs, JAVA_INT, true)));
     }
     /** 直接调整余额，增量跳过收入倍率。 */
     public void addCredits(int team,float amount) throws Throwable {

@@ -10,7 +10,8 @@ from rw_lifecycle import load as load_lifecycle
 from rw_world import (CollisionState, UnitFlags as F, UnitState, WorldConfig, TeamEconomy, IncomeState,
                       UpgradeState, FactoryState, TeamPopulation, BuilderState, TeamBuildState,
                       INCOME_EXTRACTOR, INCOME_COMMAND_CENTER)
-from rw_terrain import PATH_LOCKSTEP, MoveOrder, MoveStatus, RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load
+from rw_terrain import (PATH_LOCKSTEP, TILE_PRESENT, TILE_RESOURCE, MapTile, MoveOrder, MoveStatus,
+                        RouteDriver, TileCost, UnitPathOptions, UnitPathState, Vec2, load)
 
 lib = load(sys.argv[1])
 combat = load_lifecycle(sys.argv[1])
@@ -148,5 +149,18 @@ try:
     if ((target.value, cost.value, builder.warmup, resources.timer, health.build_progress) != (1, 1200, 30, 81, 1)
             or not 3999 < health.health < 4000):
         raise RuntimeError("Builder repair mismatch")
+    tiles = (MapTile * (config.map_width * config.map_height))()
+    tiles[10 * config.map_height + 7].item.flags = TILE_PRESENT | TILE_RESOURCE
+    checked(lib.rw_world_set_map_tiles(world, tiles, len(tiles)))
+    checked(lib.rw_world_add_credits(world, 0, 700))
+    checked(lib.rw_world_command_build(world, 2, INCOME_EXTRACTOR, C.byref(Vec2(210, 150)), 0))
+    kind, failure = C.c_uint32(), C.c_int32()
+    checked(lib.rw_world_get_queued_build_kind(world, 2, 0, C.byref(kind)))
+    checked(lib.rw_world_step(world, 1))
+    checked(lib.rw_world_get_build_failure_ms(world, 2, C.byref(failure)))
+    checked(lib.rw_world_get_queued_repair_target(world, 2, 0, C.byref(target)))
+    checked(lib.rw_world_get_producer_id(world, target.value, C.byref(producer)))
+    if (kind.value, failure.value, target.value, producer.value) != (INCOME_EXTRACTOR, -9999, 3, 2):
+        raise RuntimeError("Extractor placement mismatch")
 finally:
     lib.rw_world_destroy(world)

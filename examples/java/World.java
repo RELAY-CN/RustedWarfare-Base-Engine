@@ -209,6 +209,23 @@ public final class World {
                     !(repaired > 3999 && repaired < 4000)) {
                     throw new AssertionError("Builder repair mismatch");
                 }
+                var tiles = arena.allocate(RwWorld.MAP_TILE, (long)values[1] * values[2]);
+                long item = (10L * values[2] + 7) * RwWorld.MAP_TILE.byteSize() + 2;
+                tiles.set(JAVA_BYTE, item, (byte)(RwWorld.TILE_PRESENT | RwWorld.TILE_RESOURCE));
+                world.setMapTiles(tiles);
+                world.addCredits(0, 700);
+                world.commandBuild(2, RwWorld.INCOME_EXTRACTOR, arena.allocateFrom(JAVA_FLOAT, 210f, 150f), false);
+                var kind = arena.allocate(JAVA_INT);
+                var failure = arena.allocate(JAVA_INT);
+                world.getQueuedBuildKind(2, 0, kind);
+                world.step(1);
+                world.getBuildFailureMs(2, failure);
+                world.getQueuedRepairTarget(2, 0, target);
+                world.getProducerId(target.get(JAVA_INT, 0), producer);
+                if (kind.get(JAVA_INT, 0) != RwWorld.INCOME_EXTRACTOR || failure.get(JAVA_INT, 0) != -9999 ||
+                    target.get(JAVA_INT, 0) != 3 || producer.get(JAVA_INT, 0) != 2) {
+                    throw new AssertionError("Extractor placement mismatch");
+                }
             }
         }
     }
